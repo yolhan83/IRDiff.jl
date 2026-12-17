@@ -458,7 +458,7 @@ function _collect_memory_ssas(block::Block)::Set{Int}
     _collect_ssa_types!(types, block)
     return Set{Int}(id for id in keys(types) if _holds_memory(TypeRef(types[id])))
 end
-function _collect_memory_args(@nospecialize(argtypes))::Set{Int}
+function _collect_memory_args(argtypes::Vector{Any})::Set{Int}
     return Set{Int}(k
     for k in eachindex(argtypes) if _holds_memory(TypeRef(widen_type(argtypes[k]))))
 end

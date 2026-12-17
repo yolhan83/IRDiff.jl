@@ -136,8 +136,10 @@ function _enzyme_arg_matches(param_type::TypeRef, arg_type::TypeRef)::Bool
     return !(typeintersect(param_type.type, target) === Union{})
 end
 
+# `sig`: the signature of the method, whose type variables the parameters may use (Julia 1.14 intersects nothing
+# with a type whose variables are free)
 function _enzyme_params_match_args(
-        params::Core.SimpleVector, start_idx::Int, ts::TypeList)::Bool
+        params::Core.SimpleVector, start_idx::Int, ts::TypeList, @nospecialize(sig))::Bool
     n_args = length(ts)
     n_params = length(params)
     i = 1
@@ -148,12 +150,14 @@ function _enzyme_params_match_args(
         if Base.isvarargtype(p)
             elem_p = p isa Core.TypeofVararg && isdefined(p, :T) ? p.T : Any
             while i <= n_args
-                _enzyme_arg_matches(TypeRef(elem_p), ts[i]) || return false
+                _enzyme_arg_matches(TypeRef(Base.rewrap_unionall(elem_p, sig)), ts[i]) ||
+                    return false
                 i += 1
             end
             return true
         else
-            _enzyme_arg_matches(TypeRef(p), ts[i]) || return false
+            _enzyme_arg_matches(TypeRef(Base.rewrap_unionall(p, sig)), ts[i]) ||
+                return false
             i += 1
             p_idx += 1
         end
@@ -210,7 +214,7 @@ function has_enzyme_rule(f::FuncRef, argtypes::TypeRef)::Bool
         end
         typeintersect(p_func, EnzymeCore.Annotation{FT}) === Union{} && continue
 
-        if _enzyme_params_match_args(params, 5, ts)
+        if _enzyme_params_match_args(params, 5, ts, m.sig)
             return true
         end
     end

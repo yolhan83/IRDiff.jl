@@ -16,6 +16,22 @@ using JLArrays
 # Enforce strict zero scalar indexing on GPU arrays throughout the entire test suite (AUDIT §6.2)
 GPUArrays.allowscalar(false)
 
+# DifferentiationInterfaceTest 0.11.0 calls `gradient_and_hvp`, which DifferentiationInterface 0.7.22 deprecates, at
+# each test of `hvp`: only these warnings are dropped (DifferentiationInterfaceTest no longer calls it on its `main`)
+import Base.CoreLogging as CL
+struct DropOldHVP{L<:CL.AbstractLogger} <: CL.AbstractLogger
+    logger::L
+end
+CL.min_enabled_level(l::DropOldHVP) = CL.min_enabled_level(l.logger)
+CL.shouldlog(l::DropOldHVP, args...) = CL.shouldlog(l.logger, args...)
+CL.catch_exceptions(l::DropOldHVP) = CL.catch_exceptions(l.logger)
+function CL.handle_message(l::DropOldHVP, level, message, args...; kwargs...)
+    m = string(message)
+    occursin("deprecated", m) && occursin("gradient_and_hvp", m) && return nothing
+    return CL.handle_message(l.logger, level, message, args...; kwargs...)
+end
+CL.global_logger(DropOldHVP(CL.global_logger()))
+
 #=============================================================================
  Helper types & custom rule functions (defined at top-level for compilation)
 =============================================================================#
@@ -136,20 +152,18 @@ function progress(message::String)
     flush(stderr)
     return nothing
 end
-progress(i::Int, name::String) = progress("$i/$(length(FILES) + 1) $name")
 
-const FILES = [
-    "static.jl", "aqua.jl", "silent.jl", "reverse.jl", "second_order.jl", "sparse.jl", "forward.jl",
-    "dict_bigfloat.jl", "structured.jl", "matrix.jl", "containers.jl", "solve.jl",
-    "overwritten_constants.jl", "closure_stability.jl",
-    "audit_regressions.jl", "static_prep.jl", "forward_batch.jl"]
+include("groups.jl")
+const SELECTED = ARGS == ["juliac"] ? String[] : selected_tests(ARGS)
+isempty(ARGS) && check_ci_groups()
+progress(i::Int, name::String) = progress("$i/$(length(SELECTED)) $name")
 
 if ARGS == ["juliac"]
     progress("juliac.jl")
     include("juliac.jl")
 else
-    progress(1, "modules 1 to 8")
-    @testset "IRDiff.jl" begin
+    "modules" in SELECTED && progress(1, "modules 1 to 8")
+    "modules" in SELECTED && @testset "IRDiff.jl" begin
         @testset "Module 1 & 7: Shadows, Activity, Tape & Cache" begin
             # Activity classification
             @test is_inactive_type(Int)
@@ -284,9 +298,11 @@ else
 
         @testset "Module 4: Structured Control Flow, Primitives, Mutations & Checkpointing" begin
             # Comprehensive scalar math primitives
-            f_math(x) = sin(x) + cos(x) + tan(0.3 * x) + exp(0.2 * x) + log(abs(x) + 1.5) +
+            f_math(x) = sin(x) + cos(x) + tan(0.3 * x) + exp(0.2 * x) +
+                        log(abs(x) + 1.5) +
                         sqrt(x * x + 1.0) + inv(x + 3.0) + abs2(x) + sinh(0.4 * x) +
-                        cosh(0.4 * x) + tanh(x) + x^3 + (x + 1.0)^1.7 + muladd(x, 2.5, 1.0)
+                        cosh(0.4 * x) + tanh(x) + x^3 + (x + 1.0)^1.7 +
+                        muladd(x, 2.5, 1.0)
             for xv in (0.7, 1.3, -0.4)
                 y, g = value_and_gradient(f_math, xv)
                 g_fd = grad(central_fdm(5, 1), f_math, xv)[1]
@@ -303,7 +319,8 @@ else
 
             # max, min, clamp, ifelse, atan2, hypot
             f_subgrad(x) = max(x, 0.5) + min(x, 1.5) + clamp(x, 0.2, 1.2) +
-                           ifelse(x > 0.0, 2.0 * x, -3.0 * x) + atan(x, 1.5) + hypot(x, 2.0)
+                           ifelse(x > 0.0, 2.0 * x, -3.0 * x) + atan(x, 1.5) +
+                           hypot(x, 2.0)
             for xv in (0.8, -0.6, 1.8)
                 y, g = value_and_gradient(f_subgrad, xv)
                 g_fd = grad(central_fdm(5, 1), f_subgrad, xv)[1]
@@ -655,8 +672,11 @@ else
             # `getindex.(Ref(x), 1:n)` over a GPU array has no derivative in reverse mode: it throws
             reads_by_index(s) = s.f in (DIT.mat_to_vec!, DIT.mat_to_mat!)
             gpu = DIT.gpu_scenarios()
+            # Julia 1.14: `stack`, with which DifferentiationInterface builds a Jacobian, reads a `JLArray` by index
+            gpu_excluded = VERSION >= v"1.14-" ? [DIT.SECOND_ORDER; :jacobian] :
+                           DIT.SECOND_ORDER
             DIT.test_differentiation(backend, filter(!reads_by_index, gpu);
-                excluded = DIT.SECOND_ORDER, logging = false)
+                excluded = gpu_excluded, logging = false)
             by_index(x) = sum(sin.(getindex.(Ref(x), 1:length(x))))
             @test_throws "calar indexing" DI.gradient(by_index, backend, jl([1.0, 2.0]))
         end
@@ -726,10 +746,11 @@ else
         end
     end
 
-    # `julia --project=test test/runtests.jl main` stops here; `juliac` runs the slow executable tests (`test/juliac.jl`).
-    for (i, file) in enumerate(ARGS == ["main"] ? String[] : FILES)
-        progress(i + 1, file)
+    # The files of the selection (see `test/groups.jl`)
+    files = filter(!=("modules"), SELECTED)
+    for (i, file) in enumerate(files)
+        progress(i + length(SELECTED) - length(files), file)
         include(file)
     end
 end
-progress("all the groups have passed")
+progress("all the tests have passed")

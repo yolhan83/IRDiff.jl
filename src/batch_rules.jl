@@ -94,9 +94,7 @@ end
     return TangentBatch(ntuple(Val(B)) do b
         db = _extract_lane(d, b)
         keys = is_inactive_type(K) ? copy(y.keys) : to_component(y.keys, db[2])
-        Dict{K,V}(
-            copy(y.slots), keys, to_component(y.vals, db[3]),
-            y.ndel, y.count, y.age, y.idxfloor, y.maxprobe)
+        _dict_with(y, copy(y.slots), keys, to_component(y.vals, db[3]))
     end)
 end
 
@@ -1384,6 +1382,11 @@ end
 # Zero-overhead wrapper presenting `B` tangent arrays as an array of `NTuple{B,T}`
 struct _BatchBroadcastArray{B,T,N,A<:AbstractArray{T,N}} <: AbstractArray{NTuple{B,T},N}
     arrays::NTuple{B,A}
+    # Built with all its parameters (the default constructor leaves `T` and `N` unbound for no array)
+    function _BatchBroadcastArray{B,T,N,A}(
+            arrays::NTuple{B,A}) where {B,T,N,A<:AbstractArray{T,N}}
+        return new{B,T,N,A}(arrays)
+    end
 end
 Base.size(a::_BatchBroadcastArray) = size(@inbounds a.arrays[1])
 Base.axes(a::_BatchBroadcastArray) = axes(@inbounds a.arrays[1])

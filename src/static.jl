@@ -11,7 +11,14 @@
 # Parameters of `T`, none for what is not a `DataType`
 function _params(@nospecialize(T))::Core.SimpleVector
     u = Base.unwrap_unionall(T)
+    _is_type_kind(u) && return Core.svec(Base.type_parameter(u))
     return u isa DataType ? u.parameters : Core.svec()
+end
+# Julia 1.14: `Type{X}` is a `Core.TypeEq`, and `Core.TypeEgal{X}` (the type of `X` alone) is its form in signatures
+@static if isdefined(Core, :TypeEgal)
+    _is_type_kind(@nospecialize(u)) = u isa Core.TypeEq || u isa Core.TypeEgal
+else
+    _is_type_kind(@nospecialize(u)) = false
 end
 
 """

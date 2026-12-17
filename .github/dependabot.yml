@@ -8,10 +8,6 @@ updates:
   - package-ecosystem: "julia"
     directories:
       - "/"
-      - "/docs"
-      - "/test"
-      - "/test/jet"
-      - "/benchmark"
     schedule:
       interval: "weekly"
     ignore:

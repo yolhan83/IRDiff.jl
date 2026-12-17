@@ -11,32 +11,39 @@
  These functions belong to IRDiff: rules for those of Base would change what Enzyme does.
 =============================================================================#
 
+# The fields of a `Dict` after its three tables (Julia 1.14 added `popcursor`)
+const _DICT_TAIL = fieldnames(Dict)[4:end]
+const _DictTail = Tuple{fieldtypes(Dict{Int,Int})[4:end]...}
+@generated function _dict_tail(d::Dict)
+    return Expr(:tuple, (:(getfield(d, $(QuoteNode(n)))) for n in _DICT_TAIL)...)
+end
+# A `Dict` with these tables and the other fields of `d`
+function _dict_with(d::Dict{K,V}, slots, keys, vals) where {K,V}
+    Dict{K,V}(
+        slots, keys, vals, _dict_tail(d)...)
+end
+
 # Everything but the values: the tables are shared by the dictionary and its shadow once the layout has changed
 struct _DictState{K,V}
     slots::Memory{UInt8}
     keys::Memory{K}
     vals::Memory{V}
-    ndel::Int
-    count::Int
-    age::UInt
-    idxfloor::Int
-    maxprobe::Int
+    tail::_DictTail
 end
 function _dict_state(d::Dict{K,V}) where {K,V}
-    _DictState{K,V}(
-        d.slots, d.keys, d.vals, d.ndel, d.count, d.age, d.idxfloor, d.maxprobe)
+    _DictState{K,V}(d.slots, d.keys, d.vals, _dict_tail(d))
 end
-function _restore_dict!(d::Dict{K,V}, s::_DictState{K,V}) where {K,V}
-    d.slots, d.keys, d.vals = s.slots, s.keys, s.vals
-    d.ndel, d.count, d.age = s.ndel, s.count, s.age
-    d.idxfloor, d.maxprobe = s.idxfloor, s.maxprobe
-    return nothing
+@generated function _restore_dict!(d::Dict{K,V}, s::_DictState{K,V}) where {K,V}
+    sets = (:(setfield!(d, $(QuoteNode(n)), s.tail[$i])) for (i, n) in enumerate(_DICT_TAIL))
+    return quote
+        d.slots, d.keys, d.vals = s.slots, s.keys, s.vals
+        $(sets...)
+        return nothing
+    end
 end
 # Give to the shadow `dd` the layout of `d`, with the cotangents `vals`
 function _follow_layout!(dd::Dict{K,V}, d::Dict{K,V}, vals::Memory{V}) where {K,V}
-    _restore_dict!(dd,
-        _DictState{K,V}(
-            d.slots, d.keys, vals, d.ndel, d.count, d.age, d.idxfloor, d.maxprobe))
+    _restore_dict!(dd, _DictState{K,V}(d.slots, d.keys, vals, _dict_tail(d)))
 end
 
 _is_filled(slots::Memory{UInt8}, i::Int) = (@inbounds slots[i] & 0x80) != 0
@@ -240,15 +247,11 @@ end
 function zero_component(d::Dict{K,V}) where {K,V}
     _is_fwd_inactive(Dict{K,V}) && return d
     keys = is_inactive_type(K) ? copy(d.keys) : zero_component(d.keys)
-    return Dict{K,V}(
-        copy(d.slots), keys, zero_component(d.vals),
-        d.ndel, d.count, d.age, d.idxfloor, d.maxprobe)
+    return _dict_with(d, copy(d.slots), keys, zero_component(d.vals))
 end
 function new_tangent(y::Dict{K,V}, d::Tuple) where {K,V}
     keys = is_inactive_type(K) ? copy(y.keys) : to_component(y.keys, d[2])
-    return Dict{K,V}(
-        copy(y.slots), keys, to_component(y.vals, d[3]),
-        y.ndel, y.count, y.age, y.idxfloor, y.maxprobe)
+    return _dict_with(y, copy(y.slots), keys, to_component(y.vals, d[3]))
 end
 
 @inline function jvp(::typeof(_dict_value), xs::Tuple{Dict,Int}, dxs::Tuple)
@@ -313,8 +316,7 @@ end
 
 # Position of each entry of the new layout in the old one (0 for the new key), after the tables were rebuilt
 function _moved_entries(old::_DictState{K,V}, d::Dict{K,V}) where {K,V}
-    before = Dict{K,V}(old.slots, old.keys, old.vals, old.ndel, old.count, old.age,
-        old.idxfloor, old.maxprobe)
+    before = Dict{K,V}(old.slots, old.keys, old.vals, old.tail...)
     from = zeros(Int, length(d.slots))
     for i in eachindex(from)
         _is_filled(d.slots, i) || continue

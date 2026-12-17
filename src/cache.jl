@@ -113,7 +113,8 @@ function _scan_rule_world(world::UInt)::UInt
             end
         end
     end
-    return mx
+    # IRDiff defines rules itself: none found means the tables have another layout (Julia 1.14)
+    return mx == 0 ? _scan_rule_world_fallback(world) : mx
 end
 
 # Caller must hold `_PLAN_CACHE_LOCK`.

@@ -466,7 +466,7 @@ function _propagate_maybe_undef!(
             args = _operands(stmt.body.args)
             for k in eachindex(args)
                 if _is_maybe_undef(Operand(stmt.init_values[k]), mu)
-                    changed |= _add_mu!(mu, _raw(args[k]))
+                    changed |= _add_mu!(mu, _raw(args[k])::IRRef)
                 end
                 if _ir_key(args[k]) in mu
                     changed |= _add_cf_mu!(cf_out, idx, k)
@@ -479,7 +479,7 @@ function _propagate_maybe_undef!(
             n_out = length(_output_types(_result_type(inst)))
             for k in eachindex(args)
                 if _is_maybe_undef(Operand(stmt.init_values[k]), mu)
-                    changed |= _add_mu!(mu, _raw(args[k]))
+                    changed |= _add_mu!(mu, _raw(args[k])::IRRef)
                 end
             end
             changed |= _propagate_maybe_undef!(
@@ -2048,10 +2048,21 @@ end
 @noinline _forward_plan(@nospecialize(tt), @nospecialize(mask::Tuple), config::IRDiffConfig) = get_or_compile_forward_plan(
     tt, mask, config)
 
-function CC.abstract_call_known(
-        interp::IRDiffInterpreter, @nospecialize(f), arginfo::CC.ArgInfo,
-        si::CC.StmtInfo, sv::CC.AbsIntState, max_methods::Int = CC.get_max_methods(
-            interp, f, sv))
+# Julia 1.14 also passes the world of the inference
+@static if hasmethod(CC.update_valid_age!, Tuple{CC.AbsIntState,UInt,CC.WorldRange})
+    function _update_valid_age!(sv::CC.AbsIntState, world::UInt)
+        CC.update_valid_age!(
+            sv, world, CC.WorldRange(world, world))
+    end
+else
+    function _update_valid_age!(sv::CC.AbsIntState, world::UInt)
+        CC.update_valid_age!(
+            sv, CC.WorldRange(world, world))
+    end
+end
+# What IRDiff infers itself, `nothing` for the other calls
+function _known_call(interp::IRDiffInterpreter, @nospecialize(f), arginfo::CC.ArgInfo,
+        sv::CC.AbsIntState)
     if f === _forward_plan && length(arginfo.argtypes) == 4
         tt, mask, config = _constant_value(arginfo.argtypes[2]),
         _constant_value(arginfo.argtypes[3]), _constant_value(arginfo.argtypes[4])
@@ -2060,7 +2071,7 @@ function CC.abstract_call_known(
                 something(tt)::Type{<:Tuple}, something(mask)::_Mask,
                 something(config)::IRDiffConfig; world = interp.world)
             # The plan is only valid in this world
-            CC.update_valid_age!(sv, CC.WorldRange(interp.world, interp.world))
+            _update_valid_age!(sv, interp.world)
             return CC.Future(CC.CallMeta(
                 CC.Const(plan), Union{}, CC.EFFECTS_TOTAL, CC.MethodResultPure()))
         end
@@ -2069,9 +2080,33 @@ function CC.abstract_call_known(
     if !interp.config.forward && _is_reverse_preparation(f, arginfo.argtypes)
         return CC.Future(CC.CallMeta(Any, Any, CC.Effects(), CC.NoCallInfo()))
     end
-    return @invoke CC.abstract_call_known(
-        interp::CC.AbstractInterpreter, f::Any, arginfo::CC.ArgInfo,
-        si::CC.StmtInfo, sv::CC.AbsIntState, max_methods::Int)
+    return nothing
+end
+# Julia 1.14 passes the types of the variables, `vtypes`, before `sv`
+@static if hasmethod(CC.abstract_call_known,
+    Tuple{CC.AbstractInterpreter,Any,CC.ArgInfo,CC.StmtInfo,Nothing,CC.AbsIntState,Int})
+    function CC.abstract_call_known(
+            interp::IRDiffInterpreter, @nospecialize(f), arginfo::CC.ArgInfo,
+            si::CC.StmtInfo, vtypes::Union{CC.VarTable,Nothing}, sv::CC.AbsIntState,
+            max_methods::Int = CC.get_max_methods(interp, f, sv))
+        known = _known_call(interp, f, arginfo, sv)
+        known === nothing || return known
+        return @invoke CC.abstract_call_known(
+            interp::CC.AbstractInterpreter, f::Any, arginfo::CC.ArgInfo,
+            si::CC.StmtInfo, vtypes::Union{CC.VarTable,Nothing}, sv::CC.AbsIntState,
+            max_methods::Int)
+    end
+else
+    function CC.abstract_call_known(
+            interp::IRDiffInterpreter, @nospecialize(f), arginfo::CC.ArgInfo,
+            si::CC.StmtInfo, sv::CC.AbsIntState, max_methods::Int = CC.get_max_methods(
+                interp, f, sv))
+        known = _known_call(interp, f, arginfo, sv)
+        known === nothing || return known
+        return @invoke CC.abstract_call_known(
+            interp::CC.AbstractInterpreter, f::Any, arginfo::CC.ArgInfo,
+            si::CC.StmtInfo, sv::CC.AbsIntState, max_methods::Int)
+    end
 end
 
 function _is_reverse_preparation(@nospecialize(f), @nospecialize(argtypes))::Bool

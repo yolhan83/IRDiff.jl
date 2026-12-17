@@ -20,8 +20,9 @@ const ENTRIES = Any[
     (D.lower_to_ir, Tuple{SC}),
     (D.should_block_inlining, Tuple{D.IRDiffInterpreter,Core.MethodInstance})]
 function closed(@nospecialize T)
-    T === Union{} || T isa Union && closed(T.a) && closed(T.b) ||
-        T isa DataType && (Base.isType(T) || Base.isconcretetype(T) && inner(T))
+    # Julia 1.14: `Type{X}` is a `Core.TypeEq`, no longer a `DataType`
+    T === Union{} || T isa Union && closed(T.a) && closed(T.b) || Base.isType(T) ||
+        T isa DataType && Base.isconcretetype(T) && inner(T)
 end
 function inner(T)
     T <: Union{Array,Memory,AbstractDict,AbstractSet,Tuple,NamedTuple,Base.RefValue} ||
@@ -63,7 +64,7 @@ function silent_error(@nospecialize(f), ts)
         return wraps(ts[2]) != wraps(ts[3]) && ts[2] !== Union{} && ts[3] !== Union{}
     n == 3 && f === isa &&
         return wraps(ts[2]) && Base.isType(ts[3]) &&
-               typeintersect(ts[3].parameters[1], ts[2]) === Union{}
+               typeintersect(D._params(ts[3])[1], ts[2]) === Union{}
     if n == 3 && f === in
         (ts[2] === Union{} || ts[3] === Union{}) && return false
         ts[3] <: Union{AbstractArray,AbstractSet} || return wraps(ts[2])
@@ -97,6 +98,11 @@ function closure(@nospecialize T)
             T <: Union{Base.Generator,Base.Iterators.Filter,Base.Fix2,ComposedFunction} &&
             any(closure, T.parameters)
 end
+# Julia 1.14 added the field `ssadef` to `VarState`
+function varstate(@nospecialize(t))
+    fieldcount(CC.VarState) == 2 ? CC.VarState(t, false) :
+    CC.VarState(t, 0, false)
+end
 function visit(@nospecialize(sig))
     sig in seen && return
     push!(seen, sig)
@@ -121,17 +127,19 @@ function visit(@nospecialize(sig))
             st isa Expr && st.head === :call || continue
             ts = Any[]
             for a in st.args
+                # Julia 1.14: a global is a `Core.BindingPartition`
+                D._is_const_partition(a) && (a = D._resolve_gr_val(a))
                 T = try
                     CC.widenconst(CC.argextype(
-                        a, ci, CC.VarState[CC.VarState(t, false) for t in ci.slottypes]))
+                        a, ci, CC.VarState[varstate(t) for t in ci.slottypes]))
                 catch
                     Any
                 end
                 push!(ts, T)
             end
             g = try
-                CC.singleton_type(CC.argextype(st.args[1], ci,
-                    CC.VarState[CC.VarState(t, false) for t in ci.slottypes]))
+                CC.singleton_type(CC.argextype(D._resolve_gr_val(st.args[1]), ci,
+                    CC.VarState[varstate(t) for t in ci.slottypes]))
             catch
                 nothing
             end
@@ -140,7 +148,7 @@ function visit(@nospecialize(sig))
                     string(basename(string(m.file)), ":", m.line, " ",
                         m.name, "  ", g, short(Tuple{ts[2:end]...})))
             F = ts[1]
-            F isa DataType || continue
+            F isa DataType || Base.isType(F) || continue
             F <: Core.Builtin && continue
             s2 = try
                 Tuple{ts...}
@@ -214,12 +222,14 @@ const ALLOWED = merge(
         "_check_while_loops" => "vals", "_collect_ir_locations" => "stmt", "_resolve_static_parameters!" => "stmt",
         "_position_of_parameter" => "tv", "_has_foreigncall" => "s", "_calls_foreign_code" => "s",
         "_should_block_inlining_forward" => "u", "should_block_inlining" => "u", "_call_params" => "e",
-        "_enzyme_arg_matches" => "target", "_enzyme_params_match_args" => "elem_p p", "_has_concrete_rrule" => "mm ms u",
+        "_enzyme_arg_matches" => "target", "_enzyme_params_match_args" => "elem_p p sig", "_has_concrete_rrule" => "mm ms u",
         "_is_concrete_rrule_method" => "pf", "has_enzyme_rule" => "p_cfg p_func", "is_enzyme_inactive" => "mm ms p2",
-        "_has_concrete_frule" => "pf", "has_enzyme_forward_rule" => "p_func"))
+        "_has_concrete_frule" => "pf", "has_enzyme_forward_rule" => "p_func",
+        "_replace_globals!" => "a args nv s stmts vals", "_resolve_gr_val" => "x", "_as_ir_value" => "v",
+        "_is_const_partition" => "x", "_resolve_nested_partitions!" => "a args"))
 # 6. The boundary with open code, in the last section of `src/static.jl`
 const BOUNDARY = Set(split("_activity _among _closure _construct _convert _eltype _error_string _extract_type _field_types _fieldnames \
-    _function_name _has_inactive_rule _inactive _is_registered_chainrule _is_type_below _keytype _known_global _map_types _params \
+    _function_name _has_inactive_rule _inactive _is_registered_chainrule _is_type_below _is_type_kind _keytype _known_global _map_types _params \
     _params_from _promote_op _raw_field_types _return_type _show_string _type_list _type_params _valtype _widenconst _wrapper _zero_of"))
 const ALLOWED_FIELDS = Set(split("Constant.value FuncRef.f TypeRef.type IRDiffStructurizationError.func \
     IRDiffStructurizationError.argtypes DiffContext.sub_plan_cache ForwardADPlan.mc FwdBuilder.in_progress _CachedPlan.plan _Key.parts"))

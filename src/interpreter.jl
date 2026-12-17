@@ -9,11 +9,15 @@ struct IRDiffCacheOwner
     rule_world::UInt
 end
 
+# Julia 1.14 keeps the local inference results in an `InferenceCache`, 1.13 in a vector
+const _InferenceCache = isdefined(CC, :InferenceCache) ? CC.InferenceCache :
+                        Vector{CC.InferenceResult}
+
 struct IRDiffInterpreter <: CC.AbstractInterpreter
     world::UInt
     rule_world::UInt
     method_table::CC.CachedMethodTable{CC.InternalMethodTable}
-    inf_cache::Vector{CC.InferenceResult}
+    inf_cache::_InferenceCache
     inf_params::CC.InferenceParams
     opt_params::CC.OptimizationParams
     config::IRDiffConfig
@@ -22,7 +26,7 @@ end
 function IRDiffInterpreter(
         config::IRDiffConfig = IRDiffConfig(); world::UInt = get_world_counter())
     mt = CC.CachedMethodTable(CC.InternalMethodTable(world))
-    inf_cache = CC.InferenceResult[]
+    inf_cache = _InferenceCache()
     inf_params = CC.InferenceParams()
     opt_params = CC.OptimizationParams(
         inlining = true,
@@ -558,6 +562,7 @@ function capture_structured_ir_by_type(
     end
     _track_code_instance!(mi, interp)
     ir::CC.IRCode, inferred = only(res)::Pair
+    _resolve_const_partitions!(ir)
     mi.def isa Method && _resolve_static_parameters!(ir, mi.def)
     def = mi.def
     if !config.forward && def isa Method && def.isva

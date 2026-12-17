@@ -2073,7 +2073,7 @@ function has_enzyme_forward_rule(f::FuncRef, argtypes::TypeRef)::Bool
         p_func = params[3]
         p_func isa TypeVar && (p_func = p_func.ub)
         EnzymeCore.Const{_IRDiffDummyCallable} <: p_func && continue
-        _enzyme_params_match_args(params, 5, ts) && return true
+        _enzyme_params_match_args(params, 5, ts, m.sig) && return true
     end
     return false
 end

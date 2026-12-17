@@ -38,14 +38,49 @@ end
 
 function _resolve_gr_val(@nospecialize(x))
     if x isa GlobalRef && isdefined(x.mod, x.name) && isconst(x.mod, x.name)
-        v = getfield(x.mod, x.name)
-        return (v isa Symbol || v isa Expr || v isa SSAValue || v isa Argument ||
-                v isa GlobalRef || v isa QuoteNode) ? QuoteNode(v) : v
+        return _as_ir_value(getfield(x.mod, x.name))
+    elseif _is_const_partition(x)
+        return _as_ir_value(Base.partition_restriction(x))
     end
     return x
 end
+function _as_ir_value(@nospecialize(v))
+    return (v isa Symbol || v isa Expr || v isa SSAValue || v isa Argument ||
+            v isa GlobalRef || v isa QuoteNode) ? QuoteNode(v) : v
+end
 
-function _sanitize_ir_globalrefs!(ir::IRCode)::IRCode
+# Julia 1.14: typed IR refers to globals by their `Core.BindingPartition` rather than by a `GlobalRef`
+@static if isdefined(Core, :BindingPartition)
+    _is_global(@nospecialize(x)) = x isa GlobalRef || x isa Core.BindingPartition
+    function _is_const_partition(@nospecialize(x))
+        x isa Core.BindingPartition || return false
+        return Base.is_defined_const_binding(Base.binding_kind(x))
+    end
+else
+    _is_global(@nospecialize(x)) = x isa GlobalRef
+    _is_const_partition(@nospecialize(x)) = false
+end
+
+_sanitize_ir_globalrefs!(ir::IRCode)::IRCode = _replace_globals!(ir, _is_global)
+# The partitions of constant bindings are replaced by their values as soon as the IR is captured
+_resolve_const_partitions!(ir::IRCode)::IRCode = _replace_globals!(ir, _is_const_partition)
+
+# Julia 1.14: the library of a `ccall`, `(:name, lib)`, may hold a partition inside an expression
+function _resolve_nested_partitions!(ex::Expr)
+    args = ex.args
+    for j in eachindex(args)
+        a = args[j]
+        if _is_const_partition(a)
+            args[j] = _resolve_gr_val(a)
+        elseif a isa Expr
+            _resolve_nested_partitions!(a)
+        end
+    end
+    return nothing
+end
+
+# Replaces the references to globals for which `is(x)` is true by their values
+function _replace_globals!(ir::IRCode, is::F)::IRCode where {F}
     stmts = ir.stmts.stmt
     for i in eachindex(stmts)
         s = stmts[i]
@@ -53,29 +88,31 @@ function _sanitize_ir_globalrefs!(ir::IRCode)::IRCode
             args = s.args
             for j in eachindex(args)
                 a = args[j]
-                if a isa GlobalRef
+                if is(a)
                     nv = _resolve_gr_val(a)
                     if nv !== a
                         args[j] = nv
                     end
+                elseif a isa Expr
+                    _resolve_nested_partitions!(a)
                 end
             end
-        elseif s isa GlobalRef
+        elseif is(s)
             nv = _resolve_gr_val(s)
             if nv !== s
                 stmts[i] = nv
             end
-        elseif s isa ReturnNode && isdefined(s, :val) && s.val isa GlobalRef
+        elseif s isa ReturnNode && isdefined(s, :val) && is(s.val)
             nv = _resolve_gr_val(s.val)
             if nv !== s.val
                 stmts[i] = ReturnNode(nv)
             end
-        elseif s isa Core.PiNode && s.val isa GlobalRef
+        elseif s isa Core.PiNode && is(s.val)
             stmts[i] = Core.PiNode(_resolve_gr_val(s.val), s.typ)
         elseif s isa Core.PhiNode
             vals = s.values
             for j in eachindex(vals)
-                if isassigned(vals, j) && vals[j] isa GlobalRef
+                if isassigned(vals, j) && is(vals[j])
                     nv = _resolve_gr_val(vals[j])
                     if nv !== vals[j]
                         vals[j] = nv
