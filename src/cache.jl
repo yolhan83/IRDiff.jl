@@ -20,53 +20,9 @@ end
 const _LAST_RULE_CHECK_WORLD = Ref{UInt}(UInt(0))
 const _LAST_RULE_MAX_WORLD = Ref{UInt}(UInt(0))
 
-function _max_pw_entry(d::Core.TypeMapEntry, world::UInt, mx::UInt)::UInt
-    while true
-        f = d.func
-        if f isa Method
-            w = f.primary_world
-            w <= world && w > mx && (mx = w)
-        end
-        nxt = d.next
-        nxt isa Core.TypeMapEntry || break
-        d = nxt
-    end
-    return mx
-end
-
-function _max_pw_mem(mem::Memory{Any}, world::UInt, mx::UInt)::UInt
-    n = length(mem)
-    @inbounds for i in 2:2:n
-        isassigned(mem, i) || continue
-        ei = mem[i]
-        if ei isa Core.TypeMapEntry
-            mx = _max_pw_entry(ei, world, mx)
-        elseif ei isa Core.TypeMapLevel
-            mx = _max_pw_level(ei, world, mx)
-        elseif ei isa Memory{Any}
-            mx = _max_pw_mem(ei, world, mx)
-        end
-    end
-    return mx
-end
-
-function _max_pw_level(x::Core.TypeMapLevel, world::UInt, mx::UInt)::UInt
-    a1 = x.arg1
-    a1 isa Memory{Any} && (mx = _max_pw_mem(a1, world, mx))
-    t1 = x.targ
-    t1 isa Memory{Any} && (mx = _max_pw_mem(t1, world, mx))
-    n1 = x.name1
-    n1 isa Memory{Any} && (mx = _max_pw_mem(n1, world, mx))
-    tn = x.tname
-    tn isa Memory{Any} && (mx = _max_pw_mem(tn, world, mx))
-    ls = x.list
-    ls isa Core.TypeMapEntry && (mx = _max_pw_entry(ls, world, mx))
-    an = x.any
-    an isa Core.TypeMapEntry && (mx = _max_pw_entry(an, world, mx))
-    return mx
-end
-
-function _scan_rule_world_fallback(world::UInt)::UInt
+# The last world in which a rule was defined: a plan compiled before it may miss the rule. `methods` is public; the
+# tables of methods that it reads change with each version of Julia
+function _scan_rule_world(world::UInt)::UInt
     mx = UInt(0)
     for fn in (ChainRulesCore.rrule, ChainRulesCore.frule,
         EnzymeCore.EnzymeRules.augmented_primal, EnzymeCore.EnzymeRules.reverse,
@@ -78,43 +34,6 @@ function _scan_rule_world_fallback(world::UInt)::UInt
         end
     end
     return mx
-end
-
-function _scan_rule_world(world::UInt)::UInt
-    defs = isdefined(Core, :methodtable) ? Core.methodtable.defs : nothing
-    defs isa Core.TypeMapLevel || return _scan_rule_world_fallback(world)
-    t1 = typeof(ChainRulesCore.rrule).name
-    t2 = typeof(ChainRulesCore.frule).name
-    t3 = typeof(EnzymeCore.EnzymeRules.augmented_primal).name
-    t4 = typeof(EnzymeCore.EnzymeRules.reverse).name
-    t5 = typeof(EnzymeCore.EnzymeRules.forward).name
-    t6 = typeof(EnzymeCore.EnzymeRules.inactive).name
-    t7 = typeof(EnzymeCore.EnzymeRules.inactive_type).name
-    t8 = typeof(_is_imported_chainrule).name
-    t9 = typeof(jvp).name
-    mx = UInt(0)
-    for field in (defs.arg1, defs.name1)
-        field isa Memory{Any} || continue
-        n = length(field)
-        @inbounds for i in 1:2:n
-            isassigned(field, i) || continue
-            k = field[i]
-            if k === t1 || k === t2 || k === t3 || k === t4 || k === t5 ||
-               k === t6 || k === t7 || k === t8 || k === t9
-                isassigned(field, i + 1) || continue
-                v = field[i + 1]
-                if v isa Core.TypeMapEntry
-                    mx = _max_pw_entry(v, world, mx)
-                elseif v isa Core.TypeMapLevel
-                    mx = _max_pw_level(v, world, mx)
-                elseif v isa Memory{Any}
-                    mx = _max_pw_mem(v, world, mx)
-                end
-            end
-        end
-    end
-    # IRDiff defines rules itself: none found means the tables have another layout (Julia 1.14)
-    return mx == 0 ? _scan_rule_world_fallback(world) : mx
 end
 
 # Caller must hold `_PLAN_CACHE_LOCK`.
