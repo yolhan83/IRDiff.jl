@@ -45,6 +45,7 @@ pushforward_batch!
 
 ```@docs
 @import_chainrule
+@ignore_rules
 IRDiffRuleConfig
 IRDiffRevConfig
 ```

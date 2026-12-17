@@ -554,3 +554,43 @@ end
         x -> sum(abs2, [3.0 1.0; 1.0 2.0] \ x), AutoIRDiff(; enzyme_rules = false), x) ≈
           DI.gradient(x -> sum(abs2, [3.0 1.0; 1.0 2.0] \ x), AutoIRDiff(), x)
 end
+
+# Which rule is used: `@import_chainrule` before `EnzymeRules`, `@ignore_rules` for none. Each rule is wrong on purpose
+# (the function is `2x`): the derivative tells which one is used.
+for (name, k_enzyme, k_chain) in (
+    (:_audit_rule_e, 5, 7), (:_audit_rule_i, 5, 7), (:_audit_rule_n, 5, 7))
+    @eval begin
+        $name(x) = 2x
+        function EnzymeCore.EnzymeRules.augmented_primal(config,
+                ::EnzymeCore.Const{typeof($name)}, ::Type{<:EnzymeCore.Active}, x::EnzymeCore.Active)
+            return EnzymeCore.EnzymeRules.AugmentedReturn(
+                EnzymeCore.EnzymeRules.needs_primal(config) ? 2x.val : nothing, nothing, nothing)
+        end
+        function EnzymeCore.EnzymeRules.reverse(config, ::EnzymeCore.Const{typeof($name)},
+                dret::EnzymeCore.Active, tape, x::EnzymeCore.Active)
+            return ($k_enzyme * dret.val,)
+        end
+        function EnzymeCore.EnzymeRules.forward(config, ::EnzymeCore.Const{typeof($name)},
+                ::Type{<:EnzymeCore.Duplicated}, x::EnzymeCore.Duplicated)
+            return EnzymeCore.Duplicated(2x.val, $k_enzyme * x.dval)
+        end
+        ChainRulesCore.rrule(::typeof($name), x::Float64) = (
+            2x, d -> (NoTangent(), $k_chain * d))
+        ChainRulesCore.frule((_, dx), ::typeof($name), x::Float64) = (2x, $k_chain * dx)
+    end
+end
+IRDiff.@import_chainrule _audit_rule_i
+IRDiff.@ignore_rules _audit_rule_n
+
+@testset "Rule priority: @import_chainrule, @ignore_rules" begin
+    for (f, k) in ((_audit_rule_e, 5), (_audit_rule_i, 7), (_audit_rule_n, 2))
+        g(x) = f(x[1]) + x[2]^2
+        x = [1.0, 2.0]
+        @test DI.gradient(g, AutoIRDiff(), x) ≈ [k, 4.0]
+        @test DI.gradient(g, AutoIRDiffForward(), x) ≈ [k, 4.0]
+    end
+    @test IRDiff.ignores_rules(
+        IRDiff.FuncRef(_audit_rule_n), IRDiff.TypeRef(Tuple{Float64}))
+    @test !IRDiff.ignores_rules(
+        IRDiff.FuncRef(_audit_rule_i), IRDiff.TypeRef(Tuple{Float64}))
+end

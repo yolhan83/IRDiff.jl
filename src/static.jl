@@ -250,6 +250,8 @@ _has_inactive_rule(@nospecialize(f))::Bool = Base.invokelatest(
     EnzymeRules.is_inactive, f)::Bool
 _is_registered_chainrule(@nospecialize(f), @nospecialize(tt))::Bool = Base.invokelatest(
     _is_imported_chainrule, f, tt)::Bool
+_has_ignored_rules(@nospecialize(f), @nospecialize(tt))::Bool = Base.invokelatest(
+    _is_ignored_rule, f, tt)::Bool
 
 # Types and values defined by packages
 _convert(@nospecialize(T), @nospecialize(x)) = Base.invokelatest(convert, T, x)

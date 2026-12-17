@@ -51,7 +51,7 @@ c_sin(x) = ccall(:sin, Float64, (Float64,), x[1])
 message(c_sin, AutoIRDiff(), [0.5])
 ```
 
-See [Writing rules](@ref).
+See [Rules](../tutorials/rules.md).
 
 ## Exceptions
 

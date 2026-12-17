@@ -1,13 +1,35 @@
-# Writing rules
+# Rules
 
-A rule gives the derivative of a function whose code should not be, or cannot be, differentiated. For each call, IRDiff
-takes the first that exists:
+A rule gives the derivative of a function instead of its code. Most code needs none: IRDiff differentiates loops,
+branches, mutation, structs and linear algebra itself. A rule is for code that IRDiff cannot differentiate (a call to C,
+a `try`), or whose derivative is simpler or faster written by hand.
 
-1. inactive functions (`EnzymeRules.inactive`);
-2. its own rules, for numbers, arrays and broadcasts;
-3. `EnzymeRules` (`augmented_primal` and `reverse`, or `forward`);
-4. `ChainRulesCore` (`rrule` or `frule`);
-5. otherwise, the code of the function is differentiated.
+IRDiff reads the rules of two formats, the same ones that other backends read:
+
+| Format | Reverse mode | Forward mode | May modify its arguments |
+| :--- | :--- | :--- | :--- |
+| `EnzymeRules` (EnzymeCore) | `augmented_primal` and `reverse` | `forward` | yes |
+| `ChainRulesCore` | `rrule` | `frule` | no |
+
+A package that already has rules for Enzyme or Zygote works with IRDiff without any change.
+
+## Which rule is used
+
+For each call, IRDiff takes the first of these that exists:
+
+1. **Inactive**: the function is marked with `EnzymeRules.inactive`, or has no derivative (`println`, `string`...).
+2. **The rules of IRDiff** for numbers, arrays, broadcasts and linear algebra. They cannot be replaced.
+3. **An `rrule` or `frule` named with [`@import_chainrule`](@ref).**
+4. **`EnzymeRules`**: `augmented_primal` and `reverse`, or `forward`.
+5. **`ChainRulesCore`**: `rrule` or `frule`.
+6. **No rule**: the code of the function is differentiated.
+
+A function named with [`@ignore_rules`](@ref) skips 3, 4 and 5: its code is differentiated.
+
+The `rrule`s of ChainRules.jl itself are only used for the code of LinearAlgebra: for the functions of Base,
+differentiating their code is faster. The rules of other packages and your own are always used.
+
+A rule defined after a first derivative is taken into account: the derivatives already compiled are compiled again.
 
 ## ChainRules
 
@@ -32,11 +54,30 @@ ChainRulesCore.frule((_, dx), ::typeof(c_sin), x::Float64) = (c_sin(x), cos(x) *
 DI.derivative(x -> c_sin(x)^2, AutoIRDiffForward(), 0.5)
 ```
 
-`AutoIRDiff(; chainrules_fallback = false)` ignores these rules, except those named with [`@import_chainrule`](@ref).
+**An `rrule` must not modify its arguments**, as in Zygote: nothing in its format says so, and the reverse of the code
+before the call would read the new values. A function may modify arrays of its own:
+
+```julia
+function sum_of_squares(x)          # an `rrule` is fine: `y` is its own array
+    y = similar(x)
+    y .= x .^ 2
+    return sum(y)
+end
+
+function square!(y, x)              # no `rrule`: it modifies its argument `y`
+    y .= x .^ 2
+    return y
+end
+```
+
+For a function like `square!`, write no rule (IRDiff differentiates it), a rule of `EnzymeRules` (next section), or an
+`rrule` for a version that does not modify its arguments, such as `square(x) = square!(similar(x), x)`, and call that
+one.
 
 ## EnzymeRules
 
-These can write into the shadows of their arguments, hence suit functions that modify arrays.
+These may modify their arguments: an argument given as `Duplicated` holds its value and its derivative, and the rule
+may write into both. This suits the functions that modify arrays.
 
 ```@example rules
 using EnzymeCore
@@ -67,9 +108,9 @@ end
 DI.gradient(total, AutoIRDiff(), [1.0, 2.0])
 ```
 
-`AutoIRDiff(; enzyme_rules = false)` and `AutoIRDiffForward(; enzyme_rules = false)` ignore the rules of `EnzymeRules`
-defined by other packages: IRDiff then differentiates the code of these functions. `EnzymeRules.inactive` is still
-respected.
+The rule saves in its tape (third field of `AugmentedReturn`) what its `reverse` needs: here `x`, which the code after
+the call may modify. The arrays that the rule overwrites and that the code before the call has read are saved by
+IRDiff itself.
 
 ## Functions and types without derivative
 
@@ -80,6 +121,66 @@ nothing # hide
 ```
 
 Concrete structs with no differentiable content can be marked with `EnzymeRules.inactive_type(::Type{MyType}) = true`.
+Both are always respected, whatever the options below.
+
+## Choosing the rules
+
+### For a function: `@import_chainrule` and `@ignore_rules`
+
+When a function has rules in both formats, IRDiff takes the one of `EnzymeRules`. [`@import_chainrule`](@ref) makes it
+take the `rrule` (and the `frule`, if there is one) instead:
+
+```julia
+IRDiff.@import_chainrule MyPkg.f                           # every method of `f`
+IRDiff.@import_chainrule MyPkg.f(::AbstractArray, ::Real)  # these argument types only
+```
+
+[`@ignore_rules`](@ref) makes IRDiff differentiate the code of the function, whatever rules it has:
+
+```julia
+IRDiff.@ignore_rules MyPkg.g
+```
+
+### For a package that has rules for other backends
+
+A package chooses what IRDiff uses in an extension, loaded only with IRDiff. Its `Project.toml`:
+
+```toml
+[weakdeps]
+IRDiff = "92d21c81-0b52-4009-8238-f3f47393780a"
+
+[extensions]
+MyPkgIRDiffExt = "IRDiff"
+```
+
+and `ext/MyPkgIRDiffExt.jl`:
+
+```julia
+module MyPkgIRDiffExt
+using MyPkg, IRDiff
+IRDiff.@import_chainrule MyPkg.f    # its `rrule`, rather than its rule of `EnzymeRules`
+IRDiff.@ignore_rules MyPkg.g        # no rule: IRDiff differentiates the code of `g`
+end
+```
+
+Enzyme and Zygote still use the rules of the package as before.
+
+| For IRDiff, the package wants | It writes |
+| :--- | :--- |
+| its rule of `EnzymeRules` | nothing |
+| its `rrule`, rather than its rule of `EnzymeRules` | `@import_chainrule f` |
+| no rule: the code is differentiated | `@ignore_rules f` |
+
+### For a whole derivative: options of the backend
+
+```julia
+AutoIRDiff(; chainrules_fallback = false)   # no `rrule`, except those named with `@import_chainrule`
+AutoIRDiff(; enzyme_rules = false)          # no rule of `EnzymeRules` from other packages
+AutoIRDiffForward(; chainrules_fallback = false, enzyme_rules = false)
+```
+
+The rules of IRDiff and `EnzymeRules.inactive` stay. With `DI.SecondOrder` or a Hessian, the options of each backend
+apply to its own pass.
 
 ## Rules that differentiate their arguments
 

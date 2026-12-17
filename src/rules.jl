@@ -63,7 +63,35 @@ Supports:
 - `@import_chainrule foo(Float64)`
 """
 macro import_chainrule(expr)
-    pred = GlobalRef(@__MODULE__, :_is_imported_chainrule)
+    return _rule_predicate(:_is_imported_chainrule, expr, "@import_chainrule")
+end
+
+"""
+    @ignore_rules expr
+
+IRDiff ignores the rules of `EnzymeRules` and of `ChainRulesCore` for these calls, and differentiates their code. For a
+package that defines rules for other backends, in its extension for IRDiff. `EnzymeRules.inactive` is still respected.
+Same syntax as [`@import_chainrule`](@ref):
+- `@ignore_rules MyPkg.foo`
+- `@ignore_rules MyPkg.foo(::AbstractArray, ::Real)`
+"""
+macro ignore_rules(expr)
+    return _rule_predicate(:_is_ignored_rule, expr, "@ignore_rules")
+end
+@inline _is_ignored_rule(@nospecialize(f), @nospecialize(argtypes))::Bool = false
+
+"""
+    ignores_rules(f, argtypes)::Bool
+
+Whether `(f, argtypes)` is named with [`@ignore_rules`](@ref).
+"""
+function ignores_rules(f::FuncRef, argtypes::TypeRef)::Bool
+    return _has_ignored_rules(f.f, TypeRef(_to_tuple_type(argtypes)).type)
+end
+
+# The method `name(::typeof(f), argtypes) = true`, defined in the module that calls the macro
+function _rule_predicate(name::Symbol, expr, macro_name::String)
+    pred = GlobalRef(@__MODULE__, name)
     typeof_ref = GlobalRef(Core, :Typeof)
     if expr isa Symbol || (expr isa Expr && expr.head === :(.))
         f_esc = esc(expr)
@@ -78,7 +106,8 @@ macro import_chainrule(expr)
             return true
         end)
     else
-        error("Invalid @import_chainrule syntax: expected `f` or `f(T1, T2, ...)`, got `$expr`")
+        error("Invalid ", macro_name,
+            " syntax: expected `f` or `f(T1, T2, ...)`, got `", expr, "`")
     end
 end
 
@@ -614,15 +643,17 @@ function resolve_call_rule(
     if !_is_immutable_array_call(f, argtypes) && has_gpu_rule(f, argtypes)
         return :gpu
     end
-    if _is_immutable_array_call(f, argtypes)
-        has_enzyme_rule(f, argtypes, !config.enzyme_rules) && return :enzyme
-        return is_imported_chainrule(f, argtypes) ? :chainrule : :recurse
-    end
-    if _is_struct_number_call(f, argtypes, TypeRef(config.numbers.type))
-        has_enzyme_rule(f, argtypes, !config.enzyme_rules) && return :enzyme
-        return is_imported_chainrule(f, argtypes) ? :chainrule : :recurse
+    ignored = ignores_rules(f, argtypes)
+    if _is_immutable_array_call(f, argtypes) ||
+       _is_struct_number_call(f, argtypes, TypeRef(config.numbers.type))
+        ignored && return :recurse
+        is_imported_chainrule(f, argtypes) && return :chainrule
+        return has_enzyme_rule(f, argtypes, !config.enzyme_rules) ? :enzyme : :recurse
     end
     has_primitive_rule(f, argtypes.type) && return :primitive
+    ignored && return :recurse
+    # A rule named with `@import_chainrule` comes before those of `EnzymeRules`
+    is_imported_chainrule(f, argtypes) && return :chainrule
     has_enzyme_rule(f, argtypes, !config.enzyme_rules) && return :enzyme
     has_chainrule(f, argtypes, config) && return :chainrule
     return :recurse

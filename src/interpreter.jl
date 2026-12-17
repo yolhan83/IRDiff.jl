@@ -161,8 +161,10 @@ function _should_block_inlining_forward(
         hasmethod(
             jvp, Tuple{Core.Typeof(f_val.f),Tuple{_raw_types(arg_params)...},Tuple}) &&
         return true
-    has_enzyme_forward_rule(f_val, argtypes, !interp.config.enzyme_rules) && return true
     is_enzyme_inactive(f_val, argtypes) && return true
+    # Its code is differentiated
+    ignores_rules(f_val, argtypes) && return false
+    has_enzyme_forward_rule(f_val, argtypes, !interp.config.enzyme_rules) && return true
     is_imported_chainrule(f_val, argtypes) && return true
     # The rules of ChainRules.jl for Base functions are slower than differentiating their body
     in_linalg = mi.def isa Method && mi.def.module === LinearAlgebra
@@ -409,8 +411,10 @@ function should_block_inlining(interp::IRDiffInterpreter, mi::MethodInstance)::B
     catch
         Tuple
     end)
-    has_enzyme_rule(f_val, argtypes_tup, !interp.config.enzyme_rules) && return true
     is_enzyme_inactive(f_val, argtypes_tup) && return true
+    # Its code is differentiated
+    ignores_rules(f_val, argtypes_tup) && return false
+    has_enzyme_rule(f_val, argtypes_tup, !interp.config.enzyme_rules) && return true
     is_imported_chainrule(f_val, argtypes_tup) && return true
     if interp.config.chainrules_fallback
         # The rules of ChainRules.jl for Base functions are slower than differentiating their body

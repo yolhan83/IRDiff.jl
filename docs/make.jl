@@ -13,7 +13,7 @@ makedocs(;
         "Tutorials" => [
             "Getting started" => "tutorials/getting_started.md",
             "Second order and sparsity" => "tutorials/second_order_sparse.md",
-            "Writing rules" => "tutorials/rules.md",
+            "Rules" => "tutorials/rules.md",
             "Standalone binaries (juliac)" => "tutorials/juliac.md"
         ],
         "Explanation" => [

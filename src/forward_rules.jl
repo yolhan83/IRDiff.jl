@@ -2202,6 +2202,11 @@ function resolve_forward_rule(
     (f in _INACTIVE_CALLS || is_enzyme_inactive(f, TypeRef(argtypes))) && return :inactive
     hasmethod(jvp, Tuple{Core.Typeof(f.f),Tuple{argtypes.parameters...},Tuple}) &&
         return :jvp
+    ignores_rules(f, TypeRef(argtypes)) && return :recurse
+    # A rule named with `@import_chainrule` comes before those of `EnzymeRules`
+    is_imported_chainrule(f, TypeRef(argtypes)) &&
+        has_frule(f, TypeRef(argtypes), config) &&
+        return :chainrule
     has_enzyme_forward_rule(f, TypeRef(argtypes), !config.enzyme_rules) && return :enzyme
     has_frule(f, TypeRef(argtypes), config) && return :chainrule
     return :recurse

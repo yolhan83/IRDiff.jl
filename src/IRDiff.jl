@@ -92,7 +92,7 @@ export AutoIRDiff, AutoIRDiffForward, Revolve, IRDiffConfig,
        reset!, push_tape!, pop_tape!, get_stack, checkpoint_ptrs, restore_ptrs!,
        clear_plan_cache!,
 # Rules & Macros
-       @import_chainrule,
+       @import_chainrule, @ignore_rules,
 # Re-exported EnzymeCore annotations
        Const, Active, Duplicated, DuplicatedNoNeed
 
