@@ -1484,6 +1484,7 @@ function _forward_function!(
                 Operand[fval, df, Operand(typ.type)], fargs, ds, typ, block)
         end
     elseif rule === :chainrule
+        _warn_chainrule(b.config, fn, TypeRef(Tuple{_raw_types(argts)...}))
         if _is_batched(b)
             _emit_rule!(
                 b, e, idx, chainrule_forward_batch,
@@ -2157,7 +2158,7 @@ function _forward_closure_source(@nospecialize(tt), config::IRDiffConfig, world:
     end
     inner = IRDiffConfig(chainrules_fallback = config.chainrules_fallback,
         verify_ir = config.verify_ir, forward = true, width = inner_width,
-        enzyme_rules = config.enzyme_rules)
+        enzyme_rules = config.enzyme_rules, chainrules_warn = config.chainrules_warn)
     plan = types[1].type <: Core.OpaqueClosure ? nothing :
            get_or_compile_forward_plan(
         Tuple{_raw_types(types[1:n])...}, mask, inner; world = world)

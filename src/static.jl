@@ -263,6 +263,31 @@ _convert(@nospecialize(T), @nospecialize(x)) = Base.invokelatest(convert, T, x)
 _zero_of(@nospecialize(T)) = Base.invokelatest(zero, T)
 _promote_op(@nospecialize(f), @nospecialize(T)) = Base.invokelatest(Base.promote_op, f, T)
 _show_string(@nospecialize(x))::String = Base.invokelatest(repr, x)::String
+# A rule of ChainRules of another package, taken without `@import_chainrule`: IRDiff may differentiate the code of the
+# function, which is often faster. One warning for each function and types of arguments.
+function _warn_chainrule(config::IRDiffConfig, F::FuncRef, tt::TypeRef)
+    config.chainrules_warn || return nothing
+    is_imported_chainrule(F, tt) && return nothing
+    (config.forward ? has_frule(F, tt, config; user_only = true) :
+     has_chainrule(F, tt, config; user_only = true)) || return nothing
+    Base.invokelatest(_emit_chainrule_warning, F.f, tt.type, config.forward)
+    return nothing
+end
+function _emit_chainrule_warning(f, argtypes, forward::Bool)
+    m = parentmodule(f)
+    name = m === Base || m === Core || m === Main ? string(nameof(f)) :
+           string(m, ".", nameof(f))
+    sig = name * "(" *
+          join(
+              ("::" * string(T isa DataType ? nameof(T) : T) for T in argtypes.parameters),
+              ", ") * ")"
+    rule = forward ? "frule" : "rrule"
+    @warn "IRDiff uses the `$(rule)` of `$(sig)`. IRDiff may differentiate the code of this function, which is "*
+          "often faster: try `IRDiff.@ignore_rules $(sig)`. To keep the rule without this warning, name it with "*
+          "`IRDiff.@import_chainrule $(sig)`, or pass `chainrules_warn = false` to the backend." maxlog=1 _id=hash(
+        (f, argtypes, forward))
+    return nothing
+end
 _error_string(@nospecialize(e))::String = Base.invokelatest(sprint, showerror, e)::String
 
 _inactive(@nospecialize(T))::Bool = Base.invokelatest(is_inactive_type, T)::Bool

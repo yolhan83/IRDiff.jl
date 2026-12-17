@@ -15,7 +15,7 @@ DI.pullback_performance(::IRDiff.AutoIRDiff) = DI.PullbackFast()
 # Second derivatives with a single backend: forward over reverse
 function DI.outer(b::IRDiff.AutoIRDiff)
     IRDiff.AutoIRDiffForward(
-        b.chainrules_fallback, nothing, b.enzyme_rules)
+        b.chainrules_fallback, nothing, b.enzyme_rules, b.chainrules_warn)
 end
 DI.hvp_mode(b::IRDiff.AutoIRDiff) = DI.hvp_mode(DI.SecondOrder(DI.outer(b), b))
 
@@ -536,7 +536,7 @@ function DI.threshold_batchsize(backend::IRDiff.AutoIRDiffForward, B::Integer)
     backend.chunksize === nothing && return backend
     return IRDiff.AutoIRDiffForward(
         backend.chainrules_fallback, max(1, min(Int(backend.chunksize), Int(B))),
-        backend.enzyme_rules)
+        backend.enzyme_rules, backend.chainrules_warn)
 end
 
 # Contexts which `f` may write into come with a tangent buffer, the others have no tangent

@@ -71,21 +71,29 @@ Fields:
 - `chainrules_fallback::CR`: `Val(true)` (default) or `Val(false)`.
 - `enzyme_rules::ER`: `Val(true)` (default) or `Val(false)`, whether the `EnzymeRules` rules of other packages are used.
   `EnzymeRules.inactive` is always respected.
+- `chainrules_warn::W`: `Val(true)` (default) or `Val(false)`, whether IRDiff warns when it takes an `rrule` of another
+  package that was not named with [`@import_chainrule`](@ref).
 """
-struct AutoIRDiff{C,CR,ER} <: ADTypes.AbstractADType
+struct AutoIRDiff{C,CR,ER,W} <: ADTypes.AbstractADType
     checkpointing::C
     chainrules_fallback::CR
     enzyme_rules::ER
+    chainrules_warn::W
 end
 function AutoIRDiff(checkpointing, chainrules_fallback::Val)
     AutoIRDiff(
         checkpointing, chainrules_fallback, Val(true))
 end
+function AutoIRDiff(checkpointing, chainrules_fallback::Val, enzyme_rules::Val)
+    AutoIRDiff(
+        checkpointing, chainrules_fallback, enzyme_rules, Val(true))
+end
 
 function AutoIRDiff(;
         checkpointing = nothing, chainrules_fallback::Union{Bool,Val} = Val(true),
-        enzyme_rules::Union{Bool,Val} = Val(true))
-    AutoIRDiff(checkpointing, _val(chainrules_fallback), _val(enzyme_rules))
+        enzyme_rules::Union{Bool,Val} = Val(true), chainrules_warn::Union{Bool,Val} = Val(true))
+    AutoIRDiff(
+        checkpointing, _val(chainrules_fallback), _val(enzyme_rules), _val(chainrules_warn))
 end
 _val(x::Val) = x
 _val(x::Bool) = Val(x)
@@ -102,19 +110,27 @@ Fields:
 - `chunksize::CS`: `nothing` (default, automatic) or an `Int` chunk size for batched forward mode.
 - `enzyme_rules::ER`: `Val(true)` (default) or `Val(false)`, whether the `EnzymeRules.forward` rules of other
   packages are used.
+- `chainrules_warn::W`: `Val(true)` (default) or `Val(false)`, whether IRDiff warns when it takes an `frule` of another
+  package that was not named with [`@import_chainrule`](@ref).
 """
-struct AutoIRDiffForward{CR,CS,ER} <: ADTypes.AbstractADType
+struct AutoIRDiffForward{CR,CS,ER,W} <: ADTypes.AbstractADType
     chainrules_fallback::CR
     chunksize::CS
     enzyme_rules::ER
+    chainrules_warn::W
 end
 AutoIRDiffForward(cr::Val, chunksize) = AutoIRDiffForward(cr, chunksize, Val(true))
+function AutoIRDiffForward(cr::Val, chunksize, er::Val)
+    AutoIRDiffForward(cr, chunksize, er, Val(true))
+end
 
 function AutoIRDiffForward(;
         chainrules_fallback::Union{Bool,Val} = Val(true),
         chunksize::Union{Nothing,Int} = nothing,
-        enzyme_rules::Union{Bool,Val} = Val(true))
-    AutoIRDiffForward(_val(chainrules_fallback), chunksize, _val(enzyme_rules))
+        enzyme_rules::Union{Bool,Val} = Val(true),
+        chainrules_warn::Union{Bool,Val} = Val(true))
+    AutoIRDiffForward(
+        _val(chainrules_fallback), chunksize, _val(enzyme_rules), _val(chainrules_warn))
 end
 AutoIRDiffForward(cr::Val) = AutoIRDiffForward(cr, nothing)
 
@@ -168,11 +184,18 @@ struct IRDiffConfig
     width::Int
     # Whether the `EnzymeRules` rules of other packages are used (those of IRDiff always are)
     enzyme_rules::Bool
+    # Whether IRDiff warns when it takes a rule of ChainRules of another package that was not imported
+    chainrules_warn::Bool
 end
 function IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throws, forward,
         numbers, aliased, discard_result, width)
     IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throws, forward,
         numbers, aliased, discard_result, width, true)
+end
+function IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throws, forward,
+        numbers, aliased, discard_result, width, enzyme_rules)
+    IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throws, forward,
+        numbers, aliased, discard_result, width, enzyme_rules, true)
 end
 function IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throws, forward)
     IRDiffConfig(
@@ -189,17 +212,20 @@ end
 function _with_aliasing(c::IRDiffConfig, aliased::Bool)
     c.aliased === aliased ? c :
     IRDiffConfig(c.checkpointing, c.chainrules_fallback, c.verify_ir,
-        c.prune_throws, c.forward, c.numbers, aliased, false, c.width, c.enzyme_rules)
+        c.prune_throws, c.forward, c.numbers, aliased, false, c.width, c.enzyme_rules,
+        c.chainrules_warn)
 end
 function _with_discarded_result(c::IRDiffConfig, discard::Bool)
     c.discard_result === discard ? c :
     IRDiffConfig(c.checkpointing, c.chainrules_fallback, c.verify_ir,
-        c.prune_throws, c.forward, c.numbers, c.aliased, discard, c.width, c.enzyme_rules)
+        c.prune_throws, c.forward, c.numbers, c.aliased, discard, c.width, c.enzyme_rules,
+        c.chainrules_warn)
 end
 function _with_width(c::IRDiffConfig, width::Int)
     c.width === width ? c :
     IRDiffConfig(c.checkpointing, c.chainrules_fallback, c.verify_ir,
-        c.prune_throws, c.forward, c.numbers, c.aliased, c.discard_result, width, c.enzyme_rules)
+        c.prune_throws, c.forward, c.numbers, c.aliased, c.discard_result, width, c.enzyme_rules,
+        c.chainrules_warn)
 end
 
 function IRDiffConfig(;
@@ -209,17 +235,19 @@ function IRDiffConfig(;
         prune_throws::Bool = true,
         forward::Bool = false,
         width::Int = 1,
-        enzyme_rules::Bool = true
+        enzyme_rules::Bool = true,
+        chainrules_warn::Bool = true
 )
     IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throws, forward,
-        TypeRef(Union{}), false, false, width, enzyme_rules)
+        TypeRef(Union{}), false, false, width, enzyme_rules, chainrules_warn)
 end
 
 function IRDiffConfig(backend::AutoIRDiff)
     IRDiffConfig(
         checkpointing = backend.checkpointing,
         chainrules_fallback = (backend.chainrules_fallback isa Val{true}),
-        enzyme_rules = (backend.enzyme_rules isa Val{true})
+        enzyme_rules = (backend.enzyme_rules isa Val{true}),
+        chainrules_warn = (backend.chainrules_warn isa Val{true})
     )
 end
 
@@ -227,7 +255,8 @@ function IRDiffConfig(backend::AutoIRDiffForward)
     IRDiffConfig(
         chainrules_fallback = (backend.chainrules_fallback isa Val{true}),
         forward = true,
-        enzyme_rules = (backend.enzyme_rules isa Val{true})
+        enzyme_rules = (backend.enzyme_rules isa Val{true}),
+        chainrules_warn = (backend.chainrules_warn isa Val{true})
     )
 end
 

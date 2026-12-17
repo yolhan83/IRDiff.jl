@@ -149,6 +149,20 @@ Both are always respected, whatever the options below.
 
 ## Choosing the rules
 
+### A warning for the rules of ChainRules
+
+When IRDiff takes an `rrule` or an `frule` of another package without [`@import_chainrule`](@ref), it warns once for
+each function and types of arguments: IRDiff may differentiate the code of the function, which is often faster. Try
+`IRDiff.@ignore_rules f(::T)`. To keep the rule without the warning, name it with `IRDiff.@import_chainrule f(::T)`,
+or pass `chainrules_warn = false` to the backend:
+
+```julia
+AutoIRDiff(chainrules_warn = false)
+AutoIRDiffForward(chainrules_warn = false)
+```
+
+The rules of ChainRules.jl itself, used in the code of LinearAlgebra, give no warning.
+
 ### For a function: `@import_chainrule` and `@ignore_rules`
 
 When a function has rules in both formats, IRDiff takes the one of `EnzymeRules`. [`@import_chainrule`](@ref) makes it

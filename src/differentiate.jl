@@ -2675,6 +2675,7 @@ function _differentiate_block_fwd!(
                 end
             end
         elseif rule_kind === :chainrule
+            _warn_chainrule(ctx.config, fn, call_argtypes)
             cr_tt = TypeRef(Tuple{
                 IRDiffRuleConfig,Core.Typeof(fn.f),_params(call_argtypes.type)...})
             inferred_cr = TypeRef(infer_return_type(

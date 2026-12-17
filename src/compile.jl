@@ -189,7 +189,7 @@ function get_or_compile_plan(
         config = IRDiffConfig(
             config.checkpointing, config.chainrules_fallback, config.verify_ir,
             config.prune_throws, config.forward, numbers, config.aliased, config.discard_result,
-            config.width, config.enzyme_rules)
+            config.width, config.enzyme_rules, config.chainrules_warn)
     end
     return get_or_compile_plan_by_type(
         tt, full_acts, config; world, f = FuncRef(f), argtypes)

@@ -706,3 +706,27 @@ const _AUDIT_CA = [
             central_fdm(5, 1), v -> DI.gradient(f, AutoIRDiffForward(), v), _AUDIT_U)[1]
     end
 end
+
+# A rule of ChainRules of another package, taken without `@import_chainrule`: one warning, which names
+# `@ignore_rules`; none with `chainrules_warn = false` or for a rule named with `@import_chainrule`
+_audit_warn_sq(x) = x^2
+function ChainRulesCore.rrule(::typeof(_audit_warn_sq), x)
+    (_audit_warn_sq(x), dy -> (NoTangent(), 2x * dy))
+end
+ChainRulesCore.frule((_, dx), ::typeof(_audit_warn_sq), x) = (_audit_warn_sq(x), 2x * dx)
+_audit_warn_imp(x) = x^2
+function ChainRulesCore.rrule(::typeof(_audit_warn_imp), x)
+    (_audit_warn_imp(x), dy -> (NoTangent(), 2x * dy))
+end
+IRDiff.@import_chainrule _audit_warn_imp(::Float64)
+
+@testset "Warning for a rule of ChainRules" begin
+    x = [3.0, 1.0]
+    f = x -> _audit_warn_sq(x[1]) + x[2]
+    @test_logs (:warn, r"@ignore_rules _audit_warn_sq\(::Float64\)") DI.gradient(
+        f, AutoIRDiff(), x)
+    @test_logs (:warn, r"`frule` of `_audit_warn_sq") DI.gradient(f, AutoIRDiffForward(), x)
+    g = x -> _audit_warn_sq(x[1]) * x[2]
+    @test_logs DI.gradient(g, AutoIRDiff(chainrules_warn = false), x)
+    @test_logs DI.gradient(x -> _audit_warn_imp(x[1]), AutoIRDiff(), x)
+end
