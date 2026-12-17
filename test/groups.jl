@@ -34,12 +34,15 @@ end
 
 # The matrix of the CI lists as many groups
 function check_ci_groups()
-    yml = joinpath(dirname(@__DIR__), ".github", "workflows", "ReusableTest.yml")
-    isfile(yml) || return nothing
-    m = match(r"group:\s*\[([0-9,\s]*)\]", read(yml, String))
-    m === nothing && error("no `group: [...]` in the matrix of $yml")
-    ci = parse.(Int, split(m[1], ','; keepempty = false))
-    ci == collect(eachindex(GROUPS)) ||
-        error("the CI runs the groups $ci, `test/groups.jl` defines $(length(GROUPS))")
+    # The tests, and the strict check of the generated code (`Test.yml`)
+    for file in ("ReusableTest.yml", "Test.yml")
+        yml = joinpath(dirname(@__DIR__), ".github", "workflows", file)
+        isfile(yml) || continue
+        m = match(r"group:\s*\[([0-9,\s]*)\]", read(yml, String))
+        m === nothing && error("no `group: [...]` in the matrix of $yml")
+        ci = parse.(Int, split(m[1], ','; keepempty = false))
+        ci == collect(eachindex(GROUPS)) ||
+            error("$file runs the groups $ci, `test/groups.jl` defines $(length(GROUPS))")
+    end
     return nothing
 end

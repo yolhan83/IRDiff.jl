@@ -54,3 +54,35 @@ jobs:
         run: |
           julia --project=test -e 'using Pkg; Pkg.instantiate()'
           julia --project=test test/runtests.jl juliac
+
+  strict:
+    # Lists the generated closures that are not static (`src/strict.jl`): a report in the summary of the run, it never
+    # fails the run. The other jobs check the results of the tests.
+    name: "Strict check of the generated code - group ${{ matrix.group }}"
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1, 2, 3, 4, 5, 6, 7]
+    env:
+      JULIA_NUM_THREADS: auto
+      IRDIFF_STRICT: report
+      IRDIFF_STRICT_REPORT: ${{ github.workspace }}/strict-report.tsv
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: "1.13"
+      - name: Use Julia cache
+        uses: julia-actions/cache@v3
+      - uses: julia-actions/julia-buildpkg@v1
+      - uses: julia-actions/julia-runtest@v1
+        continue-on-error: true
+        with:
+          coverage: false
+          test_args: "group=${{ matrix.group }}"
+      - name: Summary
+        if: always()
+        run: julia test/strict_summary.jl strict-report.tsv "Strict check - group ${{ matrix.group }}" >> "$GITHUB_STEP_SUMMARY"

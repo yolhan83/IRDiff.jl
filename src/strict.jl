@@ -1,9 +1,9 @@
 #=============================================================================
  Strict check of the generated code
 
- With the environment variable `IRDIFF_STRICT` set to `warn` or `error`, every closure that IRDiff compiles is
+ With the environment variable `IRDIFF_STRICT` set to `warn`, `error` or `report`, every closure that IRDiff compiles is
  inspected after inference: a call resolved only when the program runs, a `Core.Box` or a jump to the latest world
- (`invokelatest`) is reported. The tests run with it in CI. It costs nothing when the variable is not set.
+ (`invokelatest`) is reported. A job of the CI runs the tests with it and lists what it finds. It costs nothing when the variable is not set.
 =============================================================================#
 
 const _STRICT_DYNAMIC_ENTRIES = (
@@ -50,14 +50,30 @@ function _strict_callee_type(g, ci::Core.CodeInfo)
 end
 _strict_show(st::Expr) = first(replace(sprint(show, st), '\n' => ' '), 160)
 
-# Called for each closure that IRDiff compiles: `kind` and the signature `tt` name it in the message
+# Called for each closure that IRDiff compiles: `kind` and the signature `tt` name it in the message. `IRDIFF_STRICT`:
+# `warn` logs a warning, `error` throws, `report` only writes to the file named by `IRDIFF_STRICT_REPORT` (also written
+# in the other modes when it is set): one line per finding, `kind<TAB>signature<TAB>finding`
+const _STRICT_REPORT_LOCK = ReentrantLock()
 function check_strict(oc::Core.OpaqueClosure, kind::String, @nospecialize(tt))
     mode = get(ENV, "IRDIFF_STRICT", "")
-    mode in ("warn", "error") || return nothing
+    mode in ("warn", "error", "report") || return nothing
     found = strict_report(oc)
     isempty(found) && return nothing
+    found = unique(found)
+    path = get(ENV, "IRDIFF_STRICT_REPORT", "")
+    if !isempty(path)
+        sig = replace(string(tt), '\t' => ' ', '\n' => ' ')
+        lock(_STRICT_REPORT_LOCK) do
+            open(path, "a") do io
+                for line in found
+                    println(io, kind, '\t', sig, '\t', line)
+                end
+            end
+        end
+    end
     msg = "IRDiff strict check: the $(kind) of $(tt) is not static:\n  " *
-          join(unique(found), "\n  ")
-    mode == "error" ? error(msg) : @warn msg maxlog=1000
+          join(found, "\n  ")
+    mode == "error" && error(msg)
+    mode == "warn" && @warn msg maxlog=1000
     return nothing
 end
