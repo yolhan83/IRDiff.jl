@@ -1,9 +1,9 @@
 # An entry of an array that becomes undefined: `Base.unsetindex!` since Julia 1.14, which deprecates `Base._unsetindex!`
 const _unsetindex! = isdefined(Base, :unsetindex!) ? getfield(Base, :unsetindex!) :
                      Base._unsetindex!
-# The functions that the code to differentiate may call: both in Julia 1.14
-const _UNSETINDEX_FUNCTIONS = _unsetindex! === Base._unsetindex! ? (_unsetindex!,) :
-                              (_unsetindex!, Base._unsetindex!)
+# The function that has a forward rule: that of Julia 1.13. The code of `Base.unsetindex!`, which Julia 1.14 calls, is
+# differentiated: the rule made Julia crash on it (second order of the tests of `Dict`)
+const _UNSETINDEX_FUNCTIONS = (Base._unsetindex!,)
 
 # Shared core types, enums, and configuration for IRDiff.jl
 
