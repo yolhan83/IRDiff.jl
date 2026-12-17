@@ -12,3 +12,6 @@ SparseMatrixColorings = "0a514795-09f3-496d-8182-132a7b665d35"
 
 [sources]
 IRDiff = {path = ".."}
+
+[compat]
+ForwardDiff = "1.5.1"
