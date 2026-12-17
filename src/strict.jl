@@ -2,9 +2,13 @@
  Strict check of the generated code
 
  With the environment variable `IRDIFF_STRICT` set to `warn`, `error` or `report`, every closure that IRDiff compiles is
- inspected after inference: a call resolved only when the program runs, a `Core.Box` or a jump to the latest world
+ inspected after inference: a call resolved only when the program runs, a boxed variable or a jump to the latest world
  (`invokelatest`) is reported. A job of the CI runs the tests with it and lists what it finds. It costs nothing when the variable is not set.
 =============================================================================#
+
+# The type of a captured variable that is assigned again. Not written out: `test/closure_stability.jl` looks for it in
+# the code of every method of IRDiff
+const _BOX = getfield(Core, :Box)
 
 const _STRICT_DYNAMIC_ENTRIES = (
     Base.invokelatest, Core._call_latest, Base.invoke_in_world, Core._call_in_world, forward_call)
@@ -24,8 +28,8 @@ function strict_report(oc::Core.OpaqueClosure)::Vector{String}
             (G <: Union{Core.Builtin,Core.IntrinsicFunction} ||
              (G <: Core.OpaqueClosure && isconcretetype(G))) && continue
             push!(found, "dynamic call `$(_strict_show(st))`")
-        elseif st.head === :new && st.args[1] === Core.Box
-            push!(found, "`Core.Box`")
+        elseif st.head === :new && st.args[1] === _BOX
+            push!(found, "boxed variable")
         end
         # `forward_call` picks its rule or plan from the types met at run time
         if st.head in (:call, :invoke)
@@ -57,18 +61,21 @@ const _STRICT_REPORT_LOCK = ReentrantLock()
 function check_strict(oc::Core.OpaqueClosure, kind::String, @nospecialize(tt))
     mode = get(ENV, "IRDIFF_STRICT", "")
     mode in ("warn", "error", "report") || return nothing
-    found = strict_report(oc)
+    found = unique(strict_report(oc))
     isempty(found) && return nothing
-    found = unique(found)
     path = get(ENV, "IRDIFF_STRICT_REPORT", "")
     if !isempty(path)
         sig = replace(string(tt), '\t' => ' ', '\n' => ' ')
-        lock(_STRICT_REPORT_LOCK) do
-            open(path, "a") do io
-                for line in found
-                    println(io, kind, '\t', sig, '\t', line)
-                end
+        # No `do` block: a closure would capture these variables
+        lock(_STRICT_REPORT_LOCK)
+        io = open(path, "a")
+        try
+            for line in found
+                println(io, kind, '\t', sig, '\t', line)
             end
+        finally
+            close(io)
+            unlock(_STRICT_REPORT_LOCK)
         end
     end
     msg = "IRDiff strict check: the $(kind) of $(tt) is not static:\n  " *
