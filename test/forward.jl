@@ -257,13 +257,16 @@ gpu_mul(x) = sum(abs2, mul!(similar(x, 2), reshape(x, 2, 2), x[1:2]))
     end
 
     @testset "rules" begin
+        # These tests check rules of ChainRules on purpose: no warning for them
+        quiet = AutoIRDiffForward(chainrules_warn = false)
         @test value_and_pushforward(enzyme_scalar, 2.0, 1.0) == (8.0, 100.0)
         @test value_and_pushforward(z -> 2 * enzyme_scalar(z), 2.0, 1.0) == (16.0, 200.0)
-        @test value_and_pushforward(frule_scalar, 2.0, 1.0) == (8.0, 100.0)
-        @test value_and_pushforward(z -> 2 * frule_scalar(z), 2.0, 1.0) == (16.0, 200.0)
+        @test value_and_pushforward(frule_scalar, 2.0, 1.0; backend = quiet) == (8.0, 100.0)
+        @test value_and_pushforward(z -> 2 * frule_scalar(z), 2.0, 1.0; backend = quiet) ==
+              (16.0, 200.0)
         nofallback = AutoIRDiffForward(chainrules_fallback = false)
         @test pushforward(z -> 2 * frule_scalar(z), 2.0, 1.0; backend = nofallback) == 24.0
-        @test_throws "frule" pushforward(z -> no_frule(z, z), 2.0, 1.0)
+        @test_throws "frule" pushforward(z -> no_frule(z, z), 2.0, 1.0; backend = quiet)
     end
 
     @testset "errors" begin

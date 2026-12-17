@@ -859,7 +859,8 @@ function _check_rrule_type(ctx, fn::FuncRef, call_argtypes::TypeRef, typ::TypeRe
         length(_params(inferred.type)) == 2 ||
         return nothing
     R = TypeRef(_tuple_element_type(inferred, 1))
-    R.type <: widen_type(typ.type) && return nothing
+    # A wider inferred type, as a `Union` of `getproperty`, may still hold the result of the call
+    typeintersect(R.type, widen_type(typ.type)) === Union{} || return nothing
     _rrule_type_error(fn, call_argtypes, R, typ)
     return nothing
 end

@@ -10,8 +10,9 @@ using EnzymeCore
 import DifferentiationInterface as DI
 
 const _AUDIT_FDM = central_fdm(5, 1)
-const _AUDIT_R = AutoIRDiff()
-const _AUDIT_F = AutoIRDiffForward()
+# These tests check rules of ChainRules on purpose: no warning for them
+const _AUDIT_R = AutoIRDiff(chainrules_warn = false)
+const _AUDIT_F = AutoIRDiffForward(chainrules_warn = false)
 
 # Module-level helpers for rule / name-shadowing / EnzymeRules / inactive_type tests
 @noinline _audit_throw_dart(x) = x^3
@@ -371,7 +372,7 @@ EnzymeCore.EnzymeRules.inactive_type(::Type{_AuditInactiveCfg}) = true
         sz_before = IRDiff.plan_cache_size()
         @eval _audit_unrelated_fn_1() = 1
         @test Base.invokelatest(IRDiff.is_plan_valid, p_cache.plan)
-        g_after = Base.invokelatest(DI.gradient, k_cache, _AUDIT_R, xc)
+        g_after = Base.invokelatest(DI.gradient, k_cache, AutoIRDiff(), xc)
         @test g_after ≈ ForwardDiff.gradient(k_cache, xc)
         @test IRDiff.plan_cache_size() == sz_before
     end
@@ -522,7 +523,7 @@ end
     @test DI.gradient(
         x -> (y = copy(x); s = sum(y .^ 2); s + _audit_clear(y)), AutoIRDiff(), x) ≈
           2x
-    @test DI.gradient(x -> sum(x) + _audit_sum_sq(x), AutoIRDiff(), x) ≈ 1 .+ 2x
+    @test DI.gradient(x -> sum(x) + _audit_sum_sq(x), _AUDIT_R, x) ≈ 1 .+ 2x
 end
 
 # `enzyme_rules = false`: the rules of `EnzymeRules` of other packages are ignored, and the code is differentiated
@@ -665,13 +666,13 @@ _audit_view_write(x) = (w = copy(x); _audit_first2(w)[1] = x[3] * 3; sum(w .^ 2)
 @testset "rrule whose result shares the memory of an argument" begin
     x = [0.7, 1.3, -0.4]
     # Read only: the rule applies
-    @test DI.gradient(x -> sum(_audit_first2(x) .^ 2), AutoIRDiff(), x) ≈ [1.4, 2.6, 0.0]
+    @test DI.gradient(x -> sum(_audit_first2(x) .^ 2), _AUDIT_R, x) ≈ [1.4, 2.6, 0.0]
     # A new array, in which the code writes: the rule applies
     @test DI.gradient(
-        x -> (y = _audit_fresh2(x); y[1] = x[3]; sum(y .^ 2)), AutoIRDiff(), x) ≈
+        x -> (y = _audit_fresh2(x); y[1] = x[3]; sum(y .^ 2)), _AUDIT_R, x) ≈
           [0.0, 2.6, -0.8]
     err = try
-        DI.gradient(_audit_view_write, AutoIRDiff(), x)
+        DI.gradient(_audit_view_write, _AUDIT_R, x)
         nothing
     catch e
         e
