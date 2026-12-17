@@ -1,0 +1,14 @@
+# Changes here will be overwritten by Copier
+_commit: v0.20.0
+AddPrecommitUpdateCI: false
+Authors: Yolhan Mannes
+JuliaMinVersion: '1.13'
+License: MIT
+LicenseCopyrightHolders: Yolhan Mannes
+PackageName: IRDiff
+PackageOwner: yolhan83
+PackageUUID: 92d21c81-0b52-4009-8238-f3f47393780a
+StrategyConfirmIncluded: false
+StrategyLevel: 2
+StrategyReviewExcluded: false
+_src_path: https://github.com/JuliaBesties/BestieTemplate.jl

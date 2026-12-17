@@ -1,0 +1,254 @@
+# The compiler part of IRDiff must be analysable like a program in a static language: the fields of its structs and the variables
+# of its functions have concrete types, or unions of concrete types (tested with `isa` before any call: `test/jet`).
+# The exceptions are listed below, with their reason. Visited: every function reached from the entry points of the compiler, also
+# through a closure given to a function of Base; not the code that runs with the differentiated program.
+#     julia --project=test test/static.jl          # prints what is abstract and not listed
+module StaticTests
+
+using IRDiff, Test
+const D = IRDiff
+const CC = Base.Compiler
+const SC, C = D.StructuredIRCode, D.IRDiffConfig
+const ENTRIES = Any[
+    (D.analyze_structured_ir, Tuple{SC,Vector{D.ActivityKind}}),
+    (D.differentiate_structured_ir,
+        Tuple{SC,D.AnalysisResult,Vector{D.ActivityKind},D.TypeList,D.TypeList,Type,C}),
+    (D.compile_forward_plan, Tuple{Type{<:Tuple},Tuple{Vararg{Bool}},C}),
+    (D.get_or_compile_forward_plan, Tuple{Type{<:Tuple},Tuple{Vararg{Bool}},C}),
+    (D.compile_ad_plan_by_type, Tuple{Type{<:Tuple},Tuple{Vararg{ActivityKind}},C}),
+    (D.get_or_compile_plan_by_type, Tuple{Type{<:Tuple},Tuple{Vararg{ActivityKind}},C}),
+    (D.lower_to_ir, Tuple{SC}),
+    (D.should_block_inlining, Tuple{D.IRDiffInterpreter,Core.MethodInstance})]
+function closed(@nospecialize T)
+    T === Union{} || T isa Union && closed(T.a) && closed(T.b) ||
+        T isa DataType && (Base.isType(T) || Base.isconcretetype(T) && inner(T))
+end
+function inner(T)
+    T <: Union{Array,Memory,AbstractDict,AbstractSet,Tuple,NamedTuple,Base.RefValue} ||
+        return true
+    all(p -> !(p isa Type) || closed(p), T.parameters)
+end
+function short(T)
+    first(replace(string(T), "IRStructurizer." => "", "IRDiff." => "", "Core." => ""), 70)
+end
+fields = String[]
+for n in names(D; all = true)
+    isdefined(D, n) && !startswith(string(n), '#') || continue
+    T = getfield(D, n)
+    T isa Type || continue
+    U = Base.unwrap_unionall(T)
+    U isa DataType && parentmodule(U) === D && isstructtype(U) || continue
+    for i in 1:fieldcount(U)
+        F = fieldtype(U, i)
+        (F isa TypeVar || Base.has_free_typevars(F) || closed(F)) ||
+            push!(fields, "$n.$(fieldname(U, i))::$(short(F))")
+    end
+end
+unique!(fields)
+seen = Set{Any}()
+# Calls with too many methods to visit them all
+const unvisited = Set{Any}()
+vars = Dict{Any,Any}()
+# Comparisons and look-ups that give a wrapper and the value that it wraps: always false, and no error. Wrappers placed in an `Expr`.
+const W = Union{D.TypeRef,D.FuncRef,D.Operand}
+const silent = Set{String}()
+wraps(@nospecialize T) = T !== Union{} && T <: W
+function some(@nospecialize T)
+    T !== Union{} && any(u -> u <: W || u <: AbstractArray{<:W}, Base.uniontypes(T))
+end
+function silent_error(@nospecialize(f), ts)
+    n = length(ts)
+    f === Core._expr && return any(some, ts[2:end])
+    n == 3 && f in (===, ==, !=, !==, <:) &&
+        return wraps(ts[2]) != wraps(ts[3]) && ts[2] !== Union{} && ts[3] !== Union{}
+    n == 3 && f === isa &&
+        return wraps(ts[2]) && Base.isType(ts[3]) &&
+               typeintersect(ts[3].parameters[1], ts[2]) === Union{}
+    if n == 3 && f === in
+        (ts[2] === Union{} || ts[3] === Union{}) && return false
+        ts[3] <: Union{AbstractArray,AbstractSet} || return wraps(ts[2])
+        return wraps(ts[2]) != (eltype(ts[3]) <: W)
+    end
+    n >= 3 && f in (haskey, get, getindex, delete!) && wraps(ts[3]) &&
+        return !(ts[2] <: D.IRMap || Base.isType(ts[2]) ||
+                 ts[2] <: AbstractDict && keytype(ts[2]) <: W)
+    n == 3 && f === push! && ts[2] <: AbstractSet &&
+        return wraps(ts[3]) != (eltype(ts[2]) <: W)
+    return false
+end
+# Every method wants a wrapper where the call gives a value that may not be one (the type of a variable is checked elsewhere, and
+# may be narrowed by an `isa` that is not visible here)
+function unwrapped(ms, args, ts)
+    isempty(ms) && return false
+    all(mm -> mm.method.module === D, ms) || return false
+    any(2:length(ts)) do i
+        (args[i] isa Union{Core.SlotNumber,Core.Argument} || ts[i] === Union{} ||
+         ts[i] <: W) && return false
+        all(ms) do mm
+            ps = Base.unwrap_unionall(mm.method.sig).parameters
+            i <= length(ps) && ps[i] isa Type && ps[i] <: W
+        end
+    end
+end
+function closure(@nospecialize T)
+    T isa DataType && T <: Function && parentmodule(T) === D &&
+        occursin('#', string(nameof(T))) ||
+        T isa DataType &&
+            T <: Union{Base.Generator,Base.Iterators.Filter,Base.Fix2,ComposedFunction} &&
+            any(closure, T.parameters)
+end
+function visit(@nospecialize(sig))
+    sig in seen && return
+    push!(seen, sig)
+    length(seen) > 20000 && error("trop")
+    r = Base.code_typed_by_type(sig; optimize = false)
+    for (ci, _) in r
+        ci isa Core.CodeInfo || continue
+        m = ci.parent isa Core.MethodInstance ? ci.parent.def : nothing
+        if m isa Method && m.module === D
+            f = basename(string(m.file))
+            for (i, T0) in enumerate(something(ci.slottypes, []))
+                T = CC.widenconst(T0)
+                nm = string(ci.slotnames[i])
+                (i == 1 || isempty(nm) || startswith(nm, '#') || startswith(nm, '@')) &&
+                    continue
+                k = (f, Int(m.line), string(m.name), nm)
+                vars[k] = haskey(vars, k) ? Union{vars[k],T} : T
+            end
+        end
+        for st in ci.code
+            st isa Expr && st.head === :(=) && (st = st.args[2])
+            st isa Expr && st.head === :call || continue
+            ts = Any[]
+            for a in st.args
+                T = try
+                    CC.widenconst(CC.argextype(
+                        a, ci, CC.VarState[CC.VarState(t, false) for t in ci.slottypes]))
+                catch
+                    Any
+                end
+                push!(ts, T)
+            end
+            g = try
+                CC.singleton_type(CC.argextype(st.args[1], ci,
+                    CC.VarState[CC.VarState(t, false) for t in ci.slottypes]))
+            catch
+                nothing
+            end
+            g !== nothing && m isa Method && m.module === D && silent_error(g, ts) &&
+                push!(silent,
+                    string(basename(string(m.file)), ":", m.line, " ",
+                        m.name, "  ", g, short(Tuple{ts[2:end]...})))
+            F = ts[1]
+            F isa DataType || continue
+            F <: Core.Builtin && continue
+            s2 = try
+                Tuple{ts...}
+            catch
+                continue
+            end
+            ms = Base._methods_by_ftype(s2, 8, Base.get_world_counter())
+            if ms === nothing
+                m isa Method && m.module === D && push!(unvisited, CC.singleton_type(F))
+                continue
+            end
+            m isa Method && m.module === D && unwrapped(ms, st.args, ts) &&
+                push!(silent,
+                    string(basename(string(m.file)), ":", m.line, " ",
+                        m.name, " passes a bare value to ", short(F)))
+            for mm in ms
+                # Also the functions of Base that receive a closure of IRDiff, such as `any(x -> ..., xs)`
+                (mm.method.module === D || any(closure, ts)) && visit(mm.spec_types)
+            end
+        end
+    end
+end
+foreach(e -> visit(Tuple{typeof(e[1]),e[2].parameters...}), ENTRIES)
+
+#=============================================================================
+ What may be abstract
+=============================================================================#
+
+# function => variables
+allowed(pairs...) = Dict{String,Set{String}}(k => Set(split(v)) for (k, v) in pairs)
+const ALLOWED = merge(
+    # 1. Where a type, a function or a constant of the differentiated program gets its wrapper, or is looked at
+    allowed("TypeRef" => "T", "FuncRef" => "f", "Constant" => "value",
+        "Operand" => "x", "_operands" => "xs",
+        "_operand_lists" => "l lists", "_statement" => "x", "CallParts" => "mi", "_int" => "v", "_barg_type" => "v",
+        "get" => "default", "TypeList" => "Ts", "getindex" => "Ts", "push!" => "T", "setindex!" => "T",
+        "TypedIndex" => "T", "_resolve_callee" => "f", "_resolve_fn_obj" => "fn_expr", "_unwrap_quote" => "x",
+        "_symbol_name" => "t", "_is_own_call" => "g", "_is_stored_field" => "name",
+        "_rewritten_qr_call" => "name",
+        "IRDiffStructurizationError" => "argtypes func"),
+    # 2. Functions on types, which the code that runs also calls on types that are known
+    allowed("cotangent_type" => "T names", "forward_tangent_type" => "T",
+        "widen_type" => "T", "number_types" => "T found seen",
+        "_is_fwd_inactive" => "T", "_is_value_array" => "T", "_union_number" => "N T", "_has_placeholder" => "T",
+        "_duplicated_shadow_type" => "names", "_mixed_fshadow_type" => "names", "_forward_closure_type" => "R mask",
+        "is_gpu_array_type" => "p", "_is_active_ref" => "T", "resolve_forward_rule" => "argtypes",
+        "infer_return_type" => "tt", "has_primitive_rule" => "argtypes", "_is_scalar_unary_func" => "f",
+        "_is_scalar_binary_func" => "f"),
+    # 3. Entry points: the signature and the activities of the call to differentiate
+    allowed("analyze_structured_ir" => "numbers",
+        "differentiate_structured_ir" => "ret_type fwd_argtypes rev_argtypes",
+        "compile_ad_plan_by_type" => "tt full_acts act_tup argtypes fwds_mc rev_mc",
+        "get_or_compile_plan_by_type" => "tt full_acts argtypes cached plan",
+        "compile_forward_plan" => "tt mask in_progress", "get_or_compile_forward_plan" => "tt mask in_progress cached plan",
+        "capture_structured_ir_by_type" => "tt argtypes e inferred res", "_active_numbers" => "activities"),
+    # 4. Plans and closures: each has its own type, which is what makes the code that runs fast
+    allowed("_CachedPlan" => "plan", "_store_plan!" => "plan",
+        "store_plan!" => "plan", "lookup_plan" => "activities",
+        "register_closure_source!" => "oc", "closure_source" => "oc", "DiffContext" => "sub_plan_cache",
+        "_differentiate_block_fwd!" => "child_plan", "_differentiate_block_rev!" => "child_plan arg_acts",
+        "_capture_reverse" => "dummy_args", "FwdBuilder" => "in_progress", "_flags" => "mask",
+        "_opaque_plan" => "cached in_progress mask oc plan", "_child_closure" => "mask rec tt",
+        "_compile_forward_plan" => "closure in_progress mask mc rec", "_forward_closure_source" => "mask plan tt",
+        "_forward_function!" => "callee", "_forward_opaque!" => "callee mask", "_opaque_closure" => "plan",
+        "_Key" => "parts", "_put!" => "d v value"),
+    # 5. Tables of methods and code of Julia, whose elements are `Any`
+    allowed("_max_pw_entry" => "f nxt",
+        "_max_pw_level" => "a1 an ls n1 t1 tn", "_max_pw_mem" => "ei mem",
+        "_scan_rule_world" => "defs field k v", "_scan_rule_world_fallback" => "fn",
+        "resolve_method_instance" => "match matches tt", "_collect_memory_args" => "argtypes",
+        "_check_while_loops" => "vals", "_collect_ir_locations" => "stmt", "_resolve_static_parameters!" => "stmt",
+        "_position_of_parameter" => "tv", "_has_foreigncall" => "s", "_calls_foreign_code" => "s",
+        "_should_block_inlining_forward" => "u", "should_block_inlining" => "u", "_call_params" => "e",
+        "_enzyme_arg_matches" => "target", "_enzyme_params_match_args" => "elem_p p", "_has_concrete_rrule" => "mm ms u",
+        "_is_concrete_rrule_method" => "pf", "has_enzyme_rule" => "p_cfg p_func", "is_enzyme_inactive" => "mm ms p2",
+        "_has_concrete_frule" => "pf", "has_enzyme_forward_rule" => "p_func"))
+# 6. The boundary with open code, in the last section of `src/static.jl`
+const BOUNDARY = Set(split("_activity _among _closure _construct _convert _eltype _error_string _extract_type _field_types _fieldnames \
+    _function_name _has_inactive_rule _inactive _is_registered_chainrule _is_type_below _keytype _known_global _map_types _params \
+    _params_from _promote_op _raw_field_types _return_type _show_string _type_list _type_params _valtype _widenconst _wrapper _zero_of"))
+const ALLOWED_FIELDS = Set(split("Constant.value FuncRef.f TypeRef.type IRDiffStructurizationError.func \
+    IRDiffStructurizationError.argtypes DiffContext.sub_plan_cache ForwardADPlan.mc FwdBuilder.in_progress _CachedPlan.plan _Key.parts"))
+
+# `#f#12` (body of a function with keyword arguments) and `#f##0` (closure) are parts of `f`
+base_name(name) = (m = match(r"^#([^#]+)#", name); m === nothing ? name : String(m[1]))
+function is_allowed(file, name, var)
+    f = base_name(name)
+    return file == "static.jl" && f in BOUNDARY || var in get(ALLOWED, f, Set{String}())
+end
+
+@testset "Static types in the compiler part" begin
+    @test length(vars) > 3000      # the visit has reached the whole compiler
+    abstract = sort!(["$f:$line $name  $nm::$(short(T))"
+                      for ((f, line, name, nm), T) in vars
+                      if !closed(T) && !is_allowed(f, name, nm)])
+    @test abstract == String[]
+    @test filter(x -> !(first(split(x, "::")) in ALLOWED_FIELDS), fields) == String[]
+    @test sort!(collect(silent)) == String[]
+    # Nothing escapes the visit, except reading an open value
+    @test issubset(unvisited, (getproperty, isempty))
+    # No exception is out of date
+    used = Set((f, base_name(name), nm)
+    for ((f, _, name, nm), T) in vars if !closed(T))
+    unused = ["$f => $v"
+              for (f, vs) in ALLOWED for v in vs if !any(u -> u[2:3] == (f, v), used)]
+    append!(unused, filter(b -> !any(u -> u[1:2] == ("static.jl", b), used), BOUNDARY))
+    append!(unused, setdiff(ALLOWED_FIELDS, first.(split.(fields, "::"))))
+    @test unused == String[]
+end
+
+end

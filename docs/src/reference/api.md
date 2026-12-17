@@ -1,0 +1,96 @@
+# API reference
+
+## Backends
+
+```@docs
+AutoIRDiff
+AutoIRDiffForward
+Revolve
+IRDiffConfig
+```
+
+## Reverse mode
+
+```@docs
+prepare_gradient
+value_and_gradient
+value_and_gradient!
+gradient
+gradient!
+prepare_pullback
+value_and_pullback
+value_and_pullback!
+pullback
+pullback!
+prepare_ad
+```
+
+## Forward mode
+
+```@docs
+prepare_pushforward
+prepare_pushforward_inplace
+value_and_pushforward
+value_and_pushforward!
+pushforward
+pushforward!
+TangentBatch
+value_and_pushforward_batch
+value_and_pushforward_batch!
+pushforward_batch
+pushforward_batch!
+```
+
+## Rules
+
+```@docs
+@import_chainrule
+IRDiffRuleConfig
+IRDiffRevConfig
+```
+
+## Plans
+
+```@docs
+ADPrep
+CompiledADPlan
+StaticADPlan
+ForwardADPrep
+ForwardADPlan
+StaticForwardADPlan
+static_prep
+clear_plan_cache!
+IRDiffStructurizationError
+```
+
+## Activities and shadows
+
+```@docs
+ActivityKind
+ACT_CONST
+ACT_ACTIVE
+ACT_DUPLICATED
+ACT_MIXED
+Mixed
+classify_type
+is_inactive_type
+make_shadow
+zero_shadow!
+accumulate_tangent
+accumulate_tangent!
+```
+
+## Tape
+
+```@docs
+Stack
+Tape
+TapeLayout
+TapeSlot
+get_stack
+push_tape!
+pop_tape!
+reset!
+checkpoint_ptrs
+restore_ptrs!
+```

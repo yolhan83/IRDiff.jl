@@ -1,0 +1,394 @@
+# Forward mode (`AutoIRDiffForward`). Included by `runtests.jl`.
+
+module ForwardModeTests
+
+using Test, LinearAlgebra, Random
+using IRDiff
+import ADTypes, ChainRulesCore, EnzymeCore
+import DifferentiationInterface as DI
+import DifferentiationInterfaceTest as DIT
+using FiniteDifferences, GPUArrays, JLArrays
+
+const FDM = central_fdm(5, 1)
+fd(f, x, dx) = FDM(t -> f(x .+ t .* dx), 0.0)
+
+# Compare the value and the derivative with a primal run and central finite differences
+function check(f, x, dx)
+    y, dy = value_and_pushforward(f, copy(x), dx)
+    return isapprox(y, f(copy(x))) &&
+           isapprox(dy, fd(z -> f(copy(z)), x, dx); rtol = 1e-6, atol = 1e-7)
+end
+
+# --- Custom rules -----------------------------------------------------------
+
+# The factor 100 tells a call of the rule from a differentiation of the body
+enzyme_scalar(x) = x^3
+function EnzymeCore.EnzymeRules.forward(
+        config::EnzymeCore.EnzymeRules.FwdConfig, ::EnzymeCore.Const{typeof(enzyme_scalar)},
+        ::Type, x::EnzymeCore.Duplicated)
+    y, dy = x.val^3, 100 * x.dval
+    EnzymeCore.EnzymeRules.needs_primal(config) || return dy
+    return EnzymeCore.Duplicated(y, dy)
+end
+
+frule_scalar(x) = x^3
+ChainRulesCore.frule((_, dx), ::typeof(frule_scalar), x) = (x^3, 100 * dx)
+
+no_frule(x, y) = x * y
+ChainRulesCore.frule(_, ::typeof(no_frule), x, y) = nothing
+
+# --- Functions under test ---------------------------------------------------
+
+struct Pair2{T}
+    a::T
+    b::T
+end
+mutable struct Accumulator
+    total::Float64
+    n::Int
+end
+
+branch(x) = x > 0 ? sin(x) * x : cos(x) + x * x
+function while_loop(x)
+    s, n = 1.0, 0
+    while s < 50.0
+        s = s * x + 1.0
+        n += 1
+    end
+    return s + n
+end
+function loop_break(x)
+    s = x
+    for i in 1:100
+        s *= 1.1
+        s > 20 && break
+    end
+    return s
+end
+recursive(n, x) = n <= 1 ? x : recursive(n - 1, x) * 0.5 + recursive(n - 2, x)^2
+structs(x) = (p = Pair2(x, 2x); q = Pair2(p.a * p.b, 1.0); q.a + q.b * p.a)
+function reference(x)
+    r = Ref(0.0)
+    for i in 1:5
+        r[] += x^i
+    end
+    return r[]
+end
+function special(x)
+    rem(x, 0.7) + mod(x, 0.3) + x^2.5 + 2.0^x + hypot(x, 3.0) + atan(x, 2.0) +
+    clamp(x, 0.0, 1.0) +
+    max(x, 1) + sinpi(x) + log1p(x) + tanh(x) + cbrt(x) + abs(-x) +
+    (@fastmath x * 2 + sqrt(x))
+end
+complex_number(x) = real(exp(complex(x, 2x)) * complex(1.0, x)) + abs(complex(x, 1.0))
+closure(x) = (h = y -> y * x; sum(h.(1.0:3.0)))
+splat(x, ys...) = x * sum(ys)
+varargs(x) = splat(x, x, 2.0, x^2)
+dictionary(x) = (d = Dict(1 => x); d[1] * 2)
+
+const A = [5.0 1.0 -0.3 0.2; 0.4 6.0 0.1 -1.0; -0.2 0.7 4.0 0.5; 0.3 -0.6 0.8 7.0]
+untyped_global = 2.0
+
+function loop(x)
+    s = 0.0
+    for i in 1:length(x)
+        s += x[i] * x[i] + sin(x[i])
+    end
+    return s
+end
+function nested_loops(x)
+    s = 0.0
+    for i in 1:3
+        t = 0.0
+        for j in 1:4
+            t += x[j] * i
+            t > 1 && (t *= 0.5)
+        end
+        s += t^2
+    end
+    return s
+end
+function fill_buffer(x)
+    y = zeros(length(x))
+    for i in eachindex(x)
+        y[i] = x[i]^2
+    end
+    return sum(y) + y[1]
+end
+grow(x) = (v = Float64[];
+for a in x
+    push!(v, a * a)
+end;
+sum(v) * length(v))
+function overwrite(x0)
+    x = copy(x0)
+    x[1:2] .= x[3:4]
+    y = copy(x)
+    y[2:3] .*= 2
+    return sum(y .^ 3)
+end
+function mutable_struct(x)
+    c = Accumulator(0.0, 0)
+    for v in x
+        c.total += v * v
+        c.n += 1
+    end
+    return c.total / c.n
+end
+function views(x)
+    y = copy(x)
+    for k in 1:3
+        @views y[2:end] .+= 0.1 .* y[1:(end - 1)]
+    end
+    return sum(y .^ 2)
+end
+function reductions(x)
+    sum(abs2, x) + prod(x) + maximum(x) - minimum(x) + sum(x; init = 1.0) +
+    sum(v -> v * x[1], x) +
+    mapreduce(abs2, max, x) + sum(sum(reshape(x, 2, 2); dims = 1) .^ 2)
+end
+function maps(x)
+    sum(map(v -> v > 0 ? v^3 : -v, x)) + sum(map((a, b) -> a * b, x, 2x)) +
+    sum(v^2 + i for (i, v) in enumerate(x))
+end
+function broadcasts(x)
+    sum(sin.(x) .+ 2.0 .* x .* x) + sum(ifelse.(x .> 0.5, x, 0.1)) +
+    sum(abs2, exp.(complex.(x, 1.0)))
+end
+typed_kernel(x::Float64) = x * x + 1
+broadcast_plan(x) = sum(typed_kernel.(x)) + sum(recursive.(5, x))
+function linalg(x)
+    sum((A * x) .^ 2) + x' * (A \ x) + dot(x, A, x) + norm(x) + norm(x, 1) + norm(x, 3) +
+    norm(x, Inf) +
+    sum(Symmetric(A) * x) + sum(Diagonal(x) * x) + sum(UpperTriangular(A) \ x)
+end
+determinants(x) = logdet(A'A + sum(abs2, x) * I) + det(A .+ x) + tr(inv(A .+ x))
+function buffers(x)
+    w = similar(x)
+    mul!(w, A, x)
+    w .= w .+ x
+    return sum(abs2, vcat(w, x)) + sum(hcat(x, 2x) * [1.0, 2.0])
+end
+factor_lu(x) = (F = lu(A .+ x); sum(F \ x) + logdet(F))
+function factor_lu_inplace(x)
+    F = lu(A .* (2 + x[1]); check = false)
+    y = copy(x)
+    ldiv!(F, y)
+    return sum(abs2, y)
+end
+factor_cholesky(x) = sum(cholesky(Symmetric(A'A .+ x .* x')) \ x)
+function factor_cholesky_lower(x)
+    (F = cholesky(Hermitian(A'A .+ x .* x', :L)); sum(abs2, F \ (x .* x')) + logdet(F))
+end
+function range_length(x)
+    sum(abs2, range(x[1], x[2]; length = 5)) + sum(sin, range(0.0, x[2]; length = 11))
+end
+function range_step(x)
+    sum((x[1]:x[2]:5.0) .^ 2) +
+    sum(i * v for (i, v) in enumerate(range(x[1]; step = x[2], length = 7)))
+end
+function array_of_arrays(x)
+    (b = Vector{Vector{Float64}}(); push!(b, x); push!(b, 2x); sum(b[1] .* b[2]))
+end
+function iterators(x)
+    sum(t -> t[1] * t[2], zip(x, reverse(x))) + sum(sort(x) .* (1:4)) + sum(x[[1, 3]]) +
+    sum(x[x .> 0])
+end
+unstable(x) = sum(x) * untyped_global
+array_output(x) = sin.(x) .* sum(x)
+
+function inplace!(y, x)
+    for i in eachindex(x)
+        y[i] = sin(x[i]) * x[1]
+    end
+    return nothing
+end
+view_inplace!(y, x) = (copyto!(view(y, 1:4), x); copyto!(view(y, 5:8), 2 .* x); nothing)
+with_cache(x, c) = (c .= x .^ 2; sum(c) + c[1])
+returns_cache(x, c) = (c .= x .^ 2; c)
+
+# GPU programs that allocate and fill their own buffers
+gpu_similar(x) = (w = similar(x, 2, 2); w .= reshape(x, 2, 2); sum(w * w))
+gpu_fill(x) = (w = fill!(similar(x), 2.0); w .*= x; sum(view(w, 2:3)))
+function gpu_overwrite(x)
+    w = zero(x)
+    w .+= x .* x
+    w[1:2] .= x[3:4]
+    return sum(w .^ 2)
+end
+function gpu_loop(x)
+    w = copy(x)
+    for i in 1:3
+        w .= w .* x .+ 1
+    end
+    return sum(w)
+end
+gpu_copyto(x) = (w = similar(x); copyto!(w, x); copyto!(w, 1, x, 3, 2); sum(w .^ 3))
+gpu_mul(x) = sum(abs2, mul!(similar(x, 2), reshape(x, 2, 2), x[1:2]))
+
+@testset "Forward mode" begin
+    x = [0.3, 1.2, -0.7, 0.9]
+    dx = [0.1, -0.4, 0.5, 1.0]
+
+    @testset "scalar: $f" for f in (
+        sin, branch, while_loop, loop_break, structs, reference, special,
+        complex_number, closure, varargs, dictionary, Base.Fix1(recursive, 6))
+        @test check(f, 1.3, 0.7)
+    end
+    @test check(branch, -1.3, 0.7)
+
+    @testset "array: $f" for f in (
+        sum, norm, loop, nested_loops, fill_buffer, grow, overwrite,
+        mutable_struct, views, reductions, maps, broadcasts, broadcast_plan, linalg, determinants,
+        buffers, factor_lu, factor_lu_inplace, factor_cholesky, factor_cholesky_lower, range_length,
+        range_step, array_of_arrays, iterators, unstable, array_output)
+        @test check(f, x, dx)
+    end
+
+    @testset "precision and matrices" begin
+        y, dy = value_and_pushforward(v -> sum(Float32.(v)), x, dx)
+        @test dy isa Float32 && dy ≈ sum(dx)
+        M, dM = reshape(1.0:6.0, 2, 3) |> collect, ones(2, 3)
+        @test pushforward(Z -> Z * Z', M, dM) ≈ dM * M' + M * dM'
+        x32 = Float32.(x)
+        @test @inferred(pushforward(prepare_pushforward(loop, x32), loop, x32, x32)) isa
+              Float64
+        @test eltype(pushforward(array_output, x32, x32)) === Float32
+    end
+
+    @testset "rules" begin
+        @test value_and_pushforward(enzyme_scalar, 2.0, 1.0) == (8.0, 100.0)
+        @test value_and_pushforward(z -> 2 * enzyme_scalar(z), 2.0, 1.0) == (16.0, 200.0)
+        @test value_and_pushforward(frule_scalar, 2.0, 1.0) == (8.0, 100.0)
+        @test value_and_pushforward(z -> 2 * frule_scalar(z), 2.0, 1.0) == (16.0, 200.0)
+        nofallback = AutoIRDiffForward(chainrules_fallback = false)
+        @test pushforward(z -> 2 * frule_scalar(z), 2.0, 1.0; backend = nofallback) == 24.0
+        @test_throws "frule" pushforward(z -> no_frule(z, z), 2.0, 1.0)
+    end
+
+    @testset "errors" begin
+        @test_throws "boom" pushforward(z -> error("boom"), 1.0, 1.0)
+        @test_throws DomainError pushforward(sqrt, -1.0, 1.0)
+        storage = zeros(4)
+        @test_throws "Cache" pushforward(z -> (storage .= z; sum(storage)), x, dx)
+        @test_throws "try" pushforward(z -> try
+                sqrt(z)
+            catch
+                z
+            end, 1.0, 1.0)
+        @test_throws DimensionMismatch pushforward(sum, x, ones(3))
+    end
+
+    # Julia 1.13 corrupts the arguments of an `OpaqueClosure` when none of them, nor the result, is unboxed
+    @testset "closures with only boxed arguments" begin
+        run(p, f::F, args::Vararg{Any,N}) where {F,N} = value_and_pushforward(p, f, args...)
+        keep_first(a, b) = a
+        p = prepare_pushforward(unstable, x)
+        @test run(p, unstable, x, dx)[2] ≈ 2 * sum(dx)
+        p = prepare_pushforward_inplace(view_inplace!, zeros(8), x)
+        @test run(p, view_inplace!, zeros(8), x, dx)[2] ≈ [dx; 2dx]
+        # Same in reverse mode, with an empty tape
+        rev(p, w, f::F, args::Vararg{Any,N}) where {F,N} = IRDiff.execute_ad!(
+            p, w, f, args...)
+        y, _, shadows = rev(
+            IRDiff.prepare_ad(keep_first, x, dx), copy(dx), keep_first, x, dx)
+        @test y == x && shadows[2] == dx && iszero(shadows[3])
+    end
+
+    @testset "inference and allocations" begin
+        bytes(p, f::F, z, dz) where {F} = (value_and_pushforward(p, f, z, dz);
+        @allocated value_and_pushforward(
+            p, f, z, dz))
+        for f in (branch, while_loop, structs, reference, Base.Fix1(recursive, 6))
+            p = prepare_pushforward(f, 1.3)
+            @inferred value_and_pushforward(p, f, 1.3, 0.7)
+            @test bytes(p, f, 1.3, 0.7) == 0
+        end
+        for f in (loop, nested_loops, sum)
+            p = prepare_pushforward(f, x)
+            @inferred value_and_pushforward(p, f, x, dx)
+            @test bytes(p, f, x, dx) == 0
+        end
+        # Broadcasts allocate their value and their derivative, and nothing else
+        for (f, n) in (
+            (z -> sin.(z), 1), (z -> sum(abs2, z), 0), (z -> sin.(z) .* sum(z), 1),
+            (z -> sum(sin.(z) .+ 2.0 .* z .* z), 1))
+            p = prepare_pushforward(f, x)
+            @inferred value_and_pushforward(p, f, x, dx)
+            @test bytes(p, f, x, dx) == 2n * @allocated(zeros(4))
+        end
+        bytes!(p, dy, f!::F, y, z, dz) where {F} = (value_and_pushforward!(
+            p, dy, f!, y, z, dz);
+        @allocated value_and_pushforward!(p, dy, f!, y, z, dz))
+        y, dy = zeros(4), zeros(4)
+        @test bytes!(prepare_pushforward_inplace(inplace!, y, x), dy, inplace!, y, x, dx) ==
+              0
+        @test dy ≈ fd(z -> (w = zeros(4); inplace!(w, z); w), x, dx)
+    end
+
+    @testset "GPU arrays" begin
+        for f in (gpu_similar, gpu_fill, gpu_overwrite, gpu_loop,
+            gpu_copyto, gpu_mul, broadcasts, array_output,
+            v -> sum(abs2, v) + maximum(v), v -> sum(v .* 2 .+ v[2:3]' * v[2:3]),
+            v -> sum(sum(reshape(v, 2, 2); dims = 1) .^ 2), v -> dot(v, v) + norm(v), v -> sum(recursive.(
+                5, v)),
+            v -> (w = similar(v); w .= sin.(getindex.(Ref(v), 1:4)); sum(abs2, w)), v -> sum(map!(
+                sin, similar(v), v)))
+            ref = value_and_pushforward(f, x, dx)
+            y, dy = value_and_pushforward(f, jl(x), jl(dx))
+            @test Array(collect(y)) ≈ collect(ref[1])
+            @test Array(collect(dy)) ≈ collect(ref[2])
+        end
+    end
+
+    @testset "DifferentiationInterface" begin
+        backend = AutoIRDiffForward()
+        @test ADTypes.mode(backend) == ADTypes.ForwardMode()
+        @test DI.check_available(backend)
+        @test DI.inplace_support(backend) == DI.InPlaceSupported()
+        @test DI.pushforward_performance(backend) == DI.PushforwardFast()
+
+        ref = pushforward(v -> with_cache(v, zeros(4)), x, dx)
+        @test DI.pushforward(with_cache, backend, x, (dx,), DI.Cache(zeros(4)))[1] ≈ ref
+        # A returned cache must not be shared by the tangents of one batch
+        ty = DI.pushforward(returns_cache, backend, x, (dx, 2dx), DI.Cache(zeros(4)))
+        @test ty[1] ≈ 2 .* x .* dx && ty[2] ≈ 4 .* x .* dx
+        # Constant memory may receive values without derivative, one by one or in batches
+        news = ((v, C) -> (C .= [1.0, 2.0, 3.0, 4.0]; sum(v .* C)),
+            (v, C) -> (C .= [1.0, 2.0, 3.0, 4.0] .* 2 .+ v .* 0; sum(v .* C)),
+            (v, C) -> (copyto!(C, [1.0, 2.0, 3.0, 4.0]); sum(v .* C)),
+            (v, C) -> (copyto!(C, 2, [0.0, 1.0, 2.0], 2, 2); sum(v .* C)),
+            (v, C) -> (w = [5.0]; C[1] = w[1]; fill!(view(C, 2:3), w[1]); sum(v .* C)))
+        @testset "Value without derivative written into a `DI.Constant`" for f in news
+            C = zeros(4)
+            f(x, C)
+            @test DI.pushforward(f, backend, x, (dx,), DI.Constant(zeros(4)))[1] ≈
+                  dot(C, dx)
+            @test DI.pushforward(f, backend, x, (dx, 2dx), DI.Constant(zeros(4)))[2] ≈
+                  2dot(C, dx)
+        end
+        for t in ((dx,), (dx, dx)),
+            f in ((v, C) -> (C .= v; sum(C)),
+                (v, C) -> (copyto!(C, 2v); sum(C)), (v, C) -> (C[2] = v[1]; sum(C)))
+
+            @test_throws "declared constant" DI.pushforward(
+                f, backend, x, t, DI.Constant(zeros(4)))
+        end
+
+        p = DI.prepare_pushforward(loop, backend, x, (dx,))
+        @inferred DI.value_and_pushforward(loop, p, backend, x, (dx,))
+        bytes(p, t) = (DI.value_and_pushforward(loop, p, backend, x, t);
+        @allocated DI.value_and_pushforward(loop, p, backend, x, t))
+        @test bytes(p, (dx,)) == 0
+
+        # The second order is forward over forward
+        excluded = [:pullback]
+        DIT.test_differentiation(
+            backend,
+            DIT.default_scenarios();
+            excluded, logging = false)
+        DIT.test_differentiation(backend, DIT.gpu_scenarios(); excluded, logging = false)
+    end
+end
+
+end # module

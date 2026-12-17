@@ -1,0 +1,122 @@
+# Second derivatives: IRDiff over itself, over ForwardDiff and under ForwardDiff
+module SecondOrderTests
+
+using IRDiff, ForwardDiff, LinearAlgebra, Test
+import DifferentiationInterface as DI
+using DifferentiationInterface: SecondOrder, AutoForwardDiff
+
+const A = [1.0 2 3 4; 0 1 5 1; 2 2 1 0; 1 1 1 3]
+const X = [0.3, 1.2, 0.7, 0.9]
+const V = [1.0, -1.0, 0.5, 2.0]
+
+function in_place(x)
+    y = similar(x)
+    for i in eachindex(x)
+        y[i] = x[i]^2 * x[end]
+    end
+    return sum(y)
+end
+function while_loop(x)
+    y = x[1]
+    while y < 10
+        y = y * 1.5 + x[2]^2
+    end
+    return y * x[3]
+end
+function iterated(x)
+    s = x
+    for _ in 1:5
+        s = sin(s) * x
+    end
+    return s
+end
+
+const FUNCTIONS = [
+    "broadcast" => x -> sum(sin.(x) .* x) + x[1] * x[2],
+    "loop" => x -> (s = 0.0;
+    for i in eachindex(x)
+        s += x[i]^3 * x[1]
+    end;
+    s),
+    "branch" => x -> x[1] > 0 ? exp(x[1] * x[2]) : sum(abs2, x),
+    "linear algebra" => x -> dot(x, A * x) * sum(x),
+    "in place" => in_place,
+    "logsumexp" => x -> log(sum(exp.(x))),
+    "while" => while_loop,
+    "nested arrays, push!" => x -> (v = [x .* 2]; push!(v, v[1] .* x[1]); sum(sum, v))
+]
+
+const F, R, D = AutoIRDiffForward(), AutoIRDiff(), AutoForwardDiff()
+const BACKENDS = [
+    "reverse" => R, "forward" => F,
+    "forward over reverse" => SecondOrder(F, R), "forward over forward" => SecondOrder(F, F),
+    "reverse over forward" => SecondOrder(R, F),
+    "ForwardDiff over reverse" => SecondOrder(D, R), "ForwardDiff over forward" => SecondOrder(
+        D, F),
+    "forward over ForwardDiff" => SecondOrder(F, D), "reverse over ForwardDiff" => SecondOrder(
+        R, D)
+]
+
+# A derivative inside a loss, as in physics-informed networks
+network(t, w) = sum(w[1:2] .* tanh.(w[3:4] .* t))
+function residual(w, derivative)
+    s = 0.0
+    for t in (0.1, 0.5, 0.9)
+        s += (derivative(t -> network(t, w), t) + network(t, w))^2
+    end
+    return s
+end
+
+@testset "Second order" begin
+    @testset "$name" for (name, backend) in BACKENDS
+        # With ForwardDiff, only the way the two packages work together is tested
+        functions = occursin("ForwardDiff", name) ? FUNCTIONS[1:2] : FUNCTIONS
+        @testset "$fname" for (fname, f) in functions
+            H = ForwardDiff.hessian(f, X)
+            @test DI.hessian(f, backend, X) ≈ H
+            @test DI.hvp(f, backend, X, (V,))[1] ≈ H * V
+        end
+        for g in (x -> sin(x) * x^2, iterated)
+            @test DI.second_derivative(g, backend, 0.7) ≈
+                  ForwardDiff.derivative(t -> ForwardDiff.derivative(g, t), 0.7)
+        end
+    end
+
+    @testset "Prepared, in place" begin
+        f = last(FUNCTIONS[1])
+        H = ForwardDiff.hessian(f, X)
+        prep = DI.prepare_hessian(f, R, X)
+        y, g, h = DI.value_gradient_and_hessian!(f, zeros(4), zeros(4, 4), prep, R, X)
+        @test y ≈ f(X) && g ≈ ForwardDiff.gradient(f, X) && h ≈ H
+        prep = DI.prepare_hvp(f, R, zero(X), (zero(V),))
+        out = (zeros(4),)
+        DI.hvp!(f, out, prep, R, X, (V,))
+        @test out[1] ≈ H * V
+        DI.hvp!(f, out, prep, R, 2X, (V,))
+        @test out[1] ≈ ForwardDiff.hessian(f, 2X) * V
+    end
+
+    @testset "Derivative inside a loss" begin
+        ref = ForwardDiff.gradient(w -> residual(w, ForwardDiff.derivative), X)
+        for (outer, inner) in ((R, F), (F, R), (F, F))
+            @test DI.gradient(
+                w -> residual(w, (u, t) -> DI.derivative(u, inner, t)), outer, X) ≈ ref
+        end
+    end
+
+    @test_throws "reverse mode over its own reverse mode" DI.hessian(
+        sum, SecondOrder(R, R), X)
+    @test_throws "reverse mode over its own reverse mode" DI.second_derivative(
+        sin, SecondOrder(R, R), 0.7)
+end
+
+import DifferentiationInterfaceTest as DIT
+@testset "DifferentiationInterfaceTest, second order" begin
+    DIT.test_differentiation([R, SecondOrder(R, F)], DIT.default_scenarios();
+        excluded = DIT.FIRST_ORDER, logging = false)
+    DIT.test_differentiation(
+        [SecondOrder(F, R), SecondOrder(R, F), F], DIT.gpu_scenarios();
+        excluded = DIT.FIRST_ORDER, logging = false)
+end
+
+end # module

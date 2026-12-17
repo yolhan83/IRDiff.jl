@@ -1,0 +1,31 @@
+name: Benchmark
+
+# Benchmarks a pull request against `main` with AirspeedVelocity: the table is written in the summary of the job.
+# `pull_request` (and not `pull_request_target`) runs the code of a fork without the secrets of this repository.
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "src/**"
+      - "ext/**"
+      - "benchmark/suite.jl"
+      - "Project.toml"
+      - ".github/workflows/Benchmark.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    name: "AirspeedVelocity"
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: MilesCranmer/AirspeedVelocity.jl@action-v1
+        with:
+          julia-version: "1.13"
+          script: benchmark/suite.jl
+          extra-pkgs: DifferentiationInterface,LinearAlgebra
+          job-summary: "true"

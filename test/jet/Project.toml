@@ -1,0 +1,7 @@
+[deps]
+IRDiff = "92d21c81-0b52-4009-8238-f3f47393780a"
+JET = "c3a54625-cd67-489e-a8e7-0a5a0ff4e31b"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[sources]
+IRDiff = {path = "../.."}

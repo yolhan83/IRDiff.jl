@@ -1,0 +1,175 @@
+module SilentTests
+
+# A derivative is right or an error is thrown: it is never lost silently
+
+using IRDiff, LinearAlgebra, Test
+using IRDiff: ChainRulesCore
+using IRDiff.EnzymeCore: EnzymeRules
+import DifferentiationInterface as DI
+
+const REV = AutoIRDiff()
+const FWD = AutoIRDiffForward()
+const X = [0.3, 1.2, 0.7]
+const M = [2.0 1.0 0.0; 1.0 3.0 0.0; 0.0 0.0 1.0]
+
+function finite_differences(f, x)
+    map(eachindex(x)) do i
+        h = zero(x)
+        h[i] = 1e-6
+        (f(x .+ h) - f(x .- h)) / 2e-6
+    end
+end
+function check(f, backend, x = X)
+    isapprox(
+        DI.gradient(f, backend, copy(x)), finite_differences(f, x); atol = 1e-5)
+end
+
+spd(x) = x * x' + I
+gaps(x) = x * x' + Diagonal([1.0, 2.0, 3.0])
+wipe(p) = ccall(:memset, Ptr{Cvoid}, (Ptr{Cvoid}, Cint, Csize_t), p, 0, 8)
+
+write!(y, x, rest...) = (y .= x .^ 2; nothing)
+const ANY_FUNCTION = Ref{Any}(write!)
+const ANY_TUPLE = Ref{Any}(())
+function boxed_variable()
+    e = (1,)
+    reassign() = (e = ())
+    reassign()
+    return x -> (y = zero(x); write!(y, x, e...); sum(y))
+end
+const HIDDEN = (x -> (y = zero(x); ANY_FUNCTION[](y, x); sum(y)),
+    x -> (y = zero(x); write!(y, x, ANY_TUPLE[]...); sum(y)),
+    x -> +(x[1]^2, x[2]^2, ANY_TUPLE[]...), boxed_variable())
+
+foreign_number(x) = ccall(:sin, Float64, (Float64,), x[1]) + x[2]
+function foreign_pointer(x)
+    y = 2 .* x
+    GC.@preserve y wipe(pointer(y))
+    return sum(y)
+end
+function foreign_shifted_pointer(x)
+    y = 2 .* x
+    GC.@preserve y wipe(Ptr{Cvoid}(pointer(y)) + 8)
+    return sum(y)
+end
+function foreign_array(x)
+    y = 2 .* x
+    ccall(:memset, Ptr{Cvoid}, (Ptr{Float64}, Cint, Csize_t), y, 0, 8)
+    return sum(y)
+end
+function llvm_array(x)
+    y = 2 .* x
+    GC.@preserve y Base.llvmcall(
+        "store double 0.0, ptr %0\nret void", Cvoid, Tuple{Ptr{Float64}}, pointer(y))
+    return sum(y)
+end
+bits(x) = reinterpret(Float64, reinterpret(UInt64, x[1]))^2
+
+c_sin(x::Float64) = ccall(:sin, Float64, (Float64,), x)
+function ChainRulesCore.rrule(::typeof(c_sin), x::Float64)
+    (c_sin(x), dy -> (ChainRulesCore.NoTangent(), dy * cos(x)))
+end
+ChainRulesCore.frule((_, dx), ::typeof(c_sin), x::Float64) = (c_sin(x), cos(x) * dx)
+
+cube!(y, x) = (y .= x .^ 3; nothing)
+function EnzymeRules.augmented_primal(::EnzymeRules.RevConfig, ::Const{typeof(cube!)},
+        ::Type{<:Const}, y::Duplicated, x::Duplicated)
+    cube!(y.val, x.val)
+    return EnzymeRules.AugmentedReturn(nothing, nothing, copy(x.val))
+end
+function EnzymeRules.reverse(
+        ::EnzymeRules.RevConfig, ::Const{typeof(cube!)}, ::Type{<:Const},
+        x_old, y::Duplicated, x::Duplicated)
+    x.dval .+= 3 .* x_old .^ 2 .* y.dval
+    y.dval .= 0
+    return (nothing, nothing)
+end
+total_cube(x) = (y = similar(x); cube!(y, x); sum(y))
+
+struct Pair2{A}
+    a::A
+    b::A
+end
+make_pair(x) = Pair2(2 .* x, x .^ 2)
+
+struct Tree
+    values::Vector{Float64}
+    children::Vector{Tree}
+end
+function tree(x)
+    t = Tree(2 .* x, [Tree(x .^ 2, Tree[])])
+    return sum(t.values) + sum(t.children[1].values)
+end
+mutable struct Node
+    next::Union{Nothing,Node}
+    value::Float64
+end
+function list(x)
+    b = Node(Node(nothing, x[1]), x[2])
+    a = b.next
+    return a === nothing ? 0.0 : a.value * b.value
+end
+
+@testset "No silent loss of a derivative" begin
+    @testset "Foreign calls: $f" for f in (foreign_number, foreign_pointer,
+        foreign_shifted_pointer, foreign_array, llvm_array, bits)
+        @test_throws ArgumentError DI.gradient(f, REV, copy(X))
+        @test_throws ArgumentError DI.gradient(f, FWD, copy(X))
+    end
+    @testset "Rules of the user are found, even for small functions" begin
+        for b in (REV, FWD)
+            @test DI.derivative(x -> c_sin(x)^2, b, 0.5) ≈ 2 * sin(0.5) * cos(0.5)
+        end
+        @test DI.gradient(total_cube, REV, [1.0, 2.0]) ≈ [3.0, 12.0]
+    end
+    @testset "Foreign calls on constants" begin
+        for f in (x -> (t = time(); sum(abs2, x) + 0 * t),
+                x -> sum(M \ x), x -> sum(inv(M) * x),
+                x -> logdet(cholesky(Symmetric(M))) * x[1]),
+            b in (REV, FWD)
+
+            @test check(f, b)
+        end
+    end
+    @testset "Factorizations" begin
+        both = (x -> logdet(cholesky(Symmetric(spd(x)))), x -> logdet(cholesky(spd(x))),
+            x -> sum(cholesky(Symmetric(spd(x))).U), x -> sum(cholesky(Symmetric(spd(x))).L),
+            x -> sum(cholesky(Symmetric(spd(x))) \ x), x -> det(cholesky(spd(x))),
+            x -> sum(abs2, lu(spd(x)).U), x -> sum(abs2, lu(gaps(x) .+ M) \ x),
+            x -> sum(abs2, lu(gaps(x) .+ M) \ (x * x')),
+            x -> sum(abs2, ldiv!(lu(gaps(x) .+ M), 2 .* x)),
+            x -> sum(abs2, ldiv!(cholesky(spd(x)), 2 .* x)))
+        for f in both, b in (REV, FWD)
+            @test check(f, b)
+        end
+        for f in (x -> sum(abs2, svdvals(gaps(x))),
+                x -> sum(abs2, eigvals(Symmetric(gaps(x)))),
+                x -> sum(abs2, eigen(Symmetric(gaps(x))).values), x -> logdet(lu(spd(x))),
+                x -> abs2(eigen(Symmetric(gaps(x))).vectors[1, 2])),
+            b in (REV, FWD)
+
+            @test check(f, b)
+        end
+        @test check(x -> sum(svd(gaps(x)).S), REV)
+    end
+    @testset "Recursive types" begin
+        for f in (tree, list), b in (REV, FWD)
+            @test check(f, b)
+        end
+    end
+    @testset "Accumulation in immutable structs" begin
+        d = Pair2(zeros(2), ones(2))
+        accumulate_tangent!(d, Pair2([1.0, 2.0], [3.0, 4.0]))
+        @test d.a == [1, 2] && d.b == [4, 5]
+        accumulate_tangent!(d, IRDiff.ChainRulesCore.Tangent{typeof(d)}(; b = [1.0, 1.0]))
+        @test d.a == [1, 2] && d.b == [5, 6]
+    end
+    @testset "Functions and arguments known when the program runs" begin
+        for f in HIDDEN
+            @test check(f, FWD)
+            @test_throws "only known when the program runs" DI.gradient(f, REV, X)
+        end
+    end
+end
+
+end # module

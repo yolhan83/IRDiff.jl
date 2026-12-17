@@ -1,0 +1,265 @@
+# Tools that keep the compiler part of IRDiff analysable statically (see `test/jet/runtests.jl`)
+#
+# The code that IRDiff transforms holds operands, types and functions of any kind. They are opaque values here: looked
+# at with `isa`, `===` and `<:`, received with `@nospecialize`, and never used to choose a method, except by the
+# functions of the last section.
+
+#=============================================================================
+ Types as data
+=============================================================================#
+
+# Parameters of `T`, none for what is not a `DataType`
+function _params(@nospecialize(T))::Core.SimpleVector
+    u = Base.unwrap_unionall(T)
+    return u isa DataType ? u.parameters : Core.svec()
+end
+
+"""
+    TypeList(Ts)
+    TypeList[A, B]
+
+List of types, each one given as a `TypeRef`.
+"""
+struct TypeList <: AbstractVector{TypeRef}
+    refs::Vector{TypeRef}
+    TypeList(refs::Vector{TypeRef}) = new(refs)
+end
+TypeList() = TypeList(TypeRef[])
+function TypeList(@nospecialize(Ts::Tuple))
+    refs = TypeRef[]
+    for i in 1:nfields(Ts)
+        push!(refs, TypeRef(getfield(Ts, i)))
+    end
+    return TypeList(refs)
+end
+Base.getindex(::Type{TypeList}, @nospecialize(Ts...)) = TypeList(Ts)
+Base.size(ts::TypeList) = size(ts.refs)
+Base.IndexStyle(::Type{TypeList}) = IndexLinear()
+Base.getindex(ts::TypeList, i::Int) = ts.refs[i]
+Base.getindex(ts::TypeList, r::AbstractVector{Int}) = TypeList(ts.refs[r])
+Base.copy(ts::TypeList) = TypeList(copy(ts.refs))
+function Base.setindex!(ts::TypeList, @nospecialize(T), i::Int)
+    ts.refs[i] = TypeRef(T)
+    return ts
+end
+Base.push!(ts::TypeList, @nospecialize(T)) = (push!(ts.refs, TypeRef(T)); ts)
+Base.append!(ts::TypeList, us::TypeList) = (append!(ts.refs, us.refs); ts)
+Base.filter(f::F, ts::TypeList) where {F} = TypeList(filter(f, ts.refs))
+Base.pop!(ts::TypeList) = pop!(ts.refs)
+Base.vcat(ts::TypeList, us::TypeList...) = TypeList(vcat(ts.refs, (u.refs for u in us)...))
+
+# `[f(x) for x in xs]` for an `f` that gives types
+function _map_types(f::F, xs) where {F}
+    refs = TypeRef[]
+    for x in xs
+        push!(refs, TypeRef(f(x)))
+    end
+    return TypeList(refs)
+end
+
+# The types themselves, to write `Tuple{_raw_types(ts)...}`
+_raw_types(ts::TypeList)::Vector{Any} = Any[r.type for r in ts.refs]
+_tuple_type(ts::TypeList) = Core.apply_type(Tuple, _raw_types(ts)...)
+
+"""
+    TypeMap()
+
+Types of the statements of some code, by number.
+"""
+struct TypeMap
+    refs::Dict{Int,TypeRef}
+end
+TypeMap() = TypeMap(Dict{Int,TypeRef}())
+Base.getindex(m::TypeMap, i::Int) = m.refs[i].type::Type
+function Base.get(m::TypeMap, i::Int, @nospecialize(default::Type))::Type
+    r = get(m.refs, i, nothing)
+    return r === nothing ? default : r.type::Type
+end
+function Base.setindex!(m::TypeMap, @nospecialize(T), i::Int)
+    m.refs[i] = TypeRef(widen_type(T))
+    return m
+end
+Base.haskey(m::TypeMap, i::Int) = haskey(m.refs, i)
+Base.keys(m::TypeMap) = keys(m.refs)
+
+# A place (slot of the tape, position in a list) with its type
+struct TypedIndex
+    index::Int
+    type::TypeRef
+    TypedIndex(index::Int, @nospecialize(T)) = new(index, TypeRef(T))
+end
+# `i, T = typed_index`
+@inline Base.indexed_iterate(t::TypedIndex, i::Int, state = 1) = i == 1 ? (t.index, 2) :
+                                                                 (t.type, 3)
+Base.iterate(t::TypedIndex, i::Int = 1) = i > 2 ? nothing : Base.indexed_iterate(t, i)
+Base.length(::TypedIndex) = 2
+
+# Parameters of `T` from the `k`-th one on
+function _params_from(@nospecialize(T), k::Int)::TypeList
+    ps = _params(T)
+    return _map_types(i -> ps[i], k:length(ps))
+end
+
+function _extract_type(@nospecialize(x))::Type
+    x isa TypeRef && return _extract_type(x.type)
+    x isa Type && return x
+    x isa Core.Const && return typeof(x.val)
+    return Any
+end
+
+# Types of the fields of `T`, `Any` for those that depend on a free parameter
+function _field_types(@nospecialize(T))::TypeList
+    return _map_types(i -> _extract_type(fieldtype(T, i)), 1:fieldcount(T))
+end
+
+# The parameters of `T` that are types: `Matrix{Float64}` also has the integer `2`
+function _type_params(T::TypeRef)::TypeList
+    ts = TypeList()
+    for p in _params(T.type)
+        p isa Union{Type,TypeVar,Core.TypeofVararg} && push!(ts, p)
+    end
+    return ts
+end
+
+# `Array` for `Vector{Float64}`
+function _wrapper(T::TypeRef)
+    t = T.type
+    return t isa DataType ? t.name.wrapper : t
+end
+_union_members(T::TypeRef)::TypeList = TypeList((Base.uniontypes(T.type)...,))
+
+# The same, with the free parameters
+_raw_field_types(@nospecialize(T))::TypeList = _map_types(
+    i -> fieldtype(T, i), 1:fieldcount(T))
+
+"""
+    _type_list(argtypes)::TypeList
+
+Types of the arguments of a call, given as a tuple type, a tuple or a list of types.
+"""
+function _type_list(@nospecialize(argtypes))::TypeList
+    argtypes isa TypeList && return _map_types(_extract_type, argtypes)
+    argtypes isa Tuple &&
+        return _map_types(i -> _extract_type(getfield(argtypes, i)), 1:nfields(argtypes))
+    ps = _params(argtypes)
+    return _map_types(i -> _extract_type(ps[i]), 1:length(ps))
+end
+
+#=============================================================================
+ Operands
+=============================================================================#
+
+# Functions as members of a closed list
+_functions(fs)::IdSet{FuncRef} = IdSet{FuncRef}(Any[FuncRef(f) for f in fs])
+# The function when it is a global name that could not be read, or a type
+function _known_global(f::FuncRef)::Union{Nothing,GlobalRef}
+    g = f.f
+    return g isa GlobalRef && isdefined(g.mod, g.name) ? g : nothing
+end
+function _is_type_below(f::FuncRef, @nospecialize(S::Type))::Bool
+    T = f.f
+    return T isa Type && T <: S
+end
+
+# `f in fs` for functions and types: compared by identity
+function _among(@nospecialize(f), @nospecialize(fs::Tuple))::Bool
+    for i in 1:nfields(fs)
+        f === getfield(fs, i) && return true
+    end
+    return false
+end
+
+#=============================================================================
+ Structured code
+=============================================================================#
+
+"""
+    _child_blocks(op)::Vector{Block}
+
+Regions of a control-flow operation.
+"""
+function _child_blocks(@nospecialize(op::ControlFlowOp))::Vector{Block}
+    op isa IfOp && return Block[op.then_region, op.else_region]
+    op isa ForOp && return Block[op.body]
+    op isa WhileOp && return Block[op.before, op.after]
+    op isa LoopOp && return Block[op.body]
+    if op isa TryOp
+        handler = op.handler
+        return handler === nothing ? Block[op.body] : Block[op.body, handler]
+    end
+    throw(ArgumentError("IRDiff does not know this control-flow operation"))
+end
+
+@inline function _walk_child_blocks(f::F, @nospecialize(op::ControlFlowOp)) where {F}
+    foreach(f, _child_blocks(op))
+    return nothing
+end
+
+#=============================================================================
+ Dictionaries
+=============================================================================#
+
+"""
+    _Key(parts)
+
+Key of a cache, made of parts whose types vary (methods, types, activities). Two keys are the same when their parts are
+identical (`===`), so that neither `hash` nor `==` is chosen at run time.
+"""
+struct _Key
+    parts::Tuple
+end
+Base.hash(k::_Key, h::UInt) = hash(objectid(k.parts), h)
+Base.:(==)(a::_Key, b::_Key) = a.parts === b.parts
+
+# `d[key] = value` for an abstract `V`: no version of `setindex!` for each type of value
+function _put!(d::Dict{K,V}, key::K, @nospecialize(value)) where {K,V}
+    v = value::V
+    @invoke setindex!(d::Dict{K,V}, v::V, key::K)
+    return nothing
+end
+
+#=============================================================================
+ Boundary with open code
+
+ The only places where a method is chosen at run time: functions that packages extend, the compiler of Julia, and
+ objects whose type is made by IRDiff itself (closures, plans). The type of the result is checked when it is
+ known. `test/jet` verifies that the rest of the compiler part has no dynamic call, and no other `invokelatest`.
+=============================================================================#
+
+# The compiler of Julia
+_widenconst(@nospecialize(T))::Type = Base.invokelatest(CC.widenconst, T)::Type
+function _return_type(@nospecialize(f), @nospecialize(tt), world::UInt)
+    Base.invokelatest(CC.return_type, f, tt, world)
+end
+
+# Result of the call of signature `tt`
+function _return_type(@nospecialize(tt::Type))
+    Base.invokelatest(
+        CC.return_type, tt, get_world_counter())
+end
+
+# Rules defined by packages
+_has_inactive_rule(@nospecialize(f))::Bool = Base.invokelatest(
+    EnzymeRules.is_inactive, f)::Bool
+_is_registered_chainrule(@nospecialize(f), @nospecialize(tt))::Bool = Base.invokelatest(
+    _is_imported_chainrule, f, tt)::Bool
+
+# Types and values defined by packages
+_convert(@nospecialize(T), @nospecialize(x)) = Base.invokelatest(convert, T, x)
+_zero_of(@nospecialize(T)) = Base.invokelatest(zero, T)
+_promote_op(@nospecialize(f), @nospecialize(T)) = Base.invokelatest(Base.promote_op, f, T)
+_show_string(@nospecialize(x))::String = Base.invokelatest(repr, x)::String
+_error_string(@nospecialize(e))::String = Base.invokelatest(sprint, showerror, e)::String
+
+_inactive(@nospecialize(T))::Bool = Base.invokelatest(is_inactive_type, T)::Bool
+_activity(@nospecialize(T))::ActivityKind = Base.invokelatest(
+    classify_type, T)::ActivityKind
+_eltype(@nospecialize(T)) = Base.invokelatest(eltype, T)
+_keytype(@nospecialize(T)) = Base.invokelatest(keytype, T)
+_valtype(@nospecialize(T)) = Base.invokelatest(valtype, T)
+_fieldnames(@nospecialize(T))::Tuple = Base.invokelatest(fieldnames, T)::Tuple
+_function_name(@nospecialize(f::Function))::Symbol = Base.invokelatest(nameof, f)::Symbol
+# Build an object whose type depends on the code that was compiled
+# The closure that runs, whose type depends on the code
+_closure(mc::MistyClosure)::Core.OpaqueClosure = mc.oc
+_construct(@nospecialize(T), @nospecialize(args...)) = Base.invokelatest(T, args...)

@@ -1,0 +1,56 @@
+name: Test
+
+on:
+  push:
+    branches:
+      - main
+    tags: ["*"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/ReusableTest.yml
+    with:
+      os: ${{ matrix.os }}
+      version: ${{ matrix.version }}
+      arch: ${{ matrix.arch }}
+      allow_failure: ${{ matrix.allow_failure }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+        arch:
+          # "default" means the architecture of the runner executing the job
+          - default
+        version:
+          - "1.13"
+        allow_failure: [false]
+        include:
+          # IRDiff works on the internals of the compiler: the next version may break it
+          - os: ubuntu-latest
+            arch: default
+            version: "pre"
+            allow_failure: true
+
+  juliac:
+    name: "juliac --trim=safe binaries"
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: "1.13"
+      - name: Use Julia cache
+        uses: julia-actions/cache@v3
+      - name: Install the juliac app
+        run: julia -e 'using Pkg; Pkg.Apps.add("JuliaC")'
+      - name: Build and run the binaries
+        run: |
+          julia --project=test -e 'using Pkg; Pkg.instantiate()'
+          julia --project=test test/runtests.jl juliac

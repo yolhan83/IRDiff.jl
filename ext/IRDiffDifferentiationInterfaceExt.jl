@@ -1,0 +1,875 @@
+module IRDiffDifferentiationInterfaceExt
+
+using PrecompileTools: @compile_workload, @setup_workload
+using IRDiff
+import DifferentiationInterface as DI
+
+#=============================================================================
+ 1. Backend Traits
+=============================================================================#
+
+DI.check_available(::IRDiff.AutoIRDiff) = true
+DI.inplace_support(::IRDiff.AutoIRDiff) = DI.InPlaceSupported()
+DI.pullback_performance(::IRDiff.AutoIRDiff) = DI.PullbackFast()
+
+# Second derivatives with a single backend: forward over reverse
+DI.outer(b::IRDiff.AutoIRDiff) = IRDiff.AutoIRDiffForward(b.chainrules_fallback)
+DI.hvp_mode(b::IRDiff.AutoIRDiff) = DI.hvp_mode(DI.SecondOrder(DI.outer(b), b))
+
+#=============================================================================
+ 2. Type-Stable Context Mapping & Tangent Helpers
+=============================================================================#
+
+@inline _unwrap_contexts() = ()
+@inline _unwrap_contexts(c::DI.Context, rest::Vararg{DI.Context}) = (
+    DI.unwrap(c), _unwrap_contexts(rest...)...)
+
+@inline _context_activities() = ()
+@inline _context_activities(::DI.Constant, rest::Vararg{DI.Context}) = (
+    IRDiff.ACT_CONST, _context_activities(rest...)...)
+@inline _context_activities(::DI.Cache, rest::Vararg{DI.Context}) = (
+    IRDiff.ACT_DUPLICATED, _context_activities(rest...)...)
+@inline _context_activities(::DI.Context, rest::Vararg{DI.Context}) = (
+    IRDiff.ACT_CONST, _context_activities(rest...)...)
+
+@inline _copy_tangent(dx::AbstractArray) = copy(dx)
+@inline _copy_tangent(dx::Number) = dx
+@inline _copy_tangent(dx::Nothing) = nothing
+@inline _copy_tangent(dx::Tuple) = map(_copy_tangent, dx)
+@inline _copy_tangent(dx::NamedTuple) = map(_copy_tangent, dx)
+@inline _copy_tangent(dx::Base.RefValue) = Ref(_copy_tangent(dx[]))
+@inline _copy_tangent(dx) = deepcopy(dx)
+
+@inline function _write_tangent!(dst::AbstractArray, src::AbstractArray)
+    copyto!(dst, src)
+    return dst
+end
+@inline function _write_tangent!(dst::AbstractArray, src::Number)
+    fill!(dst, src)
+    return dst
+end
+@inline function _write_tangent!(dst::AbstractArray, ::Nothing)
+    fill!(dst, zero(eltype(dst)))
+    return dst
+end
+@inline function _write_tangent!(dst::Base.RefValue, src::Base.RefValue)
+    dst[] = _copy_tangent(src[])
+    return dst
+end
+@inline function _write_tangent!(dst::Base.RefValue, src)
+    dst[] = _copy_tangent(src)
+    return dst
+end
+@inline function _write_tangent!(dst::Tuple, src::Tuple)
+    map(_write_tangent!, dst, src)
+    return dst
+end
+@inline function _write_tangent!(dst::NamedTuple, src::NamedTuple)
+    map(_write_tangent!, dst, src)
+    return dst
+end
+@inline _write_tangent!(dst, src) = src
+
+#=============================================================================
+ 3. One-Arg Pullback: f(x, contexts...)
+=============================================================================#
+
+struct IRDiffOneArgPullbackPrep{SIG,P<:IRDiff.ADPrep,C<:Tuple} <: DI.PullbackPrep{SIG}
+    _sig::Val{SIG}
+    adprep::P
+    ctx_kinds::C
+end
+
+function DI.prepare_pullback_nokwarg(
+        strict::Val,
+        f::F,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        ty::NTuple,
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    _sig = DI.signature(f, backend, x, ty, contexts...; strict)
+    ctx_vals = _unwrap_contexts(contexts...)
+    ctx_acts = _context_activities(contexts...)
+    x_act = IRDiff.classify_type(Core.Typeof(x))
+    acts = (IRDiff.ACT_CONST, x_act, ctx_acts...)
+    cfg = IRDiff.IRDiffConfig(backend)
+    adprep = IRDiff.prepare_ad(f, x, ctx_vals...; activities = acts, config = cfg)
+    return IRDiffOneArgPullbackPrep(_sig, adprep, ctx_acts)
+end
+
+function DI.value_and_pullback(
+        f::F,
+        prep::IRDiffOneArgPullbackPrep,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        ty::Tuple{},
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    DI.check_prep(f, prep, backend, x, ty, contexts...)
+    y = f(x, _unwrap_contexts(contexts...)...)
+    return (y, ())
+end
+
+function DI.value_and_pullback(
+        f::F,
+        prep::IRDiffOneArgPullbackPrep,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        ty::NTuple{1},
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    DI.check_prep(f, prep, backend, x, ty, contexts...)
+    ctx_vals = _unwrap_contexts(contexts...)
+    y, rgrads, shadows = IRDiff.execute_ad!(prep.adprep, ty[1], f, x, ctx_vals...)
+    dx = IRDiff._extract_arg_grad(rgrads[2], shadows[2], x)
+    return (y, (dx,))
+end
+
+function DI.value_and_pullback(
+        f::F,
+        prep::IRDiffOneArgPullbackPrep,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        ty::NTuple{B},
+        contexts::Vararg{DI.Context,C}
+) where {F,B,C}
+    DI.check_prep(f, prep, backend, x, ty, contexts...)
+    ctx_vals = _unwrap_contexts(contexts...)
+    y, results = IRDiff.execute_multi_pullback!(prep.adprep, ty, f, x, ctx_vals...)
+    tx = ntuple(Val(B)) do b
+        rgrads_b, shadows_b = results[b]
+        IRDiff._extract_arg_grad(rgrads_b[2], shadows_b[2], x)
+    end
+    return (y, tx)
+end
+
+function DI.value_and_pullback!(
+        f::F,
+        tx::Tuple{},
+        prep::IRDiffOneArgPullbackPrep,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        ty::Tuple{},
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    DI.check_prep(f, prep, backend, x, ty, contexts...)
+    y = f(x, _unwrap_contexts(contexts...)...)
+    return (y, tx)
+end
+
+function DI.value_and_pullback!(
+        f::F,
+        tx::NTuple{1},
+        prep::IRDiffOneArgPullbackPrep,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        ty::NTuple{1},
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    DI.check_prep(f, prep, backend, x, ty, contexts...)
+    ctx_vals = _unwrap_contexts(contexts...)
+    y, rgrads, shadows = IRDiff.execute_ad!(prep.adprep, ty[1], f, x, ctx_vals...)
+    IRDiff._store_grad!(tx[1], rgrads[2], shadows[2])
+    return (y, tx)
+end
+
+function DI.value_and_pullback!(
+        f::F,
+        tx::NTuple{B},
+        prep::IRDiffOneArgPullbackPrep,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        ty::NTuple{B},
+        contexts::Vararg{DI.Context,C}
+) where {F,B,C}
+    DI.check_prep(f, prep, backend, x, ty, contexts...)
+    ctx_vals = _unwrap_contexts(contexts...)
+    y, results = IRDiff.execute_multi_pullback!(prep.adprep, ty, f, x, ctx_vals...)
+    ntuple(Val(B)) do b
+        rgrads_b, shadows_b = results[b]
+        IRDiff._store_grad!(tx[b], rgrads_b[2], shadows_b[2])
+    end
+    return (y, tx)
+end
+
+function DI.pullback(
+        f::F,
+        prep::IRDiffOneArgPullbackPrep,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        ty::NTuple,
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    return DI.value_and_pullback(f, prep, backend, x, ty, contexts...)[2]
+end
+
+function DI.pullback!(
+        f::F,
+        tx::NTuple,
+        prep::IRDiffOneArgPullbackPrep,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        ty::NTuple,
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    return DI.value_and_pullback!(f, tx, prep, backend, x, ty, contexts...)[2]
+end
+
+#=============================================================================
+ 4. Two-Arg Pullback: f!(y, x, contexts...)
+=============================================================================#
+
+struct IRDiffTwoArgPullbackPrep{SIG,P<:IRDiff.ADPrep,DY} <: DI.PullbackPrep{SIG}
+    _sig::Val{SIG}
+    adprep::P
+    y_buf::DY
+end
+
+function DI.prepare_pullback_nokwarg(
+        strict::Val,
+        f!::F,
+        y,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        ty::NTuple,
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    _sig = DI.signature(f!, y, backend, x, ty, contexts...; strict)
+    ctx_vals = _unwrap_contexts(contexts...)
+    ctx_acts = _context_activities(contexts...)
+    x_act = IRDiff.classify_type(Core.Typeof(x))
+    acts = (IRDiff.ACT_CONST, IRDiff.ACT_DUPLICATED, x_act, ctx_acts...)
+    cfg = IRDiff._with_discarded_result(IRDiff.IRDiffConfig(backend), true)
+    adprep = IRDiff.prepare_ad(f!, y, x, ctx_vals...; activities = acts, config = cfg)
+    y_buf = IRDiff.make_shadow(y)
+    return IRDiffTwoArgPullbackPrep(_sig, adprep, y_buf)
+end
+
+function DI.value_and_pullback(
+        f!::F,
+        y,
+        prep::IRDiffTwoArgPullbackPrep,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        ty::Tuple{},
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    DI.check_prep(f!, y, prep, backend, x, ty, contexts...)
+    f!(y, x, _unwrap_contexts(contexts...)...)
+    return (y, ())
+end
+
+@inline function _run_twoarg_single!(
+        adprep::IRDiff.ADPrep, y_buf, dy, f!::F, y, x, ctx_vals::Tuple) where {F}
+    plan = adprep.plan
+    IRDiff.reset!(adprep.tape)
+    IRDiff.zero_shadow!(adprep.shadows)
+    IRDiff._call_ad(plan.fwds_mc, adprep.tape, f!, y, x, ctx_vals..., adprep.shadows...)
+    if plan.has_overwrites
+        _write_tangent!(y_buf, y)
+    end
+    _write_tangent!(adprep.shadows[2], dy)
+    rgrads = IRDiff._call_ad(
+        plan.rev_mc, adprep.tape, IRDiff._fit_dret(plan.rev_mc, nothing),
+        f!, y, x, ctx_vals..., adprep.shadows...)
+    if plan.has_overwrites
+        _write_tangent!(y, y_buf)
+    end
+    return rgrads
+end
+
+function DI.value_and_pullback(
+        f!::F,
+        y,
+        prep::IRDiffTwoArgPullbackPrep,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        ty::NTuple{1},
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    DI.check_prep(f!, y, prep, backend, x, ty, contexts...)
+    ctx_vals = _unwrap_contexts(contexts...)
+    rgrads = _run_twoarg_single!(prep.adprep, prep.y_buf, ty[1], f!, y, x, ctx_vals)
+    dx = IRDiff._extract_arg_grad(rgrads[3], prep.adprep.shadows[3], x)
+    return (y, (dx,))
+end
+
+function DI.value_and_pullback(
+        f!::F,
+        y,
+        prep::IRDiffTwoArgPullbackPrep,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        ty::NTuple{B},
+        contexts::Vararg{DI.Context,C}
+) where {F,B,C}
+    DI.check_prep(f!, y, prep, backend, x, ty, contexts...)
+    adprep = prep.adprep
+    plan = adprep.plan
+    ctx_vals = _unwrap_contexts(contexts...)
+
+    if IRDiff._can_reverse_again(plan)
+        IRDiff.reset!(adprep.tape)
+        IRDiff.zero_shadow!(adprep.shadows)
+        IRDiff._call_ad(plan.fwds_mc, adprep.tape, f!, y, x, ctx_vals..., adprep.shadows...)
+        ptrs = IRDiff.checkpoint_ptrs(adprep.tape)
+        tx = ntuple(Val(B)) do b
+            b > 1 && IRDiff.restore_ptrs!(adprep.tape, ptrs)
+            IRDiff.zero_shadow!(adprep.shadows)
+            _write_tangent!(adprep.shadows[2], ty[b])
+            rgrads = IRDiff._call_ad(
+                plan.rev_mc, adprep.tape, IRDiff._fit_dret(plan.rev_mc, nothing),
+                f!, y, x, ctx_vals..., adprep.shadows...)
+            IRDiff._extract_arg_grad(rgrads[3], adprep.shadows[3], x)
+        end
+        return (y, tx)
+    else
+        y_init = _copy_tangent(y)
+        tx = ntuple(Val(B)) do b
+            b > 1 && _write_tangent!(y, y_init)
+            rgrads = _run_twoarg_single!(adprep, prep.y_buf, ty[b], f!, y, x, ctx_vals)
+            IRDiff._extract_arg_grad(rgrads[3], adprep.shadows[3], x)
+        end
+        return (y, tx)
+    end
+end
+
+function DI.value_and_pullback!(
+        f!::F,
+        y,
+        tx::Tuple{},
+        prep::IRDiffTwoArgPullbackPrep,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        ty::Tuple{},
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    DI.check_prep(f!, y, prep, backend, x, ty, contexts...)
+    f!(y, x, _unwrap_contexts(contexts...)...)
+    return (y, tx)
+end
+
+function DI.value_and_pullback!(
+        f!::F,
+        y,
+        tx::NTuple{1},
+        prep::IRDiffTwoArgPullbackPrep,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        ty::NTuple{1},
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    DI.check_prep(f!, y, prep, backend, x, ty, contexts...)
+    ctx_vals = _unwrap_contexts(contexts...)
+    rgrads = _run_twoarg_single!(prep.adprep, prep.y_buf, ty[1], f!, y, x, ctx_vals)
+    IRDiff._store_grad!(tx[1], rgrads[3], prep.adprep.shadows[3])
+    return (y, tx)
+end
+
+function DI.value_and_pullback!(
+        f!::F,
+        y,
+        tx::NTuple{B},
+        prep::IRDiffTwoArgPullbackPrep,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        ty::NTuple{B},
+        contexts::Vararg{DI.Context,C}
+) where {F,B,C}
+    DI.check_prep(f!, y, prep, backend, x, ty, contexts...)
+    adprep = prep.adprep
+    plan = adprep.plan
+    ctx_vals = _unwrap_contexts(contexts...)
+
+    if IRDiff._can_reverse_again(plan)
+        IRDiff.reset!(adprep.tape)
+        IRDiff.zero_shadow!(adprep.shadows)
+        IRDiff._call_ad(plan.fwds_mc, adprep.tape, f!, y, x, ctx_vals..., adprep.shadows...)
+        ptrs = IRDiff.checkpoint_ptrs(adprep.tape)
+        ntuple(Val(B)) do b
+            b > 1 && IRDiff.restore_ptrs!(adprep.tape, ptrs)
+            IRDiff.zero_shadow!(adprep.shadows)
+            _write_tangent!(adprep.shadows[2], ty[b])
+            rgrads = IRDiff._call_ad(
+                plan.rev_mc, adprep.tape, IRDiff._fit_dret(plan.rev_mc, nothing),
+                f!, y, x, ctx_vals..., adprep.shadows...)
+            IRDiff._store_grad!(tx[b], rgrads[3], adprep.shadows[3])
+        end
+        return (y, tx)
+    else
+        y_init = _copy_tangent(y)
+        ntuple(Val(B)) do b
+            b > 1 && _write_tangent!(y, y_init)
+            rgrads = _run_twoarg_single!(adprep, prep.y_buf, ty[b], f!, y, x, ctx_vals)
+            IRDiff._store_grad!(tx[b], rgrads[3], adprep.shadows[3])
+        end
+        return (y, tx)
+    end
+end
+
+function DI.pullback(
+        f!::F,
+        y,
+        prep::IRDiffTwoArgPullbackPrep,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        ty::NTuple,
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    return DI.value_and_pullback(f!, y, prep, backend, x, ty, contexts...)[2]
+end
+
+function DI.pullback!(
+        f!::F,
+        y,
+        tx::NTuple,
+        prep::IRDiffTwoArgPullbackPrep,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        ty::NTuple,
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    return DI.value_and_pullback!(f!, y, tx, prep, backend, x, ty, contexts...)[2]
+end
+
+#=============================================================================
+ 5. Direct Gradient Fast-Path: f(x, contexts...) -> Real
+=============================================================================#
+
+struct IRDiffGradientPrep{SIG,P<:IRDiff.ADPrep} <: DI.GradientPrep{SIG}
+    _sig::Val{SIG}
+    adprep::P
+end
+
+function DI.prepare_gradient_nokwarg(
+        strict::Val,
+        f::F,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    _sig = DI.signature(f, backend, x, contexts...; strict)
+    ctx_vals = _unwrap_contexts(contexts...)
+    ctx_acts = _context_activities(contexts...)
+    x_act = IRDiff.classify_type(Core.Typeof(x))
+    acts = (IRDiff.ACT_CONST, x_act, ctx_acts...)
+    cfg = IRDiff.IRDiffConfig(backend)
+    adprep = IRDiff.prepare_ad(f, x, ctx_vals...; activities = acts, config = cfg)
+    return IRDiffGradientPrep(_sig, adprep)
+end
+
+function DI.value_and_gradient(
+        f::F,
+        prep::IRDiffGradientPrep,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    DI.check_prep(f, prep, backend, x, contexts...)
+    ctx_vals = _unwrap_contexts(contexts...)
+    y, rgrads, shadows = IRDiff.execute_ad!(prep.adprep, nothing, f, x, ctx_vals...)
+    dx = IRDiff._extract_arg_grad(rgrads[2], shadows[2], x)
+    return (y, dx)
+end
+
+function DI.value_and_gradient!(
+        f::F,
+        grad,
+        prep::IRDiffGradientPrep,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    DI.check_prep(f, prep, backend, x, contexts...)
+    ctx_vals = _unwrap_contexts(contexts...)
+    y, rgrads, shadows = IRDiff.execute_ad!(prep.adprep, nothing, f, x, ctx_vals...)
+    IRDiff._store_grad!(grad, rgrads[2], shadows[2])
+    return (y, grad)
+end
+
+function DI.gradient(
+        f::F,
+        prep::IRDiffGradientPrep,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    return DI.value_and_gradient(f, prep, backend, x, contexts...)[2]
+end
+
+function DI.gradient!(
+        f::F,
+        grad,
+        prep::IRDiffGradientPrep,
+        backend::IRDiff.AutoIRDiff,
+        x,
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    return DI.value_and_gradient!(f, grad, prep, backend, x, contexts...)[2]
+end
+
+#=============================================================================
+ 5. Forward Mode: f(x, contexts...) and f!(y, x, contexts...)
+=============================================================================#
+
+DI.check_available(::IRDiff.AutoIRDiffForward) = true
+DI.inplace_support(::IRDiff.AutoIRDiffForward) = DI.InPlaceSupported()
+DI.pushforward_performance(::IRDiff.AutoIRDiffForward) = DI.PushforwardFast()
+
+const _DEFAULT_CHUNKSIZE = 12
+
+function DI.pick_batchsize(backend::IRDiff.AutoIRDiffForward, N::Integer)
+    n = Int(N)
+    B = if backend.chunksize === nothing
+        DI.reasonable_batchsize(n, _DEFAULT_CHUNKSIZE)
+    else
+        n == 0 ? 1 : max(1, min(Int(backend.chunksize), n))
+    end
+    return DI.BatchSizeSettings(B, n)
+end
+
+function DI.threshold_batchsize(backend::IRDiff.AutoIRDiffForward, B::Integer)
+    backend.chunksize === nothing && return backend
+    return IRDiff.AutoIRDiffForward(
+        backend.chainrules_fallback, max(1, min(Int(backend.chunksize), Int(B))))
+end
+
+# Contexts which `f` may write into come with a tangent buffer, the others have no tangent
+@inline _forward_context(c::DI.Context) = IRDiff.EnzymeCore.Const(DI.unwrap(c))
+@inline _forward_context(c::Union{DI.Cache,DI.ConstantOrCache}) = DI.unwrap(c)
+
+# `f` may return one of its caches: the result must survive the next evaluation
+@inline _detach(dy, ::Tuple{Vararg{Nothing}}) = dy
+@inline _detach(dy, buffers::Tuple) = _copy_tangent(dy)
+@inline _detach_batch(ty::NTuple{B}, ::Tuple{Vararg{Nothing}}) where {B} = ty
+@inline _detach_batch(ty::NTuple{B}, buffers::Tuple) where {B} = map(_copy_tangent, ty)
+
+struct IRDiffOneArgPushforwardPrep{SIG,W,P<:IRDiff.ForwardADPrep} <: DI.PushforwardPrep{SIG}
+    _sig::Val{SIG}
+    fwdprep::P
+end
+function IRDiffOneArgPushforwardPrep(
+        _sig::Val{SIG}, ::Val{W}, fwdprep::P) where {SIG,W,P<:IRDiff.ForwardADPrep}
+    return IRDiffOneArgPushforwardPrep{SIG,W,P}(_sig, fwdprep)
+end
+
+function DI.prepare_pushforward_nokwarg(
+        strict::Val,
+        f::F,
+        backend::IRDiff.AutoIRDiffForward,
+        x,
+        tx::NTuple{B},
+        contexts::Vararg{DI.Context,C}
+) where {F,B,C}
+    _sig = DI.signature(f, backend, x, tx, contexts...; strict)
+    W = B == 0 ? 1 : B
+    fwdprep = IRDiff.prepare_pushforward(
+        f, x, map(_forward_context, contexts)...; backend = backend, width = W)
+    return IRDiffOneArgPushforwardPrep(_sig, Val(W), fwdprep)
+end
+
+@inline function _pushforward_step(
+        prep::IRDiffOneArgPushforwardPrep, f::F, x, dx, ctx::Tuple) where {F}
+    y, dy = IRDiff.value_and_pushforward(prep.fwdprep, f, x, dx, ctx...)
+    return (y, _detach(dy, prep.fwdprep.context_tangents))
+end
+
+function DI.value_and_pushforward(
+        f::F,
+        prep::IRDiffOneArgPushforwardPrep{SIG,W},
+        backend::IRDiff.AutoIRDiffForward,
+        x,
+        tx::NTuple{B},
+        contexts::Vararg{DI.Context,C}
+) where {F,SIG,W,B,C}
+    DI.check_prep(f, prep, backend, x, tx, contexts...)
+    B == 0 && return (f(x, _unwrap_contexts(contexts...)...), ())
+    ctx = map(_forward_context, contexts)
+    if W == 1 && B == 1
+        y, dy = IRDiff.value_and_pushforward(prep.fwdprep, f, x, tx[1], ctx...)
+        return (y, (_detach(dy, prep.fwdprep.context_tangents),))
+    elseif B == W
+        y, ty = IRDiff.value_and_pushforward_batch(prep.fwdprep, f, x, tx, ctx...)
+        return (y, _detach_batch(ty, prep.fwdprep.context_tangents))
+    elseif W == 1
+        results = map(dx -> _pushforward_step(prep, f, x, dx, ctx), tx)
+        return (first(results)[1], map(last, results))
+    else
+        fwdprep = IRDiff.prepare_pushforward(
+            f, x, ctx...; backend = backend, width = B)
+        if B == 1
+            y, dy = IRDiff.value_and_pushforward(fwdprep, f, x, tx[1], ctx...)
+            return (y, (_detach(dy, fwdprep.context_tangents),))
+        else
+            y, ty = IRDiff.value_and_pushforward_batch(fwdprep, f, x, tx, ctx...)
+            return (y, _detach_batch(ty, fwdprep.context_tangents))
+        end
+    end
+end
+
+function DI.value_and_pushforward!(
+        f::F,
+        ty::NTuple{B},
+        prep::IRDiffOneArgPushforwardPrep{SIG,W},
+        backend::IRDiff.AutoIRDiffForward,
+        x,
+        tx::NTuple{B},
+        contexts::Vararg{DI.Context,C}
+) where {F,SIG,W,B,C}
+    DI.check_prep(f, prep, backend, x, tx, contexts...)
+    B == 0 && return (f(x, _unwrap_contexts(contexts...)...), ty)
+    ctx = map(_forward_context, contexts)
+    if W == 1 && B == 1
+        y = IRDiff.value_and_pushforward!(prep.fwdprep, ty[1], f, x, tx[1], ctx...)[1]
+        return (y, ty)
+    elseif B == W
+        y, _ = IRDiff.value_and_pushforward_batch!(prep.fwdprep, ty, f, x, tx, ctx...)
+        return (y, ty)
+    elseif W == 1
+        ys = map(
+            (dy, dx) -> IRDiff.value_and_pushforward!(prep.fwdprep, dy, f, x, dx, ctx...)[1],
+            ty, tx)
+        return (first(ys), ty)
+    else
+        fwdprep = IRDiff.prepare_pushforward(
+            f, x, ctx...; backend = backend, width = B)
+        if B == 1
+            y = IRDiff.value_and_pushforward!(fwdprep, ty[1], f, x, tx[1], ctx...)[1]
+            return (y, ty)
+        else
+            y, _ = IRDiff.value_and_pushforward_batch!(fwdprep, ty, f, x, tx, ctx...)
+            return (y, ty)
+        end
+    end
+end
+
+function DI.pushforward(
+        f::F,
+        prep::IRDiffOneArgPushforwardPrep,
+        backend::IRDiff.AutoIRDiffForward,
+        x,
+        tx::NTuple,
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    return DI.value_and_pushforward(f, prep, backend, x, tx, contexts...)[2]
+end
+
+function DI.pushforward!(
+        f::F,
+        ty::NTuple,
+        prep::IRDiffOneArgPushforwardPrep,
+        backend::IRDiff.AutoIRDiffForward,
+        x,
+        tx::NTuple,
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    return DI.value_and_pushforward!(f, ty, prep, backend, x, tx, contexts...)[2]
+end
+
+struct IRDiffTwoArgPushforwardPrep{SIG,W,P<:IRDiff.ForwardADPrep} <: DI.PushforwardPrep{SIG}
+    _sig::Val{SIG}
+    fwdprep::P
+end
+function IRDiffTwoArgPushforwardPrep(
+        _sig::Val{SIG}, ::Val{W}, fwdprep::P) where {SIG,W,P<:IRDiff.ForwardADPrep}
+    return IRDiffTwoArgPushforwardPrep{SIG,W,P}(_sig, fwdprep)
+end
+
+function DI.prepare_pushforward_nokwarg(
+        strict::Val,
+        f!::F,
+        y,
+        backend::IRDiff.AutoIRDiffForward,
+        x,
+        tx::NTuple{B},
+        contexts::Vararg{DI.Context,C}
+) where {F,B,C}
+    _sig = DI.signature(f!, y, backend, x, tx, contexts...; strict)
+    W = B == 0 ? 1 : B
+    fwdprep = IRDiff.prepare_pushforward_inplace(
+        f!, y, x, map(_forward_context, contexts)...; backend = backend, width = W)
+    return IRDiffTwoArgPushforwardPrep(_sig, Val(W), fwdprep)
+end
+
+function DI.value_and_pushforward(
+        f!::F,
+        y,
+        prep::IRDiffTwoArgPushforwardPrep{SIG,W},
+        backend::IRDiff.AutoIRDiffForward,
+        x,
+        tx::NTuple{B},
+        contexts::Vararg{DI.Context,C}
+) where {F,SIG,W,B,C}
+    DI.check_prep(f!, y, prep, backend, x, tx, contexts...)
+    if B == 0
+        f!(y, x, _unwrap_contexts(contexts...)...)
+        return (y, ())
+    end
+    ctx = map(_forward_context, contexts)
+    if W == 1 && B == 1
+        _, dy = IRDiff.value_and_pushforward(prep.fwdprep, f!, y, x, tx[1], ctx...)
+        return (y, (dy,))
+    elseif B == W
+        _, ty = IRDiff.value_and_pushforward_batch(prep.fwdprep, f!, y, x, tx, ctx...)
+        return (y, ty)
+    elseif W == 1
+        ty = map(
+            dx -> IRDiff.value_and_pushforward(prep.fwdprep, f!, y, x, dx, ctx...)[2], tx)
+        return (y, ty)
+    else
+        fwdprep = IRDiff.prepare_pushforward_inplace(
+            f!, y, x, ctx...; backend = backend, width = B)
+        if B == 1
+            _, dy = IRDiff.value_and_pushforward(fwdprep, f!, y, x, tx[1], ctx...)
+            return (y, (dy,))
+        else
+            _, ty = IRDiff.value_and_pushforward_batch(fwdprep, f!, y, x, tx, ctx...)
+            return (y, ty)
+        end
+    end
+end
+
+function DI.value_and_pushforward!(
+        f!::F,
+        y,
+        ty::NTuple{B},
+        prep::IRDiffTwoArgPushforwardPrep{SIG,W},
+        backend::IRDiff.AutoIRDiffForward,
+        x,
+        tx::NTuple{B},
+        contexts::Vararg{DI.Context,C}
+) where {F,SIG,W,B,C}
+    DI.check_prep(f!, y, prep, backend, x, tx, contexts...)
+    if B == 0
+        f!(y, x, _unwrap_contexts(contexts...)...)
+        return (y, ty)
+    end
+    ctx = map(_forward_context, contexts)
+    if W == 1 && B == 1
+        IRDiff.value_and_pushforward!(prep.fwdprep, ty[1], f!, y, x, tx[1], ctx...)
+        return (y, ty)
+    elseif B == W
+        IRDiff.value_and_pushforward_batch!(prep.fwdprep, ty, f!, y, x, tx, ctx...)
+        return (y, ty)
+    elseif W == 1
+        foreach(
+            (dy, dx) -> IRDiff.value_and_pushforward!(
+                prep.fwdprep, dy, f!, y, x, dx, ctx...),
+            ty, tx)
+        return (y, ty)
+    else
+        fwdprep = IRDiff.prepare_pushforward_inplace(
+            f!, y, x, ctx...; backend = backend, width = B)
+        if B == 1
+            IRDiff.value_and_pushforward!(fwdprep, ty[1], f!, y, x, tx[1], ctx...)
+            return (y, ty)
+        else
+            IRDiff.value_and_pushforward_batch!(fwdprep, ty, f!, y, x, tx, ctx...)
+            return (y, ty)
+        end
+    end
+end
+
+function DI.pushforward(
+        f!::F,
+        y,
+        prep::IRDiffTwoArgPushforwardPrep,
+        backend::IRDiff.AutoIRDiffForward,
+        x,
+        tx::NTuple,
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    return DI.value_and_pushforward(f!, y, prep, backend, x, tx, contexts...)[2]
+end
+
+function DI.pushforward!(
+        f!::F,
+        y,
+        ty::NTuple,
+        prep::IRDiffTwoArgPushforwardPrep,
+        backend::IRDiff.AutoIRDiffForward,
+        x,
+        tx::NTuple,
+        contexts::Vararg{DI.Context,C}
+) where {F,C}
+    return DI.value_and_pushforward!(f!, y, ty, prep, backend, x, tx, contexts...)[2]
+end
+
+#=============================================================================
+ 6. Second Order
+=============================================================================#
+
+DI.inner_preparation_behavior(::IRDiff.AutoIRDiffForward) = DI.PrepareInnerSimple()
+
+# Preparing the inner backend is not differentiated, but its buffers get a tangent
+for op in (:pushforward, :pullback, :derivative, :gradient, :jacobian)
+    prepare = Symbol(:prepare_, op, :_nokwarg)
+    @eval function IRDiff.jvp(
+            ::typeof(DI.$prepare), xs::Tuple{Val,Any,Vararg{Any}}, dxs::Tuple)
+        prep = DI.$prepare(xs...)
+        return (prep, IRDiff.zero_tangent(prep))
+    end
+    @eval function IRDiff.jvp_batch(
+            ::Val{B}, ::typeof(DI.$prepare), xs::Tuple{Val,Any,Vararg{Any}}, dxs::Tuple) where {B}
+        prep = DI.$prepare(xs...)
+        return (prep, IRDiff.zero_tangent_batch(Val(B), prep))
+    end
+end
+
+# The vectors of the standard basis are constant. On a GPU, they are filled by scalar indexing, inside a `try`.
+for f in (:basis, :multibasis)
+    @eval function IRDiff.jvp(
+            ::typeof(DI.$f), xs::Tuple{IRDiff.AbstractGPUArray,Any}, dxs::Tuple)
+        b = DI.$f(xs...)
+        return (b, IRDiff.zero_tangent(b))
+    end
+    @eval function IRDiff.jvp_batch(::Val{B}, ::typeof(DI.$f),
+            xs::Tuple{IRDiff.AbstractGPUArray,Any}, dxs::Tuple) where {B}
+        b = DI.$f(xs...)
+        return (b, IRDiff.zero_tangent_batch(Val(B), b))
+    end
+end
+
+#=============================================================================
+ 7. Trimmed binaries
+=============================================================================#
+
+# The preparations of IRDiff are fields of those of DifferentiationInterface, at any depth
+IRDiff.static_prep(prep::DI.Prep) = _static_fields(prep)
+function IRDiff.static_prep(prep::IRDiffOneArgPushforwardPrep{SIG,W}) where {SIG,W}
+    IRDiffOneArgPushforwardPrep(
+        prep._sig, Val(W), IRDiff.static_prep(prep.fwdprep))
+end
+function IRDiff.static_prep(prep::IRDiffTwoArgPushforwardPrep{SIG,W}) where {SIG,W}
+    IRDiffTwoArgPushforwardPrep(
+        prep._sig, Val(W), IRDiff.static_prep(prep.fwdprep))
+end
+
+_static_field(x) = x
+_static_field(x::Union{IRDiff.ADPrep,IRDiff.ForwardADPrep,DI.Prep}) = IRDiff.static_prep(x)
+_static_field(x::Tuple) = map(_static_field, x)
+function _static_fields(prep::T) where {T}
+    fields = ntuple(i -> _static_field(getfield(prep, i)), fieldcount(T))
+    return IRDiff.ConstructionBase.constructorof(T)(fields...)
+end
+
+#=============================================================================
+ Precompilation: gradients and second derivatives (forward over reverse) through DifferentiationInterface
+=============================================================================#
+
+@setup_workload begin
+    x = [0.5, 1.5, 2.5]
+    W = IRDiff._Workload
+    @compile_workload begin
+        backend = IRDiff.AutoIRDiff()
+        DI.derivative(W.scalar, backend, 0.5)
+        for f in (W.broadcast, W.loop)
+            DI.gradient(f, backend, x)
+            DI.hessian(f, backend, x)
+        end
+    end
+    IRDiff.clear_plan_cache!()
+end
+
+end # module IRDiffDifferentiationInterfaceExt

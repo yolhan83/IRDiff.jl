@@ -1,0 +1,117 @@
+# Zero-allocation, strictly type-stable Stack and Tape for IRDiff.jl
+
+@inline function push_tape!(s::Stack{T}, x::T) where {T}
+    ptr = s.ptr + 1
+    data = s.data
+    if ptr > length(data)
+        resize!(data, max(8, length(data) * 2))
+    end
+    s.ptr = ptr
+    @inbounds data[ptr] = x
+    return nothing
+end
+
+@inline function pop_tape!(s::Stack{T})::T where {T}
+    ptr = s.ptr
+    @inbounds x = s.data[ptr]
+    s.ptr = ptr - 1
+    return x
+end
+
+@inline function peek_tape(s::Stack{T})::T where {T}
+    @inbounds return s.data[s.ptr]
+end
+
+@inline isempty_tape(s::Stack)::Bool = (s.ptr == 0)
+
+@inline length_tape(s::Stack)::Int = s.ptr
+
+@inline function sizehint_tape!(s::Stack{T}, n::Int) where {T}
+    needed = s.ptr + n
+    if needed > length(s.data)
+        resize!(s.data, needed)
+    end
+    return s
+end
+
+#=
+ Counted loops push and pop one value per iteration: the place of the iteration in the stack is known. The
+ position of the stack is then updated once, outside of the loop, and the loop accesses an ordinary array.
+=#
+@inline function _advance_tape!(s::Stack, n::Int)::Int
+    base = s.ptr
+    sizehint_tape!(s, n)
+    s.ptr = base + n
+    return base
+end
+@inline _retreat_tape!(s::Stack, n::Int)::Int = (s.ptr -= n)
+@inline _tape_data(s::Stack{T}) where {T} = s.data
+@inline _entry_index(base::Int, lo::Int, iv::Int, st::Int)::Int = base + 1 +
+                                                                  div(iv - lo, st)
+@inline function _store_entry!(
+        data::Vector{T}, base::Int, lo::Int, iv::Int, st::Int, x::T) where {T}
+    @inbounds data[_entry_index(base, lo, iv, st)] = x
+    return nothing
+end
+@inline _load_entry(data::Vector, base::Int, n::Int, k::Int) = @inbounds data[base + n - k]
+
+@inline reset!(s::Stack) = (s.ptr = 0; s)
+
+@inline function reset!(t::Tape{S}) where {S<:Tuple}
+    _reset_tuple!(t.stacks)
+    return t
+end
+
+@inline _reset_tuple!(::Tuple{}) = nothing
+@inline @generated function _reset_tuple!(t::T) where {T<:Tuple}
+    N = fieldcount(T)
+    exprs = [:(reset!(getfield(t, $i))) for i in 1:N]
+    return Expr(:block, exprs..., :(return nothing))
+end
+
+@inline get_stack(t::Tape, ::Val{I}) where {I} = getfield(t.stacks, I)
+
+@inline checkpoint_ptrs(t::Tape) = _checkpoint_ptrs(t.stacks)
+@inline _checkpoint_ptrs(::Tuple{}) = ()
+@inline @generated function _checkpoint_ptrs(t::T) where {T<:Tuple}
+    N = fieldcount(T)
+    exprs = [:(getfield(getfield(t, $i), :ptr)) for i in 1:N]
+    return Expr(:tuple, exprs...)
+end
+
+@inline function restore_ptrs!(t::Tape{S}, ptrs::NTuple{N,Int}) where {S<:Tuple,N}
+    _restore_tuple!(t.stacks, ptrs)
+    return t
+end
+
+@inline _restore_tuple!(::Tuple{}, ::Tuple{}) = nothing
+@inline @generated function _restore_tuple!(
+        stacks::St, ptrs::Pt) where {
+        St<:Tuple,Pt<:Tuple}
+    N = fieldcount(St)
+    exprs = [:(setfield!(getfield(stacks, $i), :ptr, getfield(ptrs, $i))) for i in 1:N]
+    return Expr(:block, exprs..., :(return nothing))
+end
+
+function add_slot!(layout::TapeLayout, eltype::TypeRef, kind::Symbol)::Int
+    id = length(layout.slots) + 1
+    push!(layout.slots, TapeSlot(id, eltype, kind))
+    return id
+end
+
+function tape_type(layout::TapeLayout)
+    isempty(layout.slots) && return Tape{Tuple{}}
+    types = _map_types(s -> Stack{s.eltype.type}, layout.slots)
+    return Tape{Tuple{_raw_types(types)...}}
+end
+
+function allocate_tape(layout::TapeLayout; initial_capacity::Int = 0)
+    isempty(layout.slots) && return Tape(())
+    stacks = Tuple(Stack{s.eltype.type}(initial_capacity) for s in layout.slots)
+    return Tape(stacks)
+end
+
+# An empty tape of a known type, built without dynamic dispatch
+@generated function _empty_tape(::Type{Tape{S}}) where {S}
+    return :(Tape($(Expr(:tuple, (:($T(0)) for T in S.parameters)...))))
+end

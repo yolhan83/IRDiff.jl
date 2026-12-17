@@ -1,0 +1,19 @@
+*.jl.*.cov
+*.jl.cov
+*.jl.mem
+*.rej
+.DS_Store
+.benchmarkci
+Manifest.toml
+benchmark/*.json
+coverage
+docs/build/
+env
+node_modules
+# Working notes and prototypes stay local
+/AUDIT.md
+/CODE_AUDIT.md
+/HANDOFF.md
+/KERNELS_AUDIT.md
+/STATIC_AUDIT.md
+/prototypes/
