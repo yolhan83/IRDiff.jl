@@ -70,6 +70,7 @@ include("dict_rules.jl")
 include("float_parts.jl")
 include("forward.jl")
 include("static_closure.jl")
+include("strict.jl")
 
 export AutoIRDiff, AutoIRDiffForward, Revolve, IRDiffConfig,
        ActivityKind, ACT_CONST, ACT_ACTIVE, ACT_DUPLICATED, ACT_MIXED, Mixed,

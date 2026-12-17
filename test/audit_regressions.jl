@@ -788,3 +788,25 @@ _dependency_parent(v) = _dependency_child(v[1]) + v[2]
     loss(v) = sum(sin.(v) .* v .+ v)
     @test IRDiff.gradient(loss, x) ≈ sin.(x) .+ x .* cos.(x) .+ 1
 end
+
+# The strict check of the generated code (`IRDIFF_STRICT`): nothing for a stable plan, the dynamic calls of an unstable
+# one, and an error in `error` mode
+_audit_stable(x) = sum(abs2, sin.(x) .* x)
+_audit_unstable(x) = (r = Ref{Any}(x[1]); r[] * x[2])
+
+@testset "Strict check of the generated code" begin
+    x = [0.3, 1.2, 0.7]
+    p = IRDiff.prepare_gradient(_audit_stable, x)
+    @test isempty(IRDiff.strict_report(p.plan.fwds_mc.oc))
+    @test isempty(IRDiff.strict_report(p.plan.rev_mc.oc))
+    q = IRDiff.prepare_gradient(_audit_unstable, x)
+    @test any(startswith("dynamic call"), IRDiff.strict_report(q.plan.rev_mc.oc))
+    withenv("IRDIFF_STRICT" => "error") do
+        @test_throws "is not static" IRDiff.check_strict(
+            q.plan.rev_mc.oc, "reverse plan", Tuple{
+                typeof(_audit_unstable),Vector{Float64}})
+    end
+    withenv("IRDIFF_STRICT" => nothing) do
+        @test IRDiff.check_strict(q.plan.rev_mc.oc, "reverse plan", Any) === nothing
+    end
+end

@@ -1968,6 +1968,7 @@ function _compile_forward_plan(
     mc = make_misty_closure(
         lower_to_ir(sci_fwd); verify = config.verify_ir, rettype = Tuple{R.type,D.type})
     register_closure_source!(mc.oc, sci_fwd)
+    _check_strict(mc, "forward plan", tt)
     closure = _construct(C.type, mc.oc)::_ForwardClosure
     Core.setfield!(rec, :closure, closure)
     return _construct(

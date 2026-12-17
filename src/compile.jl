@@ -147,6 +147,8 @@ function compile_ad_plan_by_type(
     ir_rev = lower_to_ir(sci_rev)
     fwds_mc = make_misty_closure(ir_fwd; verify = config.verify_ir)
     rev_mc = make_misty_closure(ir_rev; verify = config.verify_ir)
+    _check_strict(fwds_mc, "reverse plan (forward pass)", TypeRef(tt))
+    _check_strict(rev_mc, "reverse plan (reverse pass)", TypeRef(tt))
     register_closure_source!(fwds_mc.oc, sci_fwd)
     register_closure_source!(rev_mc.oc, sci_rev)
 

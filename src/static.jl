@@ -306,4 +306,9 @@ _fieldnames(@nospecialize(T))::Tuple = Base.invokelatest(fieldnames, T)::Tuple
 # Build an object whose type depends on the code that was compiled
 # The closure that runs, whose type depends on the code
 _closure(mc::MistyClosure)::Core.OpaqueClosure = mc.oc
+# The strict check of the generated code (`src/strict.jl`), which only runs when `IRDIFF_STRICT` is set
+function _check_strict(mc::MistyClosure, kind::String, tt::TypeRef)::Nothing
+    Base.invokelatest(check_strict, mc.oc, kind, tt.type)
+    return nothing
+end
 _construct(@nospecialize(T), @nospecialize(args...)) = Base.invokelatest(T, args...)

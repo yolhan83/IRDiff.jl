@@ -1,0 +1,63 @@
+#=============================================================================
+ Strict check of the generated code
+
+ With the environment variable `IRDIFF_STRICT` set to `warn` or `error`, every closure that IRDiff compiles is
+ inspected after inference: a call resolved only when the program runs, a `Core.Box` or a jump to the latest world
+ (`invokelatest`) is reported. The tests run with it in CI. It costs nothing when the variable is not set.
+=============================================================================#
+
+const _STRICT_DYNAMIC_ENTRIES = (
+    Base.invokelatest, Core._call_latest, Base.invoke_in_world, Core._call_in_world, forward_call)
+
+# The dynamic points of the typed code of `oc`, one line each
+function strict_report(oc::Core.OpaqueClosure)::Vector{String}
+    sig = typeof(oc).parameters[1]
+    found = String[]
+    results = Base.code_typed(oc, sig)
+    isempty(results) && return ["no typed code"]
+    ci = first(only(results))::Core.CodeInfo
+    for (i, st) in enumerate(ci.code)
+        st isa Expr || continue
+        if st.head === :call
+            # A builtin, or a closure of a known type (another plan), is called directly
+            G = _strict_callee_type(st.args[1], ci)
+            (G <: Union{Core.Builtin,Core.IntrinsicFunction} ||
+             (G <: Core.OpaqueClosure && isconcretetype(G))) && continue
+            push!(found, "dynamic call `$(_strict_show(st))`")
+        elseif st.head === :new && st.args[1] === Core.Box
+            push!(found, "`Core.Box`")
+        end
+        # `forward_call` picks its rule or plan from the types met at run time
+        if st.head in (:call, :invoke)
+            g = _strict_callee(st.args[st.head === :invoke ? 2 : 1], ci)
+            g in _STRICT_DYNAMIC_ENTRIES &&
+                push!(found, "call resolved at run time `$(_strict_show(st))`")
+        end
+    end
+    return found
+end
+
+function _strict_callee(g, ci::Core.CodeInfo)
+    g isa GlobalRef && return isdefined(g.mod, g.name) ? getglobal(g.mod, g.name) : nothing
+    g isa Core.SSAValue && return ci.ssavaluetypes[g.id]
+    g isa QuoteNode && return g.value
+    return g
+end
+function _strict_callee_type(g, ci::Core.CodeInfo)
+    g isa Core.SSAValue && return Core.Compiler.widenconst(ci.ssavaluetypes[g.id])
+    g isa Core.Argument && return Core.Compiler.widenconst(ci.slottypes[g.n])
+    return Core.Typeof(_strict_callee(g, ci))
+end
+_strict_show(st::Expr) = first(replace(sprint(show, st), '\n' => ' '), 160)
+
+# Called for each closure that IRDiff compiles: `kind` and the signature `tt` name it in the message
+function check_strict(oc::Core.OpaqueClosure, kind::String, @nospecialize(tt))
+    mode = get(ENV, "IRDIFF_STRICT", "")
+    mode in ("warn", "error") || return nothing
+    found = strict_report(oc)
+    isempty(found) && return nothing
+    msg = "IRDiff strict check: the $(kind) of $(tt) is not static:\n  " *
+          join(unique(found), "\n  ")
+    mode == "error" ? error(msg) : @warn msg maxlog=1000
+    return nothing
+end
