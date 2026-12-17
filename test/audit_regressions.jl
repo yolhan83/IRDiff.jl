@@ -818,4 +818,16 @@ _audit_unstable(x) = (r = Ref{Any}(x[1]); r[] * x[2])
     withenv("IRDIFF_STRICT" => nothing) do
         @test IRDiff.check_strict(q.plan.rev_mc.oc, "reverse plan", Any) === nothing
     end
+    # Batched forward mode, with a value of type `Union{Float64, Int64}`: the tangents of its directions have the
+    # same concrete type
+    mixed(x) = (t = (x[1], 2, 3, x[2]);
+    s = 0.0;
+    for i in 1:4
+        s += t[i] * i
+    end;
+    s)
+    r = IRDiff.prepare_pushforward(mixed, [0.3, 0.7]; width = 2)
+    @test isempty(filter(!startswith("Any value"), IRDiff.strict_report(r.plan.closure.oc)))
+    @test DI.gradient(mixed, AutoIRDiffForward(chunksize = 2), [0.3, 0.7]) ≈ [1.0, 4.0]
+    @test_throws "different types" IRDiff.TangentBatch((1.0, 2))
 end

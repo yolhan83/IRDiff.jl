@@ -40,8 +40,16 @@ struct TangentBatch{B,T}
     vals::NTuple{B,T}
     @inline TangentBatch{B,T}(vals::Tuple) where {B,T} = new{B,T}(vals)
 end
-@inline TangentBatch(vals::Tuple{T,Vararg{T,N}}) where {T,N} = TangentBatch{N + 1,T}(vals)
-@inline TangentBatch(vals::NTuple{B,Any}) where {B} = TangentBatch{B,Any}(vals)
+# A single method: with lanes of a small `Union` type (a field read at an index known at run time), the type of the
+# first lane is split by the compiler, and the batch has the concrete type of its lanes. The lanes are the tangents
+# of one value, so they have the same type
+@inline TangentBatch(vals::NTuple{B,Any}) where {B} = _lane_batch(first(vals), vals)
+@inline function _lane_batch(::T, vals::NTuple{B,Any}) where {T,B}
+    all(x -> x isa T, vals) || _throw_lane_types()
+    return TangentBatch{B,T}(map(x -> x::T, vals))
+end
+@noinline _throw_lane_types() = throw(ArgumentError(
+    "IRDiff: the directions of a batched tangent have different types"))
 @inline Base.getindex(b::TangentBatch, i::Int) = @inbounds b.vals[i]
 @inline Base.length(::TangentBatch{B}) where {B} = B
 @inline Base.length(::Type{<:TangentBatch{B}}) where {B} = B
