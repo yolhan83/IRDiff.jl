@@ -227,7 +227,7 @@ const ALLOWED = merge(
         "_has_concrete_frule" => "pf", "has_enzyme_forward_rule" => "p_func",
         "_replace_globals!" => "a args nv s stmts vals", "_resolve_gr_val" => "x", "_as_ir_value" => "v",
         "_is_const_partition" => "x", "_resolve_nested_partitions!" => "a args",
-        "_push_if!" => "RT a b cond", "_lift_nested_returns!" => "RT", "_needs_return_lift" => "st",
+        "_push_if!" => "RT a b cond", "_lift_nested_returns!" => "RT", "_tail_needs_lift" => "st",
         "_if_slots" => "T", "_prefix_yield!" => "RT slots vals",
         "_lift_block!" => "G RT T inner s slots st tail",
         "_nested_return" => "st", "_take_after!" => "t tail", "_root_block" => "p",

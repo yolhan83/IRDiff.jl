@@ -15,15 +15,20 @@ function _nested_return(block::Block)::Bool
 end
 _region_returns(b::Block)::Bool = _val_return(b.terminator) || _nested_return(b)
 
-# The code is left as it is when its only returns end it: the last `if` of the body may return from both regions
+# The code is left as it is when its only returns end it: the last `if` of the body, and in each of its regions the last
+# `if` again when nothing but an empty `yield` follows it, may return
 function _needs_return_lift(sci::StructuredIRCode)::Bool
-    entry = sci.entry
-    ids = entry.body.ssa_idxes
+    return _tail_needs_lift(sci.entry)
+end
+function _tail_needs_lift(block::Block)::Bool
+    ids = block.body.ssa_idxes
+    t = block.terminator
+    tail = t === nothing || t isa YieldOp && isempty(t.values)
     for k in eachindex(ids)
-        st = entry.body.stmts[k]
+        st = block.body.stmts[k]
         st isa IfOp || continue
-        if k == length(ids) && entry.terminator === nothing
-            (_nested_return(st.then_region) || _nested_return(st.else_region)) &&
+        if k == length(ids) && tail
+            (_tail_needs_lift(st.then_region) || _tail_needs_lift(st.else_region)) &&
                 return true
         else
             (_region_returns(st.then_region) || _region_returns(st.else_region)) &&

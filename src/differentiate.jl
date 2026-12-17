@@ -365,6 +365,10 @@ end
     return (z isa C ? z : d)::C
 end
 
+# Cotangent of a returned value that came as `nothing` (no derivative): zero, any other is kept as it is
+@inline _nothing_cotangent(::Type{C}, ::Nothing) where {C} = zero_rgrad(C)
+@inline _nothing_cotangent(::Type{C}, d) where {C} = d
+
 @inline function _ifelse_cotangent(take::Bool, ::Type{C}, dy) where {C}
     return take ? _to_cotangent(C, dy) : zero_rgrad(C)
 end
@@ -4431,7 +4435,7 @@ function _seed_return!(
         # The function may return values of several types: the cotangent of this one may come as `nothing`
         C = TypeRef(cotangent_type(T.type))
         dret = emit!(
-            rev_b, block, Expr(:call, GlobalRef(IRDiff, :_to_cotangent), C.type, dret), C)
+            rev_b, block, Expr(:call, GlobalRef(IRDiff, :_nothing_cotangent), C.type, dret), C)
         accum_adj!(rev_b, block, am, ret_v, Operand(dret), T)
     end
     act == ACT_ACTIVE && return nothing

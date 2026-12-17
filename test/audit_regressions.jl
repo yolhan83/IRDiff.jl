@@ -467,3 +467,16 @@ end
         @test DI.gradient(_audit_early_caller, AutoIRDiffForward(), X) ≈ g
     end
 end
+
+# A return at the end of nested `if`s, with nothing after it, is left as it is: its lifted form gave wrong hessians of
+# `A \ b` for a matrix that is not square, in reverse over forward
+@testset "Return that ends nested ifs" begin
+    tt = Tuple{typeof(IRDiff.jvp),typeof(\),Tuple{Matrix{Float64},Vector{Float64}},
+        Tuple{Matrix{Float64},Vector{Float64}}}
+    _, sci, _ = IRDiff.capture_structured_ir_by_type(tt, IRDiff.IRDiffConfig())
+    @test !IRDiff._needs_return_lift(sci)
+    f(x) = (y = reshape(x, 4, 2) \ [1.0, 2, 3, 4]; sum(abs2, y) + sum(sin, y))
+    x = vec(Float64[3 0.5; -0.2 3; 0.4 0.1; 0.3 -0.7])
+    H = DI.hessian(f, DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff()), x)
+    @test DI.hessian(f, DI.SecondOrder(AutoIRDiff(), AutoIRDiffForward()), x)≈H rtol=1e-8
+end
