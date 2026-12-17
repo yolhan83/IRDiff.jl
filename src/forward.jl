@@ -2309,10 +2309,11 @@ end
     d -> _check_tangent(x, d), dx.vals);
 nothing)
 
+_forward_contexts(p, ctx) = ctx
 @inline function execute_forward!(
         prep::ForwardADPrep{false}, f::F, x, dx, contexts::Vararg{Any,N}) where {F,N}
     _check_tangent(x, dx)
-    ctx = map(_unwrap_arg, contexts)
+    ctx = _forward_contexts(prep, map(_unwrap_arg, contexts))
     s = map(reset_tangent, prep.context_tangents)
     return prep.plan.closure(f, x, ctx..., nothing, to_tangent(x, dx), s...)
 end
@@ -2322,7 +2323,7 @@ end
         prep::ForwardADPrep{true}, f!::F, y, dy, x, dx, contexts::Vararg{Any,N}) where {F,N}
     _check_tangent(y, dy)
     _check_tangent(x, dx)
-    ctx = map(_unwrap_arg, contexts)
+    ctx = _forward_contexts(prep, map(_unwrap_arg, contexts))
     s = map(reset_tangent, prep.context_tangents)
     prep.plan.closure(f!, y, x, ctx..., nothing, dy, to_tangent(x, dx), s...)
     return nothing
@@ -2332,7 +2333,7 @@ end
         prep::ForwardADPrep{false}, f::F, x, dx::TangentBatch{B},
         contexts::Vararg{Any,N}) where {B,F,N}
     _check_tangent_batch(x, dx)
-    ctx = map(_unwrap_arg, contexts)
+    ctx = _forward_contexts(prep, map(_unwrap_arg, contexts))
     s = map(c -> reset_tangent_batch(Val(B), c), prep.context_tangents)
     return prep.plan.closure(f, x, ctx..., nothing, to_tangent_batch(Val(B), x, dx), s...)
 end
@@ -2342,7 +2343,7 @@ end
         contexts::Vararg{Any,N}) where {B,F,N}
     _check_tangent_batch(y, dy)
     _check_tangent_batch(x, dx)
-    ctx = map(_unwrap_arg, contexts)
+    ctx = _forward_contexts(prep, map(_unwrap_arg, contexts))
     s = map(c -> reset_tangent_batch(Val(B), c), prep.context_tangents)
     prep.plan.closure(f!, y, x, ctx..., nothing, dy, to_tangent_batch(Val(B), x, dx), s...)
     return nothing

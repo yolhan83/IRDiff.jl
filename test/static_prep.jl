@@ -193,11 +193,6 @@ _sp_call_oc(x::Float64, g) = g(x)
         x = [0.7, 1.3]
         P = static_prep(prepare_gradient(f, x))
         H = jacobian(central_fdm(5, 1), x -> grad(x, P), x)[1]
-        if name == "dict"
-            # The derivative of the code of `Dict` goes through calls chosen at run time
-            @test_throws ArgumentError static_prep(prepare_pushforward(grad, x, P))
-            continue
-        end
         Q = static_prep(prepare_pushforward(grad, x, P))
         @test Q.plan isa StaticForwardADPlan
         @test (@inferred value_and_pushforward(Q, grad, x, [1.0, -0.5], P))[2]≈
@@ -205,13 +200,31 @@ _sp_call_oc(x::Float64, g) = g(x)
         Q2 = static_prep(prepare_pushforward(grad, x, P; width = 2))
         @test hcat((@inferred value_and_pushforward_batch(
             Q2, grad, x, ([1.0, 0.0], [0.0, 1.0]), P))[2]...)≈H rtol=1e-6
-        # The inner preparation must be static first
-        @test_throws "_call_opaque" static_prep(prepare_pushforward(
-            grad, x, prepare_gradient(f, x)))
+        # An existing preparation can also be converted after the outer one was built.
+        raw = prepare_gradient(f, x)
+        converted = static_prep(prepare_pushforward(grad, x, raw))
+        @test (@inferred value_and_pushforward(
+            converted, grad, x, [1.0, -0.5], raw))[2]≈H * [1.0, -0.5] rtol=1e-6
         # A preparation captured by the function is constant memory
         h = x -> value_and_gradient(P, f, x)[2]
         @test_throws "declared constant" value_and_pushforward(
             prepare_pushforward(h, x), h, x, [1.0, 0.0])
+    end
+
+    @testset "Second order through dictionary growth" begin
+        function grow(x)
+            d = Dict(1 => x[1])
+            for i in 2:64
+                d[i] = i * x[2]^2
+            end
+            return d[1] * d[64]
+        end
+        x = [0.7, 1.3]
+        b = AutoIRDiff()
+        prep = static_prep(DI.prepare_hessian(grow, b, x))
+        for z in (x, reverse(x))
+            @test DI.hessian(grow, prep, b, z) ≈ 128 .* [0.0 z[2]; z[2] z[1]]
+        end
     end
 
     @testset "DifferentiationInterface" begin
@@ -229,9 +242,20 @@ _sp_call_oc(x::Float64, g) = g(x)
         @test DI.hvp(f, static_prep(DI.prepare_hvp, f, b, x, (dx,)), b, x, (dx,))[1] ≈
               H * dx
         @test DI.hessian(f, static_prep(DI.prepare_hessian, f, b, x), b, x) ≈ H
-        @test_throws "_call_opaque" static_prep(DI.prepare_hvp(f, b, x, (dx,)))
-        @test_throws "forward_call" static_prep(
-            DI.prepare_second_derivative, x -> sin(x)^2, b, 0.3)
+        p = static_prep(DI.prepare_hvp(f, b, x, (dx,)))
+        @test DI.hvp(f, p, b, x, (dx,))[1] ≈ H * dx
+        @test DI.hessian(f, static_prep(DI.prepare_hessian(f, b, x)), b, x) ≈ H
+        scaled(t, a) = a * sin(t)^2
+        scale = DI.Constant(2.0)
+        qq = static_prep(DI.prepare_second_derivative, scaled, b, 0.3, scale)
+        @test DI.second_derivative(scaled, qq, b, 0.3, DI.Constant(3.0)) ≈ 6cos(0.6)
+        scalar(t) = sin(t)^2
+        q = static_prep(DI.prepare_second_derivative, scalar, b, 0.3)
+        for t in (0.3, 0.7)
+            @test DI.second_derivative(scalar, q, b, t) ≈ 2cos(2t)
+            y, d, dd = DI.value_derivative_and_second_derivative(scalar, q, b, t)
+            @test [y, d, dd] ≈ [scalar(t), sin(2t), 2cos(2t)]
+        end
     end
 end
 

@@ -153,6 +153,19 @@ const OTHER_PROGRAMS = [
         "$DI_SETUP\nh(x) = sum(sin.(x) .* x) + x[1] * x[2]\n" *
         "const P = static_prep(DI.prepare_gradient(h, B, [1.0, 2.0]))",
         "show_all(DI.value_and_gradient(h, P, B, x))"),
+    "di_second" => (
+        "$DI_SETUP\nh(t) = sin(t)^2\n" *
+        "const P = static_prep(DI.prepare_second_derivative, h, B, 0.3)",
+        "show_all(DI.value_derivative_and_second_derivative(h, P, B, x[1]))"),
+    "dict_hessian" => (
+        "$DI_SETUP\nh(x) = (d = Dict(1 => x[1]); d[2] = x[2]^2; d[1] * d[2])\n" *
+        "const P = static_prep(DI.prepare_hessian(h, B, [1.0, 2.0]))",
+        "show_all(DI.hessian(h, P, B, x))"),
+    "nested" => (
+        "h(x) = x[1] * x[2]^2\ng(x, p) = value_and_gradient(p, h, x)[2]\n" *
+        "const P = prepare_gradient(h, [1.0, 2.0])\n" *
+        "const Q = static_prep(prepare_pushforward(g, [1.0, 2.0], P))",
+        "show_all(value_and_pushforward(Q, g, x, [0.5, 1.0], P))"),
     "di_hvp" => (
         "$DI_SETUP\nh(x) = sum(sin.(x) .* x) + x[1] * x[2]\n" *
         "const P = static_prep(DI.prepare_hvp, h, B, [1.0, 2.0], ([1.0, 0.0],))",

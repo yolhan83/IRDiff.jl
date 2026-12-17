@@ -314,6 +314,26 @@ function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dict_value)}, d
     return (nothing, nothing)
 end
 
+# A lookup before insertion may rebuild the hash table. Mirror that operation
+# on the tangent tables so that the slot indices still correspond. Neither
+# the slot nor the short hash carries a derivative.
+_dict_insert_slot!(d, key) = Base.ht_keyindex2_shorthash!(d, key)
+function jvp(::typeof(_dict_insert_slot!), xs::Tuple{Dict,Any}, dxs::Tuple)
+    slot = _dict_insert_slot!(xs...)
+    dxs[1] === nothing || _dict_insert_slot!(dxs[1], xs[2])
+    return (slot, nothing)
+end
+function jvp_batch(
+        ::Val{B}, ::typeof(_dict_insert_slot!), xs::Tuple{Dict,Any}, dxs::Tuple) where {B}
+    slot = _dict_insert_slot!(xs...)
+    if dxs[1] !== nothing
+        for i in 1:B
+            _dict_insert_slot!(_lane(dxs[1], i), xs[2])
+        end
+    end
+    return (slot, nothing)
+end
+
 # Position of each entry of the new layout in the old one (0 for the new key), after the tables were rebuilt
 function _moved_entries(old::_DictState{K,V}, d::Dict{K,V}) where {K,V}
     before = Dict{K,V}(old.slots, old.keys, old.vals, old.tail...)
@@ -337,7 +357,7 @@ function _ER.augmented_primal(
     old = _dict_state(x)
     dold = dx === nothing ? nothing : _dict_state(dx)
     # The same steps as `setindex!`, to know what must be undone
-    i, sh = Base.ht_keyindex2_shorthash!(x, key.val)
+    i, sh = _dict_insert_slot!(x, key.val)
     rebuilt = x.slots !== old.slots
     found = i > 0
     i = abs(i)

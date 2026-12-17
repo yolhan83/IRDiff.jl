@@ -18,7 +18,6 @@ struct _StaticClosure{ID,A<:Tuple,R} end
 struct _StaticForwardClosure{G<:_StaticClosure} <: _AbstractForwardClosure
     g::G
 end
-@inline (c::_StaticForwardClosure)(args::Vararg{Any,N}) where {N} = c.g(args..., true)
 
 function _static_gen(world::UInt, source, ID, self, args...)
     return copy(_STATIC_SRCS[ID])
@@ -26,6 +25,11 @@ end
 
 for N in 0:_STATIC_MAX_ARGS
     as = [Symbol(:a, i) for i in 1:N]
+    # Fixed arity keeps the specialization of nested forward calls available
+    # to the trimmer even for large tape and context types.
+    if N < _STATIC_MAX_ARGS
+        @eval @inline (c::_StaticForwardClosure)($(as...)) = c.g($(as...), true)
+    end
     @eval function (::_StaticClosure{ID})($(as...)) where {ID}
         $(Expr(:meta, :generated_only))
         $(Expr(:meta, :generated, _static_gen))
@@ -176,9 +180,10 @@ All call types must be known at compile time: preparations whose differentiated 
 dynamic dispatch (`forward_call`, `_call_opaque`) or recursive forward-mode closures are
 rejected with an `ArgumentError`.
 
-The preparations of DifferentiationInterface are accepted too. For second derivatives, the derivative that is
-differentiated again must be converted first: call `static_prep(prepare, args...)`, which runs `prepare(args...)` and
-converts each preparation that it makes, as in `static_prep(DI.prepare_hvp, f, AutoIRDiff(), x, (dx,))`.
+The preparations of DifferentiationInterface are accepted too. A reverse preparation passed as a mutable
+context of a pushforward is converted with the outer preparation. Alternatively, `static_prep(prepare, args...)`
+converts each preparation as it is built. Use this form for scalar second derivatives, for example
+`static_prep(DI.prepare_second_derivative, sin, AutoIRDiff(), 0.3)`.
 """
 function static_prep(prep::ADPrep{<:CompiledADPlan})
     p = prep.plan
@@ -190,6 +195,10 @@ end
 static_prep(prep::ADPrep{<:StaticADPlan}) = prep
 
 function static_prep(prep::ForwardADPrep{I,<:ForwardADPlan}) where {I}
+    tangents = map(_static_tangent, prep.context_tangents)
+    if typeof(tangents) !== typeof(prep.context_tangents)
+        return static_prep(_static_outer(prep, tangents))
+    end
     fc = _StaticForwardClosure(_to_static_closure(prep.plan.closure.oc))
     plan = StaticForwardADPlan(fc)
     return ForwardADPrep{I}(plan, prep.context_tangents)
@@ -199,4 +208,42 @@ static_prep(prep::ForwardADPrep{I,<:StaticForwardADPlan}) where {I} = prep
 function static_prep(prepare::Function, args...)
     prep = Base.ScopedValues.with(() -> prepare(args...), _STATIC_PREPARATION => true)
     return static_prep(prep)
+end
+
+# A reverse preparation passed as mutable context has a tangent with the
+# same plan. Convert it first, then compile the outer derivative against the
+# concrete static context type. The original mask and backend settings apply.
+_static_tangent(x) = x
+_static_tangent(x::ADPrep) = static_prep(x)
+_static_tangent(x::TangentBatch) = TangentBatch(map(_static_tangent, x.vals))
+_context_type(t) = typeof(t)
+_context_type(t::TangentBatch) = typeof(first(t.vals))
+
+function _static_outer(prep::ForwardADPrep{I,<:ForwardADPlan}, tangents) where {I}
+    plan = prep.plan
+    types = Any[plan.tt.type.parameters...]
+    offset = length(types) - length(tangents)
+    for i in eachindex(tangents)
+        if typeof(tangents[i]) !== typeof(prep.context_tangents[i])
+            types[offset + i] = _context_type(tangents[i])
+        end
+    end
+    return ForwardADPrep{I}(
+        _forward_plan(Tuple{types...}, plan.mask, plan.config), tangents)
+end
+
+# Reuse the caller's buffers with the converted plan. A different preparation
+# must never silently select the code compiled for the original function.
+_static_argument(x, t) = x
+function _static_argument(
+        x::ADPrep{<:CompiledADPlan}, t::TangentBatch{B,<:ADPrep}) where {B}
+    _static_argument(x, first(t.vals))
+end
+function _static_argument(x::ADPrep{<:CompiledADPlan}, t::ADPrep{<:StaticADPlan})
+    x.plan.tape_layout === t.plan.tape_layout ||
+        throw(ArgumentError("inner preparation does not match the static plan"))
+    return ADPrep(t.plan, x.shadows, x.tape, Val(_is_inplace(x)))
+end
+function _forward_contexts(p::ForwardADPrep{I,<:StaticForwardADPlan}, ctx) where {I}
+    map(_static_argument, ctx, p.context_tangents)
 end

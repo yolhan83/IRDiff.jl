@@ -75,12 +75,13 @@ value_and_pushforward(p_fwd, h, [1.0, 2.0], [1.0, 0.0])
 ### Second derivatives
 
 Differentiate the gradient in forward mode. The preparation of the gradient holds buffers that the derivative writes into,
-so it is an argument of the function (a context), and it must be static before the outer preparation is made:
+so pass it as an argument of the function (a context). Converting the outer preparation also converts its inner
+reverse plan. Pass the original preparation at execution so the generated code can reuse its buffers.
 
 ```@example juliac
 grad(x, P) = value_and_gradient(P, h, x)[2]
 x0 = [1.0, 2.0]
-P = static_prep(prepare_gradient(h, x0))
+P = prepare_gradient(h, x0)
 Q = static_prep(prepare_pushforward(grad, x0, P))
 value_and_pushforward(Q, grad, x0, [1.0, 0.0], P)      # gradient, and Hessian times [1, 0]
 ```
@@ -89,8 +90,8 @@ With `width = 2`, [`value_and_pushforward_batch`](@ref) computes two columns of 
 
 ### DifferentiationInterface
 
-`static_prep` accepts the preparations of DifferentiationInterface. For second derivatives, use
-`static_prep(prepare, args...)`, which also converts the inner preparation:
+For Hessians and Hessian-vector products, `static_prep` accepts either an existing preparation or a preparation
+function and its arguments. The second form converts each inner preparation as it is built.
 
 ```@example juliac
 import DifferentiationInterface as DI
@@ -98,6 +99,15 @@ backend = AutoIRDiff()
 Pg = static_prep(DI.prepare_gradient(h, backend, x0))
 Ph = static_prep(DI.prepare_hessian, h, backend, x0)
 DI.gradient(h, Pg, backend, x0), DI.hessian(h, Ph, backend, x0)
+```
+
+For a real scalar input and a scalar result, pass `DI.prepare_second_derivative` to `static_prep` with
+`AutoIRDiff()`. This prepares the inner derivative once. Additional arguments can be passed as `DI.Constant`.
+
+```@example juliac
+scalar(t) = sin(t)^2
+Ps = static_prep(DI.prepare_second_derivative, scalar, backend, 0.3)
+DI.value_derivative_and_second_derivative(scalar, Ps, backend, 0.7)
 ```
 
 ## ChainRules workaround
@@ -192,11 +202,8 @@ differentiated code:
 
 - relies on runtime dispatch or dynamic compilation (`forward_call`, `_call_opaque`, or compiler entry points);
 - uses a recursive forward-mode closure (`_RecursiveClosure`): rewrite the recursion as a loop or define a rule;
-- creates an `OpaqueClosure` at run time, captures variables in an `OpaqueClosure`, or exceeds 32 lowered closure
-  arguments;
-- computes a second derivative from an inner preparation that is not static: see [Second derivatives](@ref);
-- is `DI.second_derivative`, whose derivative is chosen at run time: use `DI.hvp`, or the functions of IRDiff as above;
-- computes a second derivative of code that uses a `Dict`.
+- creates an `OpaqueClosure` at run time, captures variables in an `OpaqueClosure`, or exceeds 64 lowered closure
+  arguments.
 
 ### Rejected by `juliac --trim=safe`
 
