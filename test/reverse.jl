@@ -358,4 +358,28 @@ const SVEC = SVector(0.3, 1.2)
     @test_throws ArgumentError DI.gradient(x -> factorial_power(3, x[1]), AutoIRDiff(), x0)
 end
 
+# Static arrays and the wrappers of static arrays, which are values: no shadow. Each one was a silent zero or an error.
+const S3 = @SMatrix [2.0 0.3 0.1; 0.2 3.0 0.4; 0.1 0.5 4.0]
+const STATIC_VALUES = [
+    "Diagonal getindex" => x -> (D = Diagonal(SVector{3}(x)); D[1, 1] * D[2, 2] + D[3, 3]),
+    "SMatrix + Diagonal" => x -> sum(S3 + Diagonal(SVector{3}(x))),
+    "inverse" => x -> sum(inv(S3 + Diagonal(SVector{3}(x)))),
+    "adjoint" => x -> (a = SVector{3}(x)'; a[1, 2] * a[3] + parent(a)[1]),
+    "transpose" => x -> transpose(SVector{3}(x))[1, 3] * x[2],
+    "Symmetric" => x -> Symmetric(SMatrix{2,2}(x[1], x[2], x[2], x[3]))[1, 2] * x[1],
+    "broadcast with a number" => x -> sum(S3 .* x[1]) + sum(SVector{3}(x) .* x[2]),
+    "broadcast with an adjoint" => x -> sum(S3 .* SVector{3}(x)') + det(S3 .* x'),
+    "product" => x -> (M = S3 .* x[1]; sum(M * M') + x[2])
+]
+
+@testset "Static arrays in every mode" begin
+    FR = DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff())
+    @testset "$name" for (name, f) in STATIC_VALUES
+        g = ForwardDiff.gradient(f, x0)
+        @test DI.gradient(f, AutoIRDiff(), x0) ≈ g
+        @test DI.gradient(f, AutoIRDiffForward(), x0) ≈ g
+        @test DI.hessian(f, FR, x0) ≈ ForwardDiff.hessian(f, x0)
+    end
+end
+
 end # module

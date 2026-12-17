@@ -815,6 +815,13 @@ function _is_zero_copy_view_fn(fn::FuncRef)::Bool
            fn.f === LinearAlgebra.transpose || fn.f === LinearAlgebra.adjoint ||
            fn.f === Core.memoryrefnew || fn.f === Base.memoryref
 end
+# A view that shares the shadow of its array. That of a value array (`SVector`) is a new value, without shadow: it is
+# differentiated as any call
+function _is_shadow_view(ctx, fn::FuncRef, args::Vector{Operand})::Bool
+    _is_zero_copy_view_fn(fn) && !isempty(args) || return false
+    return !_is_value_array(widen_type(_orig_type(
+        args[1], ctx.arg_types, ctx.ssa_types).type))
+end
 
 # The shadow of a tuple has `nothing` for what carries no derivative. Memory and rules want the type of the value.
 function _full_shadow!(b::SCIBuilder, block::Block, x::Operand, sh::Operand, T::TypeRef)
@@ -841,6 +848,9 @@ function _is_memory_element(A::TypeRef, T::TypeRef)::Bool
     return !isbitstype(T.type) && _holds_memory(T) && T.type <: _eltype(A.type) &&
            !_inactive(T.type) && _activity(T.type) != ACT_ACTIVE
 end
+# An array whose elements are in memory, with a shadow. A value array (`SVector`, `Diagonal` of an `SVector`) has none:
+# its `getindex` is differentiated as any call
+_is_memory_array_type(T::TypeRef)::Bool = _is_array_type(T) && !_is_value_array(T.type)
 function _is_memory_element_access(
         ctx, fn::FuncRef, args::Vector{Operand}, typ::TypeRef, act::ActivityKind)::Bool
     (fn.f === Base.getindex || fn.f === Core.memoryrefget) && !isempty(args) &&
@@ -1365,9 +1375,10 @@ end
 
 function _is_new_broadcasted(
         plain::Set{Int}, idx::Int, @nospecialize(stmt::Statement), typ::TypeRef)
+    # That of value arrays (`SVector`) is a value: `materialize` is differentiated as any call
     stmt isa Expr && stmt.head === :new &&
         typ.type <: Base.Broadcast.Broadcasted &&
-        length(stmt.args) >= 4 && !(idx in plain)
+        length(stmt.args) >= 4 && !(idx in plain) && !_has_value_array(typ)
 end
 
 function _collect_bc_arg_tuples!(out::Set{Int}, plain::Set{Int}, block::Block)
@@ -2041,7 +2052,7 @@ function _check_shadows(ctx::DiffContext, am::AdjointMap, idx::Int,
         fn::FuncRef, args::Vector{Operand}, act::ActivityKind,
         dy::Operand)
     (act == ACT_CONST || fn.f === nothing || fn.f === Core.tuple ||
-     _is_zero_copy_view_fn(fn)) && return nothing
+     _is_shadow_view(ctx, fn, args)) && return nothing
     _raw(dy) === nothing && _raw(get_shadow(am, Operand(SSAValue(idx)))) === nothing &&
         return nothing
     for a in args
@@ -2340,7 +2351,7 @@ function _differentiate_block_fwd!(
             end
             continue
         elseif fn.f === Base.getindex && length(args) >= 2 &&
-               _is_array_type(TypeRef(widen_type(_orig_type(
+               _is_memory_array_type(TypeRef(widen_type(_orig_type(
                    args[1], ctx.arg_types, ctx.ssa_types).type)))
             fargs = Operand[resolve_val(am_fwd, a) for a in args]
             call_expr = is_invoke ?
@@ -2430,7 +2441,7 @@ function _differentiate_block_fwd!(
                     :call, Core.memoryrefset!, _raw(fref), _raw(fv), _raws(frest)...), typ)
             am_fwd.val_map[orig_ssa] = Operand(fwd_res)
             continue
-        elseif _is_zero_copy_view_fn(fn) && !isempty(args)
+        elseif _is_shadow_view(ctx, fn, args)
             fargs = Operand[resolve_val(am_fwd, a) for a in args]
             fwd_res = emit!(
                 fwd_b, fwd_block, Expr(:call, _raw(fn_raw), _raws(fargs)...), typ)
@@ -3524,7 +3535,7 @@ function _differentiate_block_rev!(
 
             # 3. getindex & memoryrefget
             if fn.f === Base.getindex && !isempty(args) &&
-               _is_array_type(TypeRef(widen_type(_orig_type(
+               _is_memory_array_type(TypeRef(widen_type(_orig_type(
                    args[1], ctx.arg_types, ctx.ssa_types).type)))
                 A = args[1]
                 idxs = args[2:end]
@@ -3632,7 +3643,7 @@ function _differentiate_block_rev!(
             end
 
             # 5. Zero-copy views (shadow reconstructed lazily in reverse if needed)
-            if _is_zero_copy_view_fn(fn)
+            if _is_shadow_view(ctx, fn, args)
                 continue
             end
 

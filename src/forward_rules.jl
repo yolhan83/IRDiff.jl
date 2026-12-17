@@ -299,6 +299,8 @@ dxs::Tuple) = dxs
 
 @inline function _materialize_tangent(x::AbstractArray, dx::AbstractArray)
     axes(x) == axes(dx) || _throw_tangent_axes(x, dx)
+    # A value array (`SMatrix`) cannot be written: it is built from the tangent
+    _is_value_array(typeof(x)) && return convert(typeof(x), dx)
     z = zero_component(x)
     z .= dx
     return z
