@@ -236,6 +236,9 @@ const ALLOWED = mergewith(union,
         "_nested_return" => "st", "_take_after!" => "t tail", "_root_block" => "p",
         "_shift_getfields!" => "st", "_is_getfield_callee" => "f", "_set_parents!" => "op", "_child_blocks" => "op",
         "_walk_child_blocks" => "op"),
+    # 8. The configuration of a rule of `EnzymeRules` (its type holds an entry of `overwritten` for each argument), and
+    # the function called with keyword arguments
+    allowed("_differentiate_block_fwd!" => "er_cfg", "_kw_enzyme_rule" => "F"),
     # 7. Julia 1.14 no longer infers that `Core.Typeof` gives a type
     NEW_LOWERING ?
     allowed("is_enzyme_inactive" => "FT", "has_enzyme_rule" => "FT",
