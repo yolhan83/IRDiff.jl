@@ -249,9 +249,11 @@ const ONLY_113 = NEW_LOWERING ?
     "_child_closure => tt", "_position_of_parameter => tv", "_valtype", "_field_types"] :
                  String[]
 # Calls with too many methods to visit them all, beyond `getproperty` and `isempty`: in Julia 1.14, on values of the
-# temporaries of lowering
-const UNVISITED = NEW_LOWERING ? (getproperty, isempty, getindex, length, isassigned) :
-                  (getproperty, isempty)
+# temporaries of lowering, calls of functions of Julia (which ones depends on the machine), never of IRDiff
+function escapes(f)
+    NEW_LOWERING ? f isa Function && parentmodule(f) === D :
+    !(f in (getproperty, isempty))
+end
 # 6. The boundary with open code, in the last section of `src/static.jl`
 const BOUNDARY = Set(split("_activity _among _closure _construct _convert _eltype _error_string _extract_type _field_types _fieldnames \
     _function_name _has_inactive_rule _inactive _is_registered_chainrule _is_type_below _is_type_kind _keytype _known_global _map_types _params \
@@ -275,7 +277,7 @@ end
     @test filter(x -> !(first(split(x, "::")) in ALLOWED_FIELDS), fields) == String[]
     @test sort!(collect(silent)) == String[]
     # Nothing escapes the visit, except reading an open value
-    @test issubset(unvisited, UNVISITED)
+    @test filter(escapes, unvisited) == Set()
     # No exception is out of date
     used = Set((f, base_name(name), nm)
     for ((f, _, name, nm), T) in vars if !closed(T))
