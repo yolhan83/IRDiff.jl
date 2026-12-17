@@ -125,6 +125,11 @@ EnzymeRules.inactive_kwarg(::typeof(f), args...; kwargs...) = nothing
 
 Otherwise, IRDiff differentiates the code of `f`.
 
+The rules written with `EnzymeRules.@easy_rule` are read like the others, but they only work when Enzyme.jl is loaded:
+the code that they run (`EnzymeRules.multiply_fwd_into` and `multiply_rev_into`) is defined in Enzyme.jl, not in
+EnzymeCore. Without Enzyme.jl, a call with such a rule fails with a `MethodError`. For IRDiff alone, write the rule
+with `augmented_primal` and `reverse`, or as an `rrule`.
+
 ## Functions and types without derivative
 
 ```@example rules
