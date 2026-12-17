@@ -159,6 +159,7 @@ with `juliac` installed):
 | Call to a `@noinline` function | ok | ok |
 | Broadcast (`sum(sin.(x) .* x .+ 1.0)`) | ok | ok |
 | `det` | ok | ok |
+| Dense real `cholesky(A).U`, `lu(A).U`, `inv(A)` and `logdet(A)` | ok | ok |
 | `Dict` | ok | ok |
 | Linear solve (`A \ x`, `B / A`), least squares | ok | ok |
 
@@ -194,8 +195,8 @@ differentiated code:
 
 ### Rejected by `juliac --trim=safe`
 
-- **Some functions whose reverse rule comes from ChainRules**: those whose pullback chooses methods at run time. This is the case
-  of `cholesky`. `inv` and `lu(A) \ b` were accepted. Use forward mode, or define an `EnzymeRules` rule with concrete types.
+- **Some functions whose reverse rule comes from ChainRules**: those whose pullback chooses methods at run time. Use forward mode,
+  or define an `EnzymeRules` rule with concrete types.
 
 ### Not tested in trimmed binaries
 

@@ -69,6 +69,7 @@ function _times_adjq(B, Q::_RealAdjQ)
     _is_square_q(Q.Q) || _throw_full_q()
     return permutedims(_qmul(Q.Q, permutedims(B)))
 end
+_qr_solve_copy(F::_RealQR, B) = _qr_solve(F, Array{eltype(F)}(B))
 function _qr_solve(F::_RealQR, B)
     X = _qtmul(_qr_q(F), B)
     return _solve(UpperTriangular(_qr_r(F)), _first_rows(X, size(_qr_factors(F), 2)))
@@ -174,6 +175,10 @@ function _rewritten_qr_call(
         return n >= 1 && types[1].type isa DataType && types[1].type <: _RealMat &&
                (n == 1 || n == 2 && types[2].type === LinearAlgebra.NoPivot) ?
                Expr(:call, _cholesky, _raw(args[1])) : nothing
+    elseif f.f === LinearAlgebra.lu
+        return n >= 1 && types[1].type isa DataType && types[1].type <: _RealMat &&
+               (n == 1 || n == 2 && types[2].type === LinearAlgebra.RowMaximum) ?
+               Expr(:call, _lu, _raw(args[1])) : nothing
     elseif f.f === qr
         return n >= 1 && types[1].type isa DataType && types[1].type <: _RealMat &&
                (n == 1 || n == 2 && types[2].type === LinearAlgebra.NoPivot) ?
@@ -192,6 +197,11 @@ function _rewritten_qr_call(
         return f.f === Matrix{_eltype(types[1].type)} ?
                Expr(:call, _qr_thin, _raw(args[1])) :
                nothing
+    end
+    if f.f === (\) && n == 2 && types[1].type <: _RealQR &&
+       types[2].type <: AbstractRange &&
+       _eltype(types[1].type) === _eltype(types[2].type)
+        return Expr(:call, _qr_solve_copy, _raws(args)...)
     end
     (f.f === (*) || f.f === (\)) && n == 2 &&
         _eltype(types[1].type) === _eltype(types[2].type) ||

@@ -580,8 +580,12 @@ function _rewrite_calls!(
         elseif f.f === Base.getproperty && length(args) == 2 &&
                _is_stored_field(_orig_type(args[1], arg_types, ssa_types), _raw(args[2]))
             Expr(:call, getfield, _raws(args)...)
+        elseif f.f === inv && length(args) == 1 &&
+               _orig_type(args[1], arg_types, ssa_types).type <: _RealMat
+            Expr(:call, _dense_inv, _raw(args[1]))
         elseif f.f === LinearAlgebra.logdet && length(args) == 1 &&
-               _orig_type(args[1], arg_types, ssa_types).type <: _RealSymmetricMatrix
+               _orig_type(args[1], arg_types, ssa_types).type <:
+               Union{_RealMat,_RealSymmetricMatrix}
             Expr(:call, _logdet, _raw(args[1]))
         elseif f.f === LinearAlgebra.cholesky && length(args) == 1
             # ChainRules only has rules for the calls with an explicit pivot

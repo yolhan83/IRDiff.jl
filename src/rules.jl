@@ -400,15 +400,19 @@ function _check_rule_alias(y::AbstractArray, f, args...)
     end
     return nothing
 end
-@noinline function _throw_rule_alias(f, args::Tuple)
-    m = parentmodule(f)
-    name = m === Base || m === Core ? string(nameof(f)) : string(m, ".", nameof(f))
-    types = join(("::" * string(nameof(typeof(a))) for a in args), ", ")
-    throw(ArgumentError(
+# Format the diagnostic at specialization time. Even an untaken throw branch
+# must be statically callable in a trimmed executable.
+@generated function _throw_rule_alias(f::F, args::T) where {F,T<:Tuple}
+    m = parentmodule(F)
+    fun = Base.issingletontype(F) ? F.instance : F
+    name = m === Base || m === Core ? string(nameof(fun)) : string(m, ".", nameof(fun))
+    types = join(("::" * string(nameof(a)) for a in T.parameters), ", ")
+    msg = (
         "IRDiff: the `rrule` of `$(name)` returns an array that shares the memory of one of its arguments, and the " *
         "code writes in it later: the rule does not see this write, and the derivative would be wrong. Ignore the " *
         "rules of this function, so that IRDiff differentiates its code: `IRDiff.@ignore_rules $(name)($(types))`, " *
-        "or write a rule of `EnzymeRules` for it."))
+        "or write a rule of `EnzymeRules` for it.")
+    return :(throw(ArgumentError($msg)))
 end
 
 # The signature of a call as it is written in `@ignore_rules`

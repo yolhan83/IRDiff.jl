@@ -1931,7 +1931,24 @@ const _Cholesky = LinearAlgebra.Cholesky{<:Number,<:StridedMatrix}
 # P A = L U  =>  L⁻¹ (P dA) U⁻¹ = L⁻¹ dL + dU U⁻¹, whose terms are strictly lower and upper triangular
 function _lu_tangent(F::_LU, dA)
     dA === nothing && return zero_tangent(F)
-    size(F, 1) == size(F, 2) || _throw_unsupported_forward("`lu` of a non-square matrix")
+    m, n = size(F)
+    if m != n
+        k = min(m, n)
+        D = dA[F.p, :]
+        C = F.factors[1:k, 1:k]
+        L, U = UnitLowerTriangular(C), UpperTriangular(C)
+        X = (L \ D[1:k, 1:k]) / U
+        dL, dU = L * tril(X, -1), triu(X) * U
+        if m > n
+            rows = (k + 1):m
+            D[rows, :] = (D[rows, :] - F.factors[rows, :] * dU) / U
+        else
+            cols = (k + 1):n
+            D[:, cols] = L \ (D[:, cols] - dL * F.factors[:, cols])
+        end
+        D[1:k, 1:k] = dL + dU
+        return typeof(F)(D, copy(F.ipiv), F.info)
+    end
     L, U = UnitLowerTriangular(F.factors), UpperTriangular(F.factors)
     X = rdiv!(ldiv!(L, convert(typeof(F.factors), dA[F.p, :])), U)
     dfactors = L * tril(X, -1) + triu(X) * U

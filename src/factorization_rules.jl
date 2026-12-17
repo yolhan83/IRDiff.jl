@@ -1,8 +1,7 @@
 #=============================================================================
  Factorizations in reverse mode
 
- The rules of `cholesky`, `lu`, `svd`, `eigen`, `det`... are those of ChainRules. It has none for the systems solved with
- an `LU`, nor for `ldiv!`. The shadow of a factorization is a factorization of the same type, whose `factors` hold the
+ The shadow of a factorization is a factorization of the same type, whose `factors` hold the
  cotangents of the stored factors.
 =============================================================================#
 
@@ -39,6 +38,55 @@ function _copy_tri(L::Transpose{<:Any,<:LinearAlgebra.AbstractTriangular})
     transpose(
         copy(parent(L)))
 end
+
+_lu(A::_RealMat) = lu(A)
+@ignore_rules getproperty(::_RealLU, ::Symbol)
+
+# Adjoint of _lu_tangent for fixed pivots. For tall matrices the extra rows
+# satisfy P*A₂ = L₂*U, for wide matrices the extra columns satisfy P*A₂ = L*U₂.
+# Propagate those contributions before solving for the leading square block.
+function _lu_cotangent(F::_RealLU, D::AbstractMatrix)
+    m, n = size(F)
+    k = min(m, n)
+    C = m == n ? F.factors : F.factors[1:k, 1:k]
+    L, U = UnitLowerTriangular(C), UpperTriangular(C)
+    G = copy(D)
+    if m > n
+        rows = (k + 1):m
+        H = D[rows, :] / U'
+        G[rows, :] = H
+        G[1:k, :] .-= triu(F.factors[rows, :]' * H)
+    elseif n > m
+        cols = (k + 1):n
+        H = L' \ D[:, cols]
+        G[:, cols] = H
+        G[:, 1:k] .-= tril(H * F.factors[:, cols]', -1)
+    end
+    B = m == n ? G : G[1:k, 1:k]
+    X = tril(L' * B, -1) + triu(B * U')
+    G[1:k, 1:k] = (L' \ X) / U'
+    return G[invperm(F.p), :]
+end
+
+function _ER.augmented_primal(
+        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_lu)}, ::Type,
+        A::EnzymeCore.Annotation{<:_RealMat})
+    F = _lu(A.val)
+    dF = typeof(F)(zero(F.factors), copy(F.ipiv), F.info)
+    return _ER.AugmentedReturn(F, dF, (F, dF))
+end
+function _ER.reverse(
+        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_lu)}, ::Type, (F, dF),
+        A::EnzymeCore.Annotation{<:_RealMat})
+    if A isa EnzymeCore.Duplicated
+        A.dval .+= _lu_cotangent(F, dF.factors)
+    end
+    fill!(dF.factors, zero(eltype(dF.factors)))
+    return (nothing,)
+end
+@inline jvp(::typeof(_lu), xs::Tuple{_RealMat}, dxs::Tuple) = jvp(lu, xs, dxs)
+@inline jvp_batch(b::Val, ::typeof(_lu), xs::Tuple{_RealMat}, dxs::Tuple) = jvp_batch(
+    b, lu, xs, dxs)
 
 # `cholesky` of a real dense matrix, which only reads its upper triangle (`uplo = 'U'`): the calls are replaced by this
 # function, see `_rewritten_qr_call`. The shadow of the factorization holds the cotangent of the stored factor. LAPACK
@@ -131,17 +179,36 @@ dL::Transpose{<:Any,<:LinearAlgebra.AbstractTriangular}, G::AbstractMatrix) = ac
 @inline _rsolve(B, U) = B / U
 @inline _rsolve!(B, U) = rdiv!(B, U)
 
-# ChainRules has no rule for the `logdet` of these matrices
+# Keep a private copy of the inverse since callers can overwrite the result.
+_dense_inv(A::_RealMat) = inv(A)
+function _ER.augmented_primal(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dense_inv)},
+        ::Type, A::EnzymeCore.Annotation{<:_RealMat})
+    Y = _dense_inv(A.val)
+    dY = zero(Y)
+    return _ER.AugmentedReturn(Y, dY, (copy(Y), dY))
+end
+function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dense_inv)},
+        ::Type, (Y, dY), A::EnzymeCore.Annotation{<:_RealMat})
+    if A isa EnzymeCore.Duplicated
+        A.dval .-= Y' * dY * Y'
+    end
+    fill!(dY, zero(eltype(dY)))
+    return (nothing,)
+end
+@inline jvp(::typeof(_dense_inv), xs::Tuple{_RealMat}, dxs::Tuple) = jvp(inv, xs, dxs)
+@inline jvp_batch(b::Val, ::typeof(_dense_inv), xs::Tuple{_RealMat}, dxs::Tuple) = jvp_batch(
+    b, inv, xs, dxs)
+
 const _RealSymmetricMatrix = Union{Symmetric{<:AbstractFloat,<:StridedMatrix},
     Hermitian{<:AbstractFloat,<:StridedMatrix}}
 _logdet(A) = logdet(A)
 function _ER.augmented_primal(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_logdet)}, ::Type,
-        A::EnzymeCore.Annotation{<:_RealSymmetricMatrix})
+        A::EnzymeCore.Annotation{<:Union{_RealMat,_RealSymmetricMatrix}})
     return _ER.AugmentedReturn(logdet(A.val), nothing, Matrix(A.val))
 end
 function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_logdet)}, dy, Av,
-        A::EnzymeCore.Annotation{<:_RealSymmetricMatrix})
-    A isa EnzymeCore.Duplicated && accumulate_natural!(A.dval, dy.val * inv(Av))
+        A::EnzymeCore.Annotation{<:Union{_RealMat,_RealSymmetricMatrix}})
+    A isa EnzymeCore.Duplicated && accumulate_natural!(A.dval, dy.val * inv(Av)')
     return (nothing,)
 end
 @inline jvp(::typeof(_logdet), xs::Tuple{AbstractMatrix}, dxs::Tuple) = jvp(logdet, xs, dxs)
