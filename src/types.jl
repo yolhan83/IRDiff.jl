@@ -535,6 +535,11 @@ function _rev_config(
 ) where {NP,NS,W,OW}
     IRDiffRevConfig{NP,NS,W,OW}()
 end
+# The configuration given to a rule of `EnzymeRules` for a call with `n` arguments. `overwritten` has an entry for the
+# function and for each argument, as in Enzyme: all `true` (may be overwritten after the call), which is always right
+function _rule_config(n::Int)
+    _rev_config(Val(true), Val(true), Val(1), Val(ntuple(_ -> true, n + 1)))
+end
 
 """
     IRDiffRuleConfig <: ChainRulesCore.RuleConfig{ChainRulesCore.HasReverseMode}

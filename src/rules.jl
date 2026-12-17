@@ -281,6 +281,42 @@ Invoke `EnzymeCore.EnzymeRules.reverse` and return the tuple of cotangents.
     return EnzymeCore.EnzymeRules.reverse(cfg, f_ann, dret_ann, tape, args_ann...)
 end
 
+# `f(args...; kw...)` is `Core.kwcall(kw, f, args...)`. With `EnzymeRules.inactive_kwarg`, the rule of `f` is called
+# with `kw` as keyword arguments, which have no derivative.
+function _kw_enzyme_rule(
+        f::FuncRef, argtypes::TypeRef, config::IRDiffConfig, forward::Bool)::Bool
+    f.f === Core.kwcall && config.enzyme_rules || return false
+    ts = _type_list(argtypes.type)
+    length(ts) >= 2 && ts[1].type <: NamedTuple || return false
+    F = ts[2].type
+    F isa DataType && isdefined(F, :instance) || return false
+    inner = FuncRef(F.instance)
+    inner_tt = TypeRef(Tuple{_raw_types(ts[3:end])...})
+    ignores_rules(inner, inner_tt) && return false
+    _has_inactive_kwarg(F, inner_tt.type) || return false
+    return forward ? has_enzyme_forward_rule(inner, inner_tt) :
+           has_enzyme_rule(inner, inner_tt)
+end
+# The configuration of the call of `kwcall` has an entry of `overwritten` for `kw` and `f`: not that of `f`
+@inline function _kw_config(::IRDiffRevConfig{NP,NS,W,OW}) where {NP,NS,W,OW}
+    return IRDiffRevConfig{NP,NS,W,(OW[1], OW[4:end]...)}()
+end
+@inline _kw_cotangent(::EnzymeCore.Const) = nothing
+@inline _kw_cotangent(kw::EnzymeCore.Annotation) = zero_rgrad(typeof(kw.val))
+@inline function enzyme_augmented_primal(cfg::IRDiffRevConfig, ret_ann,
+        ::EnzymeCore.Const{typeof(Core.kwcall)}, kw::EnzymeCore.Annotation, f_ann, args_ann...)
+    res = EnzymeCore.EnzymeRules.augmented_primal(
+        _kw_config(cfg), f_ann, ret_ann, args_ann...; kw.val...)
+    return (res.primal, res.shadow, res.tape)
+end
+@inline function enzyme_reverse(cfg::IRDiffRevConfig, ret_ann,
+        ::EnzymeCore.Const{typeof(Core.kwcall)}, dret, tape, kw::EnzymeCore.Annotation, f_ann,
+        args_ann...)
+    grads = EnzymeCore.EnzymeRules.reverse(_kw_config(cfg), f_ann,
+        _enzyme_dret_ann(ret_ann, dret), tape, args_ann...; kw.val...)
+    return (_kw_cotangent(kw), nothing, grads...)
+end
+
 #=============================================================================
  ChainRulesCore bridge
 =============================================================================#
@@ -643,6 +679,7 @@ function resolve_call_rule(
     if !_is_immutable_array_call(f, argtypes) && has_gpu_rule(f, argtypes)
         return :gpu
     end
+    _kw_enzyme_rule(f, argtypes, config, false) && return :enzyme
     ignored = ignores_rules(f, argtypes)
     if _is_immutable_array_call(f, argtypes) ||
        _is_struct_number_call(f, argtypes, TypeRef(config.numbers.type))

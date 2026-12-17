@@ -2627,7 +2627,7 @@ function _differentiate_block_fwd!(
             f_ann_t = TypeRef(EnzymeCore.Const{Core.Typeof(fn.f)})
             f_ann = emit!(fwd_b, fwd_block,
                 Expr(:call, EnzymeCore.Const, _raw(resolve_val(am_fwd, fn_raw))), f_ann_t)
-            er_cfg = _rev_config()
+            er_cfg = _rule_config(length(args))
             er_tt = TypeRef(Tuple{
                 typeof(er_cfg),Type{ret_ann.type},f_ann_t.type,_raw_types(aug_arg_ts)...})
             inferred_er = TypeRef(infer_return_type(
@@ -3841,7 +3841,7 @@ function _differentiate_block_rev!(
                         er_res = emit!(
                             rev_b,
                             rev_block,
-                            Expr(:call, enzyme_reverse, _rev_config(),
+                            Expr(:call, enzyme_reverse, _rule_config(length(args)),
                                 ret_ann.type, f_ann, _raw(d_eff), rtape, _raws(rev_args)...),
                             TypeRef(Tuple)
                         )

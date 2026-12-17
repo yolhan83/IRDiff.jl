@@ -112,6 +112,19 @@ The rule saves in its tape (third field of `AugmentedReturn`) what its `reverse`
 the call may modify. The arrays that the rule overwrites and that the code before the call has read are saved by
 IRDiff itself.
 
+The configuration of the rule tells what it must keep: `needs_primal`, `needs_shadow`, `width`, and `overwritten`,
+one entry for the function and for each argument. IRDiff gives `true` for every argument in `overwritten`: the rule
+keeps what it reads in its `reverse`.
+
+A rule for a call with keyword arguments, `f(x; scale = 2.0)`, receives them as keyword arguments of
+`augmented_primal`, `reverse` and `forward`. It is used when `f` declares that they have no derivative:
+
+```julia
+EnzymeRules.inactive_kwarg(::typeof(f), args...; kwargs...) = nothing
+```
+
+Otherwise, IRDiff differentiates the code of `f`.
+
 ## Functions and types without derivative
 
 ```@example rules

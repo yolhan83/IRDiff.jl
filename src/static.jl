@@ -252,6 +252,11 @@ _is_registered_chainrule(@nospecialize(f), @nospecialize(tt))::Bool = Base.invok
     _is_imported_chainrule, f, tt)::Bool
 _has_ignored_rules(@nospecialize(f), @nospecialize(tt))::Bool = Base.invokelatest(
     _is_ignored_rule, f, tt)::Bool
+function _has_inactive_kwarg(@nospecialize(F), @nospecialize(tt))::Bool
+    isdefined(EnzymeCore.EnzymeRules, :inactive_kwarg) || return false
+    return Base.invokelatest(hasmethod, EnzymeCore.EnzymeRules.inactive_kwarg,
+        Tuple{F,_params(tt)...})::Bool
+end
 
 # Types and values defined by packages
 _convert(@nospecialize(T), @nospecialize(x)) = Base.invokelatest(convert, T, x)

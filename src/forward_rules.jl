@@ -2100,6 +2100,20 @@ Call `EnzymeRules.forward` for `f(xs...)::R`.
         _FwdRuleConfig{true,true}(), f_ann, EnzymeCore.Duplicated{R}, anns...)
     return (r.val, r.dval)
 end
+# `f(args...; kw...)` with `EnzymeRules.inactive_kwarg`: the rule of `f`, with `kw` as keyword arguments
+@inline function enzyme_forward(
+        ::typeof(Core.kwcall), df, ::Type{R}, xs::Tuple, dxs::Tuple) where {R}
+    kw, f = xs[1], xs[2]
+    anns = map(_enzyme_fwd_ann, Base.tail(Base.tail(xs)), Base.tail(Base.tail(dxs)))
+    if _is_fwd_inactive(R)
+        y = EnzymeCore.EnzymeRules.forward(_FwdRuleConfig{R !== Nothing,false}(),
+            EnzymeCore.Const(f), EnzymeCore.Const{R}, anns...; kw...)
+        return (y, nothing)
+    end
+    r = EnzymeCore.EnzymeRules.forward(_FwdRuleConfig{true,true}(), EnzymeCore.Const(f),
+        EnzymeCore.Duplicated{R}, anns...; kw...)
+    return (r.val, r.dval)
+end
 
 """
     IRDiffForwardRuleConfig <: ChainRulesCore.RuleConfig{HasForwardsMode}
@@ -2200,6 +2214,7 @@ Select the forward strategy for `f(::argtypes...)` in strict priority: `:inactiv
 function resolve_forward_rule(
         f::FuncRef, @nospecialize(argtypes), config::IRDiffConfig)::Symbol
     (f in _INACTIVE_CALLS || is_enzyme_inactive(f, TypeRef(argtypes))) && return :inactive
+    _kw_enzyme_rule(f, TypeRef(argtypes), config, true) && return :enzyme
     hasmethod(jvp, Tuple{Core.Typeof(f.f),Tuple{argtypes.parameters...},Tuple}) &&
         return :jvp
     ignores_rules(f, TypeRef(argtypes)) && return :recurse

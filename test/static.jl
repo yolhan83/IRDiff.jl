@@ -254,7 +254,7 @@ function escapes(f)
 end
 # 6. The boundary with open code, in the last section of `src/static.jl`
 const BOUNDARY = Set(split("_activity _among _closure _construct _convert _eltype _error_string _extract_type _field_types _fieldnames \
-    _function_name _has_inactive_rule _inactive _is_registered_chainrule _has_ignored_rules _is_type_below _is_type_kind _keytype _known_global _map_types _params \
+    _function_name _has_inactive_rule _inactive _is_registered_chainrule _has_ignored_rules _has_inactive_kwarg _is_type_below _is_type_kind _keytype _known_global _map_types _params \
     _params_from _promote_op _raw_field_types _return_type _show_string _type_list _type_params _valtype _widenconst _wrapper _zero_of"))
 const ALLOWED_FIELDS = Set(split("Constant.value FuncRef.f TypeRef.type IRDiffStructurizationError.func \
     IRDiffStructurizationError.argtypes DiffContext.sub_plan_cache ForwardADPlan.mc FwdBuilder.in_progress _CachedPlan.plan _Key.parts"))

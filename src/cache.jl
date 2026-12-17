@@ -27,7 +27,8 @@ function _scan_rule_world(world::UInt)::UInt
     for fn in (ChainRulesCore.rrule, ChainRulesCore.frule,
         EnzymeCore.EnzymeRules.augmented_primal, EnzymeCore.EnzymeRules.reverse,
         EnzymeCore.EnzymeRules.forward, EnzymeCore.EnzymeRules.inactive,
-        EnzymeCore.EnzymeRules.inactive_type, _is_imported_chainrule, _is_ignored_rule,
+        EnzymeCore.EnzymeRules.inactive_type, EnzymeCore.EnzymeRules.inactive_kwarg,
+        _is_imported_chainrule, _is_ignored_rule,
         jvp)
         for m in methods(fn)
             w = m.primary_world
