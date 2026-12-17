@@ -4427,7 +4427,13 @@ function _seed_return!(
         dsh = emit_getfield!(
             rev_b, block, Operand(Argument(3)), 2, TypeRef(_mixed_fshadow_type(T)))
     end
-    act == ACT_DUPLICATED || accum_adj!(rev_b, block, am, ret_v, Operand(dret), T)
+    if act != ACT_DUPLICATED
+        # The function may return values of several types: the cotangent of this one may come as `nothing`
+        C = TypeRef(cotangent_type(T.type))
+        dret = emit!(
+            rev_b, block, Expr(:call, GlobalRef(IRDiff, :_to_cotangent), C.type, dret), C)
+        accum_adj!(rev_b, block, am, ret_v, Operand(dret), T)
+    end
     act == ACT_ACTIVE && return nothing
     if _raw(ret_v) isa SSAValue && haskey(ctx.shadow_tbr_slots, _id(ret_v)) &&
        !haskey(am.shadows, ret_v)

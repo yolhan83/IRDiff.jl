@@ -20,7 +20,8 @@ println("$(length(groups)) groups, $threads threads each, outputs in $logs")
 start = time()
 tasks = map(groups) do g
     log = joinpath(logs, "group$g.log")
-    cmd = `$JULIA --project=$TEST -t $threads $(joinpath(TEST, "runtests.jl")) group=$g`
+    # Bounds checked, as `Pkg.test` does in the CI
+    cmd = `$JULIA --project=$TEST --check-bounds=yes -t $threads $(joinpath(TEST, "runtests.jl")) group=$g`
     @async begin
         ok = open(log, "w") do io
             success(run(pipeline(ignorestatus(cmd); stdout = io, stderr = io)))

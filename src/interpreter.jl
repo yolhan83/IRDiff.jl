@@ -575,5 +575,7 @@ function capture_structured_ir_by_type(
         throw(IRDiffStructurizationError(
             f.f, argtypes, _error_string(e), locs))
     end
+    # Each return must end the code that runs (see `early_returns.jl`)
+    _lift_nested_returns!(sci, widen_type(inferred))
     return (mi, sci, TypeRef(widen_type(inferred)))
 end

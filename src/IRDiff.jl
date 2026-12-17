@@ -41,6 +41,7 @@ include("cache.jl")
 # 3. Task 2: Julia 1.13 Compiler compat, Interpreter & Static Analyses (Modules 2 & 3)
 include("compiler_compat.jl")
 include("interpreter.jl")
+include("early_returns.jl")
 include("analysis.jl")
 
 # 4. Task 3a: Primitives & Rules Engine (Module 5)

@@ -434,3 +434,36 @@ EnzymeCore.EnzymeRules.inactive_type(::Type{_AuditInactiveCfg}) = true
               IRDiff._ssa_key(1)
     end
 end
+
+# A `return` inside an `if` that other code follows: the reverse pass must not reverse that code when the function has
+# returned before it, and the forward mode must keep its derivatives (`Pkg.test` checks the bounds, which gives
+# `to_tangent` this shape: see the matrix of tests)
+@noinline _audit_next(x, i) = i > length(x) - 1 ? nothing : (x[i], i + 1)
+@noinline function _audit_early(x, y)
+    if x isa Tuple
+        if y isa Tuple
+            return y[1] * x[1]
+        end
+    end
+    s = x === nothing ? 0.0 : x[1]^2
+    return s
+end
+function _audit_early_caller(x)
+    _audit_early(
+        _audit_next(x, round(Int, x[3])), _audit_next(x, round(Int, x[4]))) + x[1]
+end
+
+@testset "Return from inside an if followed by other code" begin
+    T = Union{Nothing,Tuple{Float64,Int}}
+    _, sci, _ = IRDiff.capture_structured_ir_by_type(
+        Tuple{typeof(_audit_early),T,T}, IRDiff.IRDiffConfig())
+    @test IRDiff.IRStructurizer.validate_terminators(sci)
+    @test !IRDiff._needs_return_lift(sci)
+    # Both arguments may be `nothing`, and the result of `_audit_next` unused
+    for (x3, x4, g) in ((1.0, 2.0, [2.2, 0.3, 0.0, 0.0]), (1.0, 9.0, [1.6, 0.0, 0.0, 0.0]),
+        (9.0, 1.0, [1.0, 0.0, 0.0, 0.0]), (9.0, 9.0, [1.0, 0.0, 0.0, 0.0]))
+        X = [0.3, 1.2, x3, x4]
+        @test DI.gradient(_audit_early_caller, AutoIRDiff(), X) ≈ g
+        @test DI.gradient(_audit_early_caller, AutoIRDiffForward(), X) ≈ g
+    end
+end

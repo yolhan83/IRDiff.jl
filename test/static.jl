@@ -226,7 +226,13 @@ const ALLOWED = merge(
         "_is_concrete_rrule_method" => "pf", "has_enzyme_rule" => "p_cfg p_func", "is_enzyme_inactive" => "mm ms p2",
         "_has_concrete_frule" => "pf", "has_enzyme_forward_rule" => "p_func",
         "_replace_globals!" => "a args nv s stmts vals", "_resolve_gr_val" => "x", "_as_ir_value" => "v",
-        "_is_const_partition" => "x", "_resolve_nested_partitions!" => "a args"))
+        "_is_const_partition" => "x", "_resolve_nested_partitions!" => "a args",
+        "_push_if!" => "RT a b cond", "_lift_nested_returns!" => "RT", "_needs_return_lift" => "st",
+        "_if_slots" => "T", "_prefix_yield!" => "RT slots vals",
+        "_lift_block!" => "G RT T inner s slots st tail",
+        "_nested_return" => "st", "_take_after!" => "t tail", "_root_block" => "p",
+        "_shift_getfields!" => "st", "_is_getfield_callee" => "f", "_set_parents!" => "op", "_child_blocks" => "op",
+        "_walk_child_blocks" => "op"))
 # 6. The boundary with open code, in the last section of `src/static.jl`
 const BOUNDARY = Set(split("_activity _among _closure _construct _convert _eltype _error_string _extract_type _field_types _fieldnames \
     _function_name _has_inactive_rule _inactive _is_registered_chainrule _is_type_below _is_type_kind _keytype _known_global _map_types _params \
