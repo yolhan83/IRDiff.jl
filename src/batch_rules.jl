@@ -2242,6 +2242,17 @@ end
  7. Reductions (`sum`, `prod`, `maximum`, `minimum`, `mapreduce`, `extrema`)
 =============================================================================#
 
+@inline function _reduce_batch_duals(::Val{B}, op, bc, nt::NamedTuple) where {B}
+    if haskey(nt, :dims) && !(nt.dims isa Colon)
+        rs = mapreduce(identity, op, Base.Broadcast.materialize(bc); nt...)
+        y = map(_bdual_val, rs)
+        dys = ntuple(b -> map(e -> _bdual_deriv(e, b), rs), Val(B))
+        return (y, TangentBatch(dys))
+    end
+    r = mapreduce(identity, op, bc; nt...)
+    return (_bdual_val(r), TangentBatch(ntuple(b -> _bdual_deriv(r, b), Val(B))))
+end
+
 @inline function _batch_dual_init(::Val{B}, nt::NamedTuple) where {B}
     (haskey(nt, :init) && nt.init isa AbstractFloat) || return nt
     z = zero(nt.init)
@@ -2257,17 +2268,10 @@ end
         T = Base.promote_op(k, _bc_eltype(x), map(_bc_eltype, bops)...)
         if T <: _BatchDualResult && T !== Union{}
             bc = Base.Broadcast.instantiate(Base.Broadcast.broadcasted(k, x, bops...))
-            # Base types the result of a reduction after `init`, and `FastMath` operators have no dual method
-            op = _plain_op(op)
-            nt = _batch_dual_init(Val(B), nt)
-            if haskey(nt, :dims) && !(nt.dims isa Colon)
-                rs = mapreduce(identity, op, Base.Broadcast.materialize(bc); nt...)
-                y = map(_bdual_val, rs)
-                dys = ntuple(b -> map(e -> _bdual_deriv(e, b), rs), Val(B))
-                return (y, TangentBatch(dys))
-            end
-            r = mapreduce(identity, op, bc; nt...)
-            return (_bdual_val(r), TangentBatch(ntuple(b -> _bdual_deriv(r, b), Val(B))))
+            # Base types the result of a reduction after `init`, and `FastMath` operators have no dual method. New
+            # names in another function: reassigning `op` or `nt` here would make them unstable
+            return _reduce_batch_duals(
+                Val(B), _plain_op(op), bc, _batch_dual_init(Val(B), nt))
         end
     end
     y, d1 = _jvp_mapreduce(f, _lane(df, 1), op, x, _lane(dx, 1), nt)
