@@ -43,6 +43,8 @@ end
 
 function _strict_callee(g, ci::Core.CodeInfo)
     g isa GlobalRef && return isdefined(g.mod, g.name) ? getglobal(g.mod, g.name) : nothing
+    # Julia 1.14: a constant global is referred to by its binding partition
+    _is_const_partition(g) && return Base.partition_restriction(g)
     g isa Core.SSAValue && return ci.ssavaluetypes[g.id]
     g isa QuoteNode && return g.value
     return g
