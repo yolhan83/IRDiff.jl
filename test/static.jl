@@ -201,7 +201,7 @@ const ALLOWED = mergewith(union,
         "_duplicated_shadow_type" => "names", "_mixed_fshadow_type" => "names", "_forward_closure_type" => "R mask",
         "is_gpu_array_type" => "p", "_is_active_ref" => "T", "resolve_forward_rule" => "argtypes",
         "infer_return_type" => "tt", "has_primitive_rule" => "argtypes", "_is_scalar_unary_func" => "f",
-        "_is_scalar_binary_func" => "f"),
+        "_is_scalar_binary_func" => "f", "_save_rule_arrays!" => "ts"),
     # 3. Entry points: the signature and the activities of the call to differentiate
     allowed("analyze_structured_ir" => "numbers",
         "differentiate_structured_ir" => "ret_type fwd_argtypes rev_argtypes",

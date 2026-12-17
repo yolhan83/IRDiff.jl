@@ -2583,6 +2583,8 @@ function _differentiate_block_fwd!(
                     _safe_resolve_call_rule(fn, call_argtypes, ctx.config)
 
         if rule_kind === :enzyme
+            idx in ctx.analysis.overwritten_stmts &&
+                _save_rule_arrays!(ctx, fwd_b, fwd_block, am_fwd, idx, args)
             aug_args = Operand[]
             aug_arg_ts = TypeList()
             for a in args
@@ -3869,6 +3871,8 @@ function _differentiate_block_rev!(
                                 accum_adj!(rev_b, rev_block, am_rev, a, Operand(gk), at)
                             end
                         end
+                        haskey(ctx.ow_slots, idx) &&
+                            _restore_rule_arrays!(ctx, rev_b, rev_block, am_rev, idx, args)
                     elseif rule_kind === :gpu
                         rargs = Operand[resolve_val(am_rev, a) for a in args]
                         sh_args = Operand[get_shadow(am_rev, a) for a in args]
@@ -4416,6 +4420,47 @@ function _materialize_zero_adj!(
         am_rev.adj[v] = cur
     end
     return (cur, ct)
+end
+
+# A call with a rule of `EnzymeRules` may modify the arrays that it receives, whose old values the reverse of the code
+# before it reads: they are copied before the call, and put back after the reverse of the rule
+function _rule_arrays(ctx::DiffContext, args::Vector{Operand})::Vector{Int}
+    return findall(args) do a
+        T = TypeRef(widen_type(_orig_type(a, ctx.arg_types, ctx.ssa_types).type))
+        T.type <: AbstractArray && _is_memory_arg(T)
+    end
+end
+function _save_rule_arrays!(ctx::DiffContext, b::SCIBuilder, block::Block, am::AdjointMap,
+        idx::Int, args::Vector{Operand})
+    ks = _rule_arrays(ctx, args)
+    isempty(ks) && return nothing
+    vals = Operand[resolve_val(am, args[k]) for k in ks]
+    ts = Any[widen_type(_orig_type(args[k], ctx.arg_types, ctx.ssa_types).type) for k in ks]
+    T = TypeRef(widen_type(infer_return_type(
+        FuncRef(_save_arrays), Tuple{ts...}, ctx.world)))
+    (T.type === Any || T.type === Union{}) && (T = TypeRef(Tuple))
+    saved = emit!(
+        b, block, Expr(:call, GlobalRef(IRDiff, :_save_arrays), _raws(vals)...), T)
+    b.has_overwrites = true
+    slot = add_slot!(b.tape_layout, T, :overwrite)
+    ctx.ow_slots[idx] = TypedIndex(slot, T.type)
+    emit_push!(b, block, slot, T, Operand(saved))
+    return nothing
+end
+function _restore_rule_arrays!(
+        ctx::DiffContext, b::SCIBuilder, block::Block, am::AdjointMap,
+        idx::Int, args::Vector{Operand})
+    saved = emit_pop!(b, block, ctx.ow_slots[idx]...)
+    vals = Operand[resolve_val(am, args[k]) for k in _rule_arrays(ctx, args)]
+    emit!(b, block,
+        Expr(:call, GlobalRef(IRDiff, :_restore_arrays!), saved, _raws(vals)...),
+        TypeRef(Nothing))
+    return nothing
+end
+_save_arrays(xs::AbstractArray...) = map(copy, xs)
+function _restore_arrays!(saved::Tuple, xs::AbstractArray...)
+    foreach(copyto!, xs, saved)
+    return nothing
 end
 
 # Start the reverse pass from the cotangent of the returned value (third argument of the reverse closure)

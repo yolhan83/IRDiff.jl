@@ -496,3 +496,31 @@ end
     end
     @test_throws DimensionMismatch IRDiff._hvcat_loop((2, 1), 1.0, 2.0, 3.0)
 end
+
+# A rule of `EnzymeRules` may modify the arrays that it receives (`Duplicated`): the reverse of the code before the call
+# needs their old values. A rule of ChainRules may not (as in Zygote); it may modify arrays of its own.
+_audit_clear(y) = (a = y[1]; fill!(y, 0.0); 0.0 * a)
+_audit_sum_sq(y) = (z = similar(y); z .= y .^ 2; sum(z))
+function EnzymeCore.EnzymeRules.augmented_primal(
+        config, ::EnzymeCore.Const{typeof(_audit_clear)},
+        ::Type{<:EnzymeCore.Active}, y::EnzymeCore.Duplicated)
+    r = _audit_clear(y.val)
+    return EnzymeCore.EnzymeRules.AugmentedReturn(
+        EnzymeCore.EnzymeRules.needs_primal(config) ? r : nothing, nothing, nothing)
+end
+function EnzymeCore.EnzymeRules.reverse(config, ::EnzymeCore.Const{typeof(_audit_clear)},
+        dret::EnzymeCore.Active, tape, y::EnzymeCore.Duplicated)
+    fill!(y.dval, 0.0)
+    return (nothing,)
+end
+function ChainRulesCore.rrule(::typeof(_audit_sum_sq), y)
+    return _audit_sum_sq(y), d -> (NoTangent(), 2d .* y)
+end
+
+@testset "Rule for a function that modifies its argument" begin
+    x = [1.0, 2.0, 3.0]
+    @test DI.gradient(
+        x -> (y = copy(x); s = sum(y .^ 2); s + _audit_clear(y)), AutoIRDiff(), x) ≈
+          2x
+    @test DI.gradient(x -> sum(x) + _audit_sum_sq(x), AutoIRDiff(), x) ≈ 1 .+ 2x
+end
