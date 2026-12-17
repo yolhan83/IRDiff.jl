@@ -133,4 +133,49 @@ end
     end
 end
 
+# Spectral losses are invariant under sign changes of the singular/eigenvectors.
+_symmetric(A) = Symmetric(A' * A)
+_svd_loss(A) = (F = svd(A); sum(F.U .^ 4) + sum(F.Vt .^ 4) + sum(F.S))
+_spectral_cases = [
+    "eigen" => A -> (E = eigen(_symmetric(A));
+    sum(E.vectors[:, 1] .^ 4) +
+    sum(abs2, E.values)),
+    "eigvals" => A -> sum(abs2, eigvals(_symmetric(A))),
+    "svd tall" => _svd_loss,
+    "svd wide" => A -> _svd_loss(permutedims(A)),
+    "svdvals" => A -> sum(svdvals(A)),
+    "opnorm" => A -> opnorm(A),
+    "exp" => A -> sum(exp(A[1:2, :] ./ 5)),
+    "sqrt" => A -> sum(sqrt(_symmetric(A)))]
+
+@testset "Native spectral derivatives" begin
+    for T in (Float32, Float64), scale in (0.01, 1, 25)
+        B = T[0.1 0.3; -0.5 0.2] .* T(scale)
+        @test IRDiff._static_matrix_exp(B) ≈ exp(B)
+        fexp(A) = sum(exp(A))
+        r = static_prep(prepare_gradient(fexp, B))
+        y, g = value_and_gradient(r, fexp, B)
+        @test y ≈ fexp(B)
+        @test g ≈ IRDiff.gradient(fexp, B)
+    end
+    deficient = [1.0 0.0; 0.0 0.0; 0.0 0.0]
+    for b in (AutoIRDiff(chainrules_fallback = false), AutoIRDiffForward(chunksize = 1),
+        AutoIRDiffForward(chunksize = 2))
+        @test DI.gradient(A -> opnorm(A), b, deficient) ≈ deficient
+    end
+    x = [3.5 0.2; 0.5 4.0; 0.7 0.1]
+    own = AutoIRDiff(chainrules_fallback = false)
+    @testset "$name" for (name, f) in _spectral_cases
+        g = vec(fd_matrix(f, x, 1e-5))
+        for b in (own, AutoIRDiffForward(chunksize = 1), AutoIRDiffForward(chunksize = 2))
+            @test vec(DI.gradient(f, b, x))≈g rtol=1e-6
+        end
+        p = IRDiff.prepare_gradient(f, x)
+        @test isempty(IRDiff.strict_report(p.plan.fwds_mc.oc))
+        @test isempty(IRDiff.strict_report(p.plan.rev_mc.oc))
+        H = fd_matrix(y -> vec(fd_matrix(f, y, 1e-4)), x, 1e-4)
+        @test DI.hessian(f, DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff()), x)≈H rtol=1e-5 atol=1e-6
+    end
+end
+
 end # module

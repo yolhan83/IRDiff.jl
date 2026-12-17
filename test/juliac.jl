@@ -45,6 +45,8 @@ const REVERSE_AND_FORWARD_PROGRAMS = [
     "dict" => "h(x) = (d = Dict(1 => x[1]); d[2] = x[2]^2; d[1] * d[2])",
     "solve" => "using LinearAlgebra\nh(x) = (A = [4.0 x[1]; 1.0 3.0]; sum(abs2, A \\ x))",
     "cholesky" => "using LinearAlgebra\nh(x) = sum(cholesky(x * x' + I).U)",
+    "spectral" => "using LinearAlgebra\nh(x) = (A = [4.0 x[1]; x[2] 3.0]; S = Symmetric(A' * A); sum(svd(A).S) + opnorm(A) + sum(eigen(S).values))",
+    "matrix_functions" => "using LinearAlgebra\nh(x) = (A = [4.0 x[1]; x[2] 3.0]; sum(exp(A)) + sum(sqrt(Symmetric(A' * A))))",
     "dense_lu" => "using LinearAlgebra\nh(x) = (A = [4.0 x[1]; x[2] 3.0]; sum(lu(A).U) + logdet(A) + sum(inv(A)))",
     "least_squares" => "using LinearAlgebra\nh(x) = (A = [4.0 x[1]; 1.0 3.0; x[2] 1.0]; sum(abs2, A \\ [1.0, 2.0, 3.0]))"
 ]

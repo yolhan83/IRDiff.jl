@@ -75,7 +75,7 @@ const _BLOCKED_ARRAY_FUNCS = _functions([
     LinearAlgebra.logdet, LinearAlgebra.mul!, LinearAlgebra.lmul!, LinearAlgebra.rmul!,
     LinearAlgebra.ldiv!, LinearAlgebra.rdiv!, LinearAlgebra.axpy!, LinearAlgebra.axpby!,
     LinearAlgebra.cholesky, LinearAlgebra.lu, LinearAlgebra.svd, LinearAlgebra.svdvals,
-    LinearAlgebra.eigen, LinearAlgebra.eigvals,
+    LinearAlgebra.eigen, LinearAlgebra.eigvals, LinearAlgebra.opnorm, Base.exp, Base.sqrt,
     Base.view, Base.reshape, Base.vec, Base.permutedims,
     LinearAlgebra.transpose, LinearAlgebra.adjoint,
     Base.copy, Base.copyto!, Base.cat, Base.vcat, Base.hcat, Base.fill!,

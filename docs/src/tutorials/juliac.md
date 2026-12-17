@@ -160,6 +160,8 @@ with `juliac` installed):
 | Broadcast (`sum(sin.(x) .* x .+ 1.0)`) | ok | ok |
 | `det` | ok | ok |
 | Dense real `cholesky(A).U`, `lu(A).U`, `inv(A)` and `logdet(A)` | ok | ok |
+| Thin `svd(A).S`, `opnorm(A)` and `eigen(Symmetric(A' * A)).values` | ok | ok |
+| Matrix `exp(A)` and `sqrt(Symmetric(A' * A))` for full-rank real inputs | ok | ok |
 | `Dict` | ok | ok |
 | Linear solve (`A \ x`, `B / A`), least squares | ok | ok |
 
@@ -172,7 +174,10 @@ with `juliac` installed):
 | `Float32` | ok |
 | DifferentiationInterface: `gradient`, `jacobian`, `hvp`, `hessian` | ok |
 
-Each binary gives exactly the same output as the same program in a Julia session.
+Each binary gives exactly the same output as the same static preparation in a Julia session.
+For a dense real matrix exponential, a static plan uses a degree-13 Padé approximation with scaling and squaring.
+This avoids a variadic error path in Julia 1.13's `exp!`. Ordinary plans call `LinearAlgebra` directly, so roundoff
+can differ. The static algorithm requires a finite matrix 1-norm and does not balance the matrix before scaling.
 
 ### Speed
 

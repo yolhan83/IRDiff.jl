@@ -170,6 +170,19 @@ end
 function _rewritten_qr_call(
         f::FuncRef, args::Vector{Operand}, types::TypeList)::Union{Nothing,Expr}
     n = length(args)
+    if n == 1 && types[1].type <: _RealSymmetric
+        f.f === sqrt && return Expr(:call, _matrix_sqrt, _raw(args[1]))
+        f.f === eigen && return Expr(:call, _dense_eigen, _raw(args[1]))
+        f.f === eigvals && return Expr(:call, _dense_eigvals, _raw(args[1]))
+    end
+    if n >= 1 && types[1].type <: _SpectralMatrix
+        n == 1 && f.f === exp && return Expr(:call, _matrix_exp, _raw(args[1]))
+        n == 1 && f.f === svd && return Expr(:call, _dense_svd, _raw(args[1]))
+        n == 1 && f.f === svdvals && return Expr(:call, _dense_svdvals, _raw(args[1]))
+        if f.f === opnorm && (n == 1 || n == 2 && _int(args[2]) == 2)
+            return Expr(:call, _spectral_norm, _raw(args[1]))
+        end
+    end
     if f.f === LinearAlgebra.cholesky
         # Real dense matrices: the rules of IRDiff (`src/factorization_rules.jl`)
         return n >= 1 && types[1].type isa DataType && types[1].type <: _RealMat &&

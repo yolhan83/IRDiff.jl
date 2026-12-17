@@ -111,6 +111,7 @@ end
 
 function _static_conv(@nospecialize(x))
     _check_static_forbidden(x)
+    x === _matrix_exp && return _static_matrix_exp
     if x isa QuoteNode
         y = _static_conv(x.value)
         return y === x.value ? x : QuoteNode(y)

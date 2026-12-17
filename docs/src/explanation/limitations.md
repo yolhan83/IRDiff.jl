@@ -39,7 +39,13 @@ IRDiff aims at a right derivative or an error. This page lists what throws, then
 
 `Dict`s and `IdDict`s of active values, `BigFloat` with all its digits, `setprecision(f, n)`, `deepcopy`, lists and trees, `@goto`, comprehensions, generators, `while`, keyword arguments, `sort`,
 arrays and dictionaries of structs or of arrays, vectors whose length changes (`push!`, `pop!`, `append!`, `insert!`, `filter!`...), complex numbers, and
-the factorizations `cholesky`, `lu`, `qr`, `svd` (reverse), `eigen` and `eigvals` of symmetric matrices work.
+the factorizations `cholesky`, `lu`, `qr`, thin `svd`, and `eigen` and `eigvals` of symmetric matrices work.
+
+IRDiff has native rules for dense real `Float32` and `Float64` matrices for thin `svd`, `svdvals`, the spectral
+norm (`opnorm(A)`), and the matrix exponential. Use a real `Symmetric` or `Hermitian` wrapper for `eigen` and
+`eigvals`, and a positive definite matrix in such a wrapper for the principal matrix square root. The derivatives
+of LU assume that the pivot choices stay fixed. For singular vectors, use full-rank inputs with distinct singular
+values. Only the leading singular value needs to be simple and nonzero for the first derivative of the spectral norm.
 
 ## Foreign calls
 
@@ -96,8 +102,8 @@ DI.gradient(with_ref, AutoIRDiff(), [1.0, 2.0])
   the already modified argument. Copy the argument inside the function.
 - **A mutable global or a cache** hidden in a function is not an argument: pass it as `DI.Cache`.
 - **Points without derivative** give the one of a side, or zero, as most tools do: `abs(0.0)`, `max(x, x)`.
-- **Vectors of `eigen` and `svd`** have no derivative when eigenvalues or singular values are equal: the result is not
-  finite.
+- **Vectors of `eigen` and `svd`** have no derivative when eigenvalues or singular values are equal. Results can be
+  nonfinite or depend on the basis chosen by the factorization.
 - **A wrong rule** gives a wrong derivative.
 - **A prepared object** holds memory that is reused: do not share it between tasks. Plain arrays returned by
   [`value_and_gradient`](@ref) are copied (use [`value_and_gradient!`](@ref) to avoid allocating), but mutable fields
