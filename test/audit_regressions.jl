@@ -730,3 +730,36 @@ IRDiff.@import_chainrule _audit_warn_imp(::Float64)
     @test_logs DI.gradient(g, AutoIRDiff(chainrules_warn = false), x)
     @test_logs DI.gradient(x -> _audit_warn_imp(x[1]), AutoIRDiff(), x)
 end
+
+# An `rrule` whose result has another type than that of the call (NNlib gives an array for `broadcasted(relu, x)`):
+# an explicit error, which names `@ignore_rules`
+_audit_pair(x) = (x[1], x[2] * 2)
+function ChainRulesCore.rrule(::typeof(_audit_pair), x)
+    return [x[1], x[2] * 2], dy -> (NoTangent(), [dy[1], 2 * dy[2]])
+end
+
+@testset "rrule whose result has another type" begin
+    x = [0.7, 1.3]
+    f = x -> (p = _audit_pair(x); p[1] * p[2])
+    err = try
+        DI.gradient(f, AutoIRDiff(chainrules_warn = false), x)
+        nothing
+    catch e
+        e
+    end
+    @test err isa ArgumentError && occursin("@ignore_rules _audit_pair(::Array)", err.msg)
+    IRDiff.@ignore_rules _audit_pair(::Vector{Float64})
+    @test DI.gradient(f, AutoIRDiff(), x) ≈ [2.6, 1.4]
+end
+
+# Forward mode: a reduction with `dims` and an `init` of the type of the numbers (NNlib for `softmax`), or with an
+# operator of `FastMath`
+@testset "Reduction with dims and init in forward mode" begin
+    x = collect(range(-1.3, 1.7; length = 12))
+    fs = [x -> sum(maximum(reshape(x, 3, 4); dims = 1, init = -Inf) .^ 2),
+        x -> sum(Base.FastMath.@fastmath maximum(reshape(x, 3, 4); dims = 2)),
+        x -> sum(sum(reshape(x, 3, 4) .^ 2; dims = 1, init = 0.0))]
+    for f in fs, b in (AutoIRDiffForward(), AutoIRDiffForward(chunksize = 3))
+        @test DI.gradient(f, b, x) ≈ grad(central_fdm(5, 1), f, x)[1]
+    end
+end

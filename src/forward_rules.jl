@@ -1541,7 +1541,19 @@ end
         k, x, _drop_nothing((dx,))...))
     return _reduce_duals(op, bc, nt)
 end
-@inline function _reduce_duals(op, bc, nt::NamedTuple)
+# The operators of `FastMath` on dual numbers: Base gives the array of the result of a reduction the type of a number
+@inline _plain_op(op) = op
+@inline _plain_op(::typeof(Base.FastMath.max_fast)) = max
+@inline _plain_op(::typeof(Base.FastMath.min_fast)) = min
+@inline _plain_op(::typeof(Base.FastMath.add_fast)) = +
+@inline _plain_op(::typeof(Base.FastMath.mul_fast)) = *
+@inline _reduce_duals(op, bc, nt::NamedTuple) = _reduce_plain_duals(
+    _plain_op(op), bc, _dual_init(nt))
+# An `init` of the type of the numbers: the reduction gives dual numbers, and Base types its result after `init`
+@inline _dual_init(nt::NamedTuple) = haskey(nt, :init) && nt.init isa Real ?
+                                     merge(
+    nt, (init = _ScalarDual(nt.init, zero(nt.init)),)) : nt
+@inline function _reduce_plain_duals(op, bc, nt::NamedTuple)
     if haskey(nt, :dims) && !(nt.dims isa Colon)
         r = mapreduce(identity, op, Base.Broadcast.materialize(bc); nt...)
         return (map(_dual_val, r), map(_dual_deriv, r))

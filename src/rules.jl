@@ -411,6 +411,27 @@ end
         "or write a rule of `EnzymeRules` for it."))
 end
 
+# The signature of a call as it is written in `@ignore_rules`
+function _rule_signature(f, argtypes)
+    m = parentmodule(f)
+    name = m === Base || m === Core || m === Main ? string(nameof(f)) :
+           string(m, ".", nameof(f))
+    types = join(("::" * _type_name(T) for T in argtypes.parameters), ", ")
+    return name * "(" * types * ")"
+end
+function _type_name(T)
+    T isa DataType && isdefined(T, :instance) && T.instance isa Function ?
+    "typeof(" * string(nameof(T.instance)) * ")" :
+    T isa DataType ? string(nameof(T)) : string(T)
+end
+@noinline function _throw_rrule_type(f, argtypes, R, T)
+    sig = _rule_signature(f, argtypes)
+    throw(ArgumentError(
+        "IRDiff: the `rrule` of `$(sig)` gives a result of type `$(R)`, and the call gives one of type `$(T)`: the " *
+        "rule cannot replace the call. Ignore the rules of this function, so that IRDiff differentiates its code: " *
+        "`IRDiff.@ignore_rules $(sig)`, or write a rule of `EnzymeRules` for it."))
+end
+
 @inline function chainrule_fwd(rcfg::IRDiffRuleConfig, f, args...)
     res = ChainRulesCore.rrule(rcfg, f, args...)
     res === nothing &&

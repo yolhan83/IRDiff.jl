@@ -273,6 +273,11 @@ function _warn_chainrule(config::IRDiffConfig, F::FuncRef, tt::TypeRef)
     Base.invokelatest(_emit_chainrule_warning, F.f, tt.type, config.forward)
     return nothing
 end
+# An `rrule` whose result has another type than that of the call
+function _rrule_type_error(F::FuncRef, tt::TypeRef, R::TypeRef, T::TypeRef)::Nothing
+    Base.invokelatest(_throw_rrule_type, F.f, tt.type, R.type, T.type)
+    return nothing
+end
 function _emit_chainrule_warning(f, argtypes, forward::Bool)
     m = parentmodule(f)
     name = m === Base || m === Core || m === Main ? string(nameof(f)) :

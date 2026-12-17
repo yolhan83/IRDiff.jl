@@ -851,6 +851,18 @@ end
 # An array whose elements are in memory, with a shadow. A value array (`SVector`, `Diagonal` of an `SVector`) has none:
 # its `getindex` is differentiated as any call
 _is_memory_array_type(T::TypeRef)::Bool = _is_array_type(T) && !_is_value_array(T.type)
+function _check_rrule_type(ctx, fn::FuncRef, call_argtypes::TypeRef, typ::TypeRef)::Nothing
+    cr_tt = TypeRef(Tuple{
+        IRDiffRuleConfig,Core.Typeof(fn.f),_params(call_argtypes.type)...})
+    inferred = TypeRef(infer_return_type(FuncRef(chainrule_fwd), cr_tt.type, ctx.world))
+    inferred.type isa DataType && inferred.type <: Tuple &&
+        length(_params(inferred.type)) == 2 ||
+        return nothing
+    R = TypeRef(_tuple_element_type(inferred, 1))
+    R.type <: widen_type(typ.type) && return nothing
+    _rrule_type_error(fn, call_argtypes, R, typ)
+    return nothing
+end
 function _is_memory_element_access(
         ctx, fn::FuncRef, args::Vector{Operand}, typ::TypeRef, act::ActivityKind)::Bool
     (fn.f === Base.getindex || fn.f === Core.memoryrefget) && !isempty(args) &&
@@ -2592,6 +2604,9 @@ function _differentiate_block_fwd!(
                     fn.f !== _push! && fn.f !== _pop! && !_is_dict_write(fn) &&
                     !has_gpu_rule(fn, call_argtypes) ? :const :
                     _safe_resolve_call_rule(fn, call_argtypes, ctx.config)
+        # An `rrule` whose result has another type than that of the call, as that of NNlib for `broadcasted(relu, x)`
+        # which gives an array and not a `Broadcasted`: it cannot replace the call
+        rule_kind === :chainrule && _check_rrule_type(ctx, fn, call_argtypes, typ)
 
         if rule_kind === :enzyme
             idx in ctx.analysis.overwritten_stmts &&
