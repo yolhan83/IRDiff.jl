@@ -10,7 +10,8 @@ f(x) = sum(sin.(x) .+ x .* x)
 g(x) = sum(abs2, x .* cos.(x)) + x[1] * x[2]
 x = randn(10)
 mode = ARGS[1]
-backend = mode == "reverse" ? AutoIRDiff() : mode == "forward" ? AutoIRDiffForward() :
+backend = mode == "reverse" ? AutoIRDiff() :
+          mode == "forward" ? AutoIRDiffForward() :
           DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff())
 op(h) = mode == "hessian" ? DI.hessian(h, backend, x) : DI.gradient(h, backend, x)
 t1 = @elapsed op(f)
