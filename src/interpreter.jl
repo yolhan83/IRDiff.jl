@@ -144,7 +144,9 @@ function _should_block_inlining_forward(
        _unwrap_type(TypeRef(_params(f_val.f)[1])).type <: AbstractGPUArray
         return true
     end
-    (f_val.f === Base._unsetindex! || f_val.f === Base.deepcopy) && return true
+    (f_val.f === _unsetindex! || f_val.f === Base._unsetindex! ||
+     f_val.f === Base.deepcopy) &&
+        return true
     if f_val in _FWD_BLOCKED_MATH_FUNCS && any(arg_params) do p
         u = _unwrap_type(p).type
         u isa DataType && (u <: AbstractFloat || u <: Complex{<:AbstractFloat})

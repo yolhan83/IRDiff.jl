@@ -529,7 +529,7 @@ end
 @inline _saved_number(A, idx...) = (x = _saved_element(A, idx...);
 x === nothing ? _zero_bits(eltype(A)) : x)
 # `Base._unsetindex!` calls itself forever on a view
-@inline _unset_element!(A::AbstractArray, i::Int) = Base._unsetindex!(A, i)
+@inline _unset_element!(A::AbstractArray, i::Int) = _unsetindex!(A, i)
 @inline _unset_element!(A::Base.ReshapedArray, i::Int) = _unset_element!(parent(A), i)
 @inline function _unset_element!(A::SubArray, i::Int)
     P = parent(A)
@@ -542,7 +542,7 @@ _unset_element!(
     A, LinearIndices(A)[idx...]);
 nothing)
 @inline _restore_element!(A::Core.MemoryRef, ::Nothing, rest...) = (
-Base._unsetindex!(A); nothing)
+_unsetindex!(A); nothing)
 @inline _restore_element!(A::AbstractArray, saved, idx...) = (
 @inbounds(A[idx...]=saved); nothing)
 @inline _restore_element!(A::Core.MemoryRef, saved, rest...) = (

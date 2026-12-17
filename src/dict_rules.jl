@@ -81,8 +81,8 @@ end
 # `key` is at the position `i`
 function _dict_delete_raw!(d::Dict, i::Int)
     @inbounds d.slots[i] = 0x7f
-    Base._unsetindex!(d.keys, i)
-    Base._unsetindex!(d.vals, i)
+    _unsetindex!(d.keys, i)
+    _unsetindex!(d.vals, i)
     d.ndel += 1
     d.count -= 1
     d.age += 1
@@ -395,7 +395,7 @@ function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dict_set!)}, ::
                 @inbounds dvals[i] = classify_type(V) == ACT_DUPLICATED ? dsaved[] :
                                      _zero_entry(dsaved[])
             else
-                Base._unsetindex!(dvals, i)
+                _unsetindex!(dvals, i)
                 isbitstype(V) && (@inbounds dvals[i] = _zero_bits(V))
             end
         elseif classify_type(V) != ACT_DUPLICATED
@@ -409,7 +409,7 @@ function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dict_set!)}, ::
     if !rebuilt
         # The old tables were modified in place
         @inbounds old.slots[i] = slot
-        found ? (@inbounds old.vals[i] = saved[]) : Base._unsetindex!(old.vals, i)
+        found ? (@inbounds old.vals[i] = saved[]) : _unsetindex!(old.vals, i)
     end
     _restore_dict!(x, old)
     return (nothing, v isa EnzymeCore.Active ? dv : nothing, nothing)

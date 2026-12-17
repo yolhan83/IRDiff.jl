@@ -1,3 +1,10 @@
+# An entry of an array that becomes undefined: `Base.unsetindex!` since Julia 1.14, which deprecates `Base._unsetindex!`
+const _unsetindex! = isdefined(Base, :unsetindex!) ? getfield(Base, :unsetindex!) :
+                     Base._unsetindex!
+# The functions that the code to differentiate may call: both in Julia 1.14
+const _UNSETINDEX_FUNCTIONS = _unsetindex! === Base._unsetindex! ? (_unsetindex!,) :
+                              (_unsetindex!, Base._unsetindex!)
+
 # Shared core types, enums, and configuration for IRDiff.jl
 
 #=============================================================================

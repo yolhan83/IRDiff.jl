@@ -3292,15 +3292,17 @@ end
     forward_tangent_type(typeof(y)) === Nothing && return (y, nothing)
     return (y, TangentBatch(ntuple(_ -> _arbitrary_value(xs[1]), Val(B))))
 end
-@inline function jvp_batch(
-        ::Val{B}, ::typeof(Base._unsetindex!), xs::Tuple, dxs::Tuple) where {B}
-    y = Base._unsetindex!(xs...)
-    dA = dxs[1]
-    if dA !== nothing
-        rest = Base.tail(xs)
-        ntuple(b -> Base._unsetindex!(@inbounds(dA.vals[b]), rest...), Val(B))
+for f in _UNSETINDEX_FUNCTIONS
+    @eval @inline function jvp_batch(
+            ::Val{B}, ::typeof($f), xs::Tuple, dxs::Tuple) where {B}
+        y = _unsetindex!(xs...)
+        dA = dxs[1]
+        if dA !== nothing
+            rest = Base.tail(xs)
+            ntuple(b -> _unsetindex!(@inbounds(dA.vals[b]), rest...), Val(B))
+        end
+        return (y, dA)
     end
-    return (y, dA)
 end
 @inline function jvp_batch(
         ::Val{B}, ::typeof(_save_memory), xs::Tuple, dxs::Tuple) where {B}

@@ -2017,10 +2017,12 @@ end
         y, forward_tangent_type(typeof(y)) === Nothing ? nothing : _arbitrary_value(xs[1]))
 end
 # Entries of arrays that become undefined
-@inline function jvp(::typeof(Base._unsetindex!), xs::Tuple, dxs::Tuple)
-    y = Base._unsetindex!(xs...)
-    dxs[1] === nothing || Base._unsetindex!(dxs[1], xs[2:end]...)
-    return (y, dxs[1])
+for f in _UNSETINDEX_FUNCTIONS
+    @eval @inline function jvp(::typeof($f), xs::Tuple, dxs::Tuple)
+        y = _unsetindex!(xs...)
+        dxs[1] === nothing || _unsetindex!(dxs[1], xs[2:end]...)
+        return (y, dxs[1])
+    end
 end
 # Constant memory recorded by a reverse pass, then written back: the tangent of this memory is recorded and written
 # back with it, without reading the `IdDict` that holds the objects through forward mode
