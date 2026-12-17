@@ -1903,10 +1903,11 @@ struct _ConstantRecords
     loads::Vector{_ReadRecord}      # of one element: its value is recorded, but a loop that is replayed reads it again
     targets::Dict{Int,Vector{Operand}}
     loops::Dict{Int,Vector{Int}}    # loops that contain each statement
+    written::Set{IRKey}             # roots of all the memory written, active or not
 end
 function _ConstantRecords()
     _ConstantRecords(_MutRecord[], _ReadRecord[], _ReadRecord[],
-        Dict{Int,Vector{Operand}}(), Dict{Int,Vector{Int}}())
+        Dict{Int,Vector{Operand}}(), Dict{Int,Vector{Int}}(), Set{IRKey}())
 end
 
 function _record_constant_reads!(
@@ -1972,6 +1973,9 @@ function _collect_reads_and_muts!(
 
         is_mut, mut_kind, targets, sources = _mutation(callee, args, idx, mutated_args)
         if is_mut
+            for t in targets
+                union!(constants.written, _get_roots(t, ssa_roots, ba_roots))
+            end
             # Record reads of source operands (e.g. mul!(C, A, C) reads A and C!)
             stmt_active = get(ssa_acts, idx, ACT_CONST) != ACT_CONST ||
                           any(
@@ -2089,7 +2093,7 @@ function _compute_overwrites(
         tbr_ssas::Set{Int},
         mutated_args::Dict{Int,Vector{Operand}},
         aliased::Bool
-)::Tuple{Set{Int},Dict{Int,Vector{Operand}},Set{IRKey}}
+)::Tuple{Set{Int},Dict{Int,Vector{Operand}},Set{IRKey},Set{IRKey}}
     muts = _MutRecord[]
     reads = _ReadRecord[]
     mutated_roots = Set{IRKey}()
@@ -2115,7 +2119,7 @@ function _compute_overwrites(
         (_is_arg_key(r) || haskey(constant_overwrites, m.idx) || m.idx in reloaded) &&
             push!(mutated_roots, r)
     end
-    return overwritten_stmts, constant_overwrites, mutated_roots
+    return overwritten_stmts, constant_overwrites, mutated_roots, constants.written
 end
 
 function _overwritten_before_reverse(
@@ -2253,7 +2257,7 @@ function analyze_structured_ir(
     )
 
     # Pass 4: Overwrite & aliasing analysis
-    overwritten_stmts, constant_overwrites, mutated_roots = _compute_overwrites(
+    overwritten_stmts, constant_overwrites, mutated_roots, written_roots = _compute_overwrites(
         sci, arg_acts, ssa_acts, ba_acts,
         ssa_roots, ba_roots, root_acts, dead_throw_ssas, tbr_ssas, mutated_args, aliased
     )
@@ -2279,6 +2283,7 @@ function analyze_structured_ir(
         dead_throw_ssas,
         mutating_calls,
         constant_overwrites,
-        aliased_calls
+        aliased_calls,
+        written_roots
     )
 end

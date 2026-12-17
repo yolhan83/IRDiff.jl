@@ -647,3 +647,62 @@ end
         @test DI.gradient(x -> _audit_kw_off(x[1]; scale = 2.0) + x[2], b, x) ≈ [2.0, 1.0]
     end
 end
+
+# The result of an `rrule` that shares the memory of an argument, and in which the code writes later: the rule does not
+# see the write. An explicit error, which names `@ignore_rules`; with it, the code of the function is differentiated.
+_audit_first2(x) = view(x, 1:2)
+function ChainRulesCore.rrule(::typeof(_audit_first2), x)
+    pb(dy) = (NoTangent(), [unthunk(dy); zeros(length(x) - 2)])
+    return _audit_first2(x), pb
+end
+_audit_fresh2(x) = x[1:2]
+function ChainRulesCore.rrule(::typeof(_audit_fresh2), x)
+    pb(dy) = (NoTangent(), [unthunk(dy); zeros(length(x) - 2)])
+    return _audit_fresh2(x), pb
+end
+_audit_view_write(x) = (w = copy(x); _audit_first2(w)[1] = x[3] * 3; sum(w .^ 2))
+
+@testset "rrule whose result shares the memory of an argument" begin
+    x = [0.7, 1.3, -0.4]
+    # Read only: the rule applies
+    @test DI.gradient(x -> sum(_audit_first2(x) .^ 2), AutoIRDiff(), x) ≈ [1.4, 2.6, 0.0]
+    # A new array, in which the code writes: the rule applies
+    @test DI.gradient(
+        x -> (y = _audit_fresh2(x); y[1] = x[3]; sum(y .^ 2)), AutoIRDiff(), x) ≈
+          [0.0, 2.6, -0.8]
+    err = try
+        DI.gradient(_audit_view_write, AutoIRDiff(), x)
+        nothing
+    catch e
+        e
+    end
+    @test err isa ArgumentError && occursin("@ignore_rules", err.msg) &&
+          occursin("_audit_first2", err.msg)
+    IRDiff.@ignore_rules _audit_first2(::Vector{Float64})
+    @test DI.gradient(_audit_view_write, AutoIRDiff(), x) ≈ [0.0, 2.6, 20 * -0.4]
+end
+
+# ComponentArrays: its rules for ChainRules, written for Zygote, do not see a write in the array; the extension of
+# IRDiff ignores them, and the code is differentiated
+using ComponentArrays: ComponentArrays, ComponentVector, getdata
+const _AUDIT_U = ComponentVector(a = 0.7, b = [1.3, -0.4], c = (d = 0.5, e = [0.2, 0.9]))
+const _AUDIT_W = [1.0 0.5; -0.3 2.0]
+const _AUDIT_CA = [
+    "fields" => u -> u.a * sum(u.b) + u.c.d^2 * u.c.e[2],
+    "matrix times a field" => u -> sum(_AUDIT_W * u.b .+ u.c.e) * u.a,
+    "write in a field" => u -> (w = copy(u); w.b[1] = w.a * 3; w.c.d = u.b[2]; sum(w .^ 2)),
+    "write in the data" => u -> (w = copy(u); getdata(w)[1] = u.b[2] * 3; sum(w .^ 2)),
+    "similar" => u -> (w = similar(u); w .= 2 .* u; w.a * sum(w.c.e))
+]
+
+@testset "ComponentArrays" begin
+    FR = DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff())
+    @testset "$name" for (name, f) in _AUDIT_CA
+        g = grad(central_fdm(5, 1), f, _AUDIT_U)[1]
+        @test DI.gradient(f, AutoIRDiff(), _AUDIT_U) ≈ g
+        @test DI.gradient(f, AutoIRDiffForward(), _AUDIT_U) ≈ g
+        @test DI.hessian(f, FR, _AUDIT_U) ≈
+              jacobian(
+            central_fdm(5, 1), v -> DI.gradient(f, AutoIRDiffForward(), v), _AUDIT_U)[1]
+    end
+end

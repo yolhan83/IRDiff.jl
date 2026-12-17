@@ -74,6 +74,12 @@ For a function like `square!`, write no rule (IRDiff differentiates it), a rule 
 `rrule` for a version that does not modify its arguments, such as `square(x) = square!(similar(x), x)`, and call that
 one.
 
+The result of an `rrule` must not share the memory of an argument when the code writes in it later, as in
+`getproperty(u, :b)[1] = 0.0` for a `ComponentVector`: the rule does not see this write. IRDiff then stops with an
+error that names the function: ignore its rules with `IRDiff.@ignore_rules` (below), or write a rule of `EnzymeRules`
+for it, whose shadow can share the memory of that of the argument. IRDiff ignores the rules of ComponentArrays itself,
+which are written for Zygote.
+
 ## EnzymeRules
 
 These may modify their arguments: an argument given as `Duplicated` holds its value and its derivative, and the rule

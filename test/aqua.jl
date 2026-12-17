@@ -1,7 +1,7 @@
 module AquaTests
 
 using Aqua, IRDiff, Test
-import DifferentiationInterface
+import DifferentiationInterface, ComponentArrays
 
 @testset "Aqua" begin
     Aqua.test_all(IRDiff)
@@ -16,6 +16,10 @@ import DifferentiationInterface
         @test !isempty(Aqua.Piracy.hunt(ext; treat_as_own = filter(!=(T), own)))
     end
     Aqua.test_ambiguities(ext)
+    # The extension for ComponentArrays only names functions with `@ignore_rules`, a predicate of IRDiff
+    ca = Base.get_extension(IRDiff, :IRDiffComponentArraysExt)
+    Aqua.test_piracies(ca; treat_as_own = [IRDiff._is_ignored_rule])
+    @test !isempty(Aqua.Piracy.hunt(ca))
 end
 
 end # module

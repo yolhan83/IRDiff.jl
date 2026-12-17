@@ -2925,6 +2925,16 @@ function _differentiate_block_fwd!(
             slot, et = _ensure_tbr_slot!(ctx, fwd_b, idx, typ)
             emit_push!(fwd_b, fwd_block, slot, et, am_fwd.val_map[orig_ssa])
         end
+        # The code writes in the result of an `rrule`: the rule would not see it if this result is a view of an
+        # argument, nor would IRDiff, which takes it for new memory
+        if typ.type <: AbstractArray && _ssa_key(idx) in ctx.analysis.written_roots &&
+           (rule_kind === :chainrule || rule_kind === :const) &&
+           _safe_resolve_call_rule(fn, call_argtypes, ctx.config) === :chainrule
+            emit!(fwd_b, fwd_block,
+                Expr(:call, _check_rule_alias, _raw(am_fwd.val_map[orig_ssa]),
+                    _raw(resolve_val(am_fwd, fn_raw)), _raws(fargs)...),
+                TypeRef(Nothing))
+        end
     end
 
     # Terminator

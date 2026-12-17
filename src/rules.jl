@@ -392,6 +392,25 @@ end
 Invoke `ChainRulesCore.rrule(rcfg, f, args...)` and return `(y, pb)`, throwing
 an explicit error if `rrule` returns `nothing`.
 """
+# The result of an `rrule` in which the code writes later must not share the memory of an argument: the `rrule` does
+# not see what is written in it, and the derivative would be wrong
+function _check_rule_alias(y::AbstractArray, f, args...)
+    for a in args
+        a isa AbstractArray && Base.mightalias(y, a) && _throw_rule_alias(f, args)
+    end
+    return nothing
+end
+@noinline function _throw_rule_alias(f, args::Tuple)
+    m = parentmodule(f)
+    name = m === Base || m === Core ? string(nameof(f)) : string(m, ".", nameof(f))
+    types = join(("::" * string(nameof(typeof(a))) for a in args), ", ")
+    throw(ArgumentError(
+        "IRDiff: the `rrule` of `$(name)` returns an array that shares the memory of one of its arguments, and the " *
+        "code writes in it later: the rule does not see this write, and the derivative would be wrong. Ignore the " *
+        "rules of this function, so that IRDiff differentiates its code: `IRDiff.@ignore_rules $(name)($(types))`, " *
+        "or write a rule of `EnzymeRules` for it."))
+end
+
 @inline function chainrule_fwd(rcfg::IRDiffRuleConfig, f, args...)
     res = ChainRulesCore.rrule(rcfg, f, args...)
     res === nothing &&

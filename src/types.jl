@@ -469,6 +469,7 @@ struct AnalysisResult
     # Statements that overwrite constant memory whose old value is needed in reverse, with this memory
     constant_overwrites::Dict{Int,Vector{Operand}}
     aliased_calls::Set{Int}            # Calls that modify an argument which may share its memory with another one
+    written_roots::Set{IRKey}          # Roots of the memory that a call writes, with or without derivative
 end
 
 #=============================================================================
