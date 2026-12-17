@@ -272,7 +272,6 @@ _eltype(@nospecialize(T)) = Base.invokelatest(eltype, T)
 _keytype(@nospecialize(T)) = Base.invokelatest(keytype, T)
 _valtype(@nospecialize(T)) = Base.invokelatest(valtype, T)
 _fieldnames(@nospecialize(T))::Tuple = Base.invokelatest(fieldnames, T)::Tuple
-_function_name(@nospecialize(f::Function))::Symbol = Base.invokelatest(nameof, f)::Symbol
 # Build an object whose type depends on the code that was compiled
 # The closure that runs, whose type depends on the code
 _closure(mc::MistyClosure)::Core.OpaqueClosure = mc.oc

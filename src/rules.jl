@@ -321,17 +321,6 @@ end
  ChainRulesCore bridge
 =============================================================================#
 
-"""
-    is_mutating_function(f)::Bool
-
-Return `true` when `f` follows Julia's `!` mutating naming convention.
-"""
-@inline function is_mutating_function(f::FuncRef)::Bool
-    f.f isa Function || return false
-    s = String(_function_name(f.f))
-    return length(s) > 1 && endswith(s, "!")
-end
-
 function _is_concrete_rrule_method(m::Method, f_param_idx::Int)::Bool
     params = _params(m.sig)
     length(params) >= f_param_idx || return false
@@ -375,15 +364,14 @@ end
 
 Return `true` if `(f, argtypes)` is explicitly imported via `@import_chainrule`,
 or if `config.chainrules_fallback` is enabled and a concrete `ChainRulesCore.rrule`
-method exists. With `user_only` (or when `f` follows the mutating `!` convention),
-rules defined in `ChainRules.jl` itself do not count, while explicit user-defined
-rules are always respected.
+method exists. With `user_only`, rules defined in `ChainRules.jl` itself do not count,
+while explicit user-defined rules are always respected.
 """
 function has_chainrule(f::FuncRef, argtypes::TypeRef, config::IRDiffConfig;
         user_only::Bool = false)::Bool
     is_imported_chainrule(f, argtypes) && return true
     config.chainrules_fallback || return false
-    skip_chainrules = user_only || is_mutating_function(f)
+    skip_chainrules = user_only
 
     ts = _type_list(argtypes.type)
     FT = Core.Typeof(f.f)

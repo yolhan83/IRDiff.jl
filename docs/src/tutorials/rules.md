@@ -74,10 +74,6 @@ For a function like `square!`, write no rule (IRDiff differentiates it), a rule 
 `rrule` for a version that does not modify its arguments, such as `square(x) = square!(similar(x), x)`, and call that
 one.
 
-With an `rrule` on `square!` all the same, reverse mode gives the right gradient only when the code reads `y` neither
-before nor after the call, and only uses its result. Otherwise the gradient is wrong, or the call fails, whatever the
-name of the function: a name that ends in `!` does not make such a rule work.
-
 ## EnzymeRules
 
 These may modify their arguments: an argument given as `Duplicated` holds its value and its derivative, and the rule

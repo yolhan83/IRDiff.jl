@@ -1128,7 +1128,7 @@ function _forward_call!(
                    fn.f === Core.typeassert ||
                    fn.f === Core.ifelse || fn.f === Core.setfield! ||
                    fn.f === Core.memoryrefset!
-        is_write = fn.f isa Function && is_mutating_function(fn)
+        is_write = _has_known_targets(fn)
         if ct.type !== Nothing && !isbitstype(typ.type) && !is_alias && !is_write &&
            !(idx in b.read_only)
             d = _emit_zero_tangent!(b, block, y)

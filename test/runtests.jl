@@ -507,10 +507,6 @@ else
             @test gcr2 ≈ [3.0, 3.0, 3.0]
             @test _INPLACE_THUNK_USED[]
 
-            # Mutation safety predicate
-            @test IRDiff.is_mutating_function(IRDiff.FuncRef(push!))
-            @test !IRDiff.is_mutating_function(IRDiff.FuncRef(sin))
-
             # LinearAlgebra ops (dot, norm, *, mul!, tr)
             A = [2.0 0.5; 0.3 3.0]
             v = [1.0, -1.5]

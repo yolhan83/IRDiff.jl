@@ -2152,7 +2152,7 @@ function has_frule(f::FuncRef, argtypes::TypeRef, config::IRDiffConfig;
         user_only::Bool = false)::Bool
     imported = is_imported_chainrule(f, argtypes)
     (imported || config.chainrules_fallback) || return false
-    skip_chainrules = user_only || (!imported && is_mutating_function(f))
+    skip_chainrules = user_only
     ts = _type_list(argtypes.type)
     FT = Core.Typeof(f.f)
     return _has_concrete_frule(

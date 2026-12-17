@@ -1510,14 +1510,14 @@ function _is_boxed_element(T::TypeRef)::Bool
            !ismutabletype(T.type) && _activity(T.type) == ACT_ACTIVE
 end
 
-function _writes_memory(block::Block)::Bool
+function _writes_memory(ctx, block::Block)::Bool
     for inst in instructions(block)
         op = _statement(inst)
         if op isa ControlFlowOp
-            any(_writes_memory, _child_blocks(op)) && return true
+            any(b -> _writes_memory(ctx, b), _child_blocks(op)) && return true
         else
             fn = _extract_call(op).fn
-            (_is_mutating_builtin(fn) || is_mutating_function(fn)) && return true
+            _modifies_memory(ctx, inst.ssa_idx, fn) && return true
         end
     end
     return false
@@ -1531,7 +1531,7 @@ may not write to memory, nor read memory that the function modifies. Other loops
 """
 function _can_replay(ctx, op::ForOp)::Bool
     ctx.config.checkpointing isa Revolve || return false
-    _writes_memory(op.body) && return false
+    _writes_memory(ctx, op.body) && return false
     # The shadows of the loop variables are those of the original run
     any(ba -> _orig_activity(Operand(ba), ctx.analysis) in (ACT_DUPLICATED, ACT_MIXED),
         op.body.args) && return false

@@ -104,7 +104,7 @@ function _collect_call_effects!(
             p = _call_params(TypeRef(Tuple{_raw_types(types)...}), config, world)
             out.returned_args[inst.ssa_idx] = callees[p.returned]
             p.mutated
-        elseif rule === :enzyme && !_only_reads(f) || is_mutating_function(f)
+        elseif rule === :enzyme && !_only_reads(f)
             findall(_is_memory_arg, types)
         else
             Int[]

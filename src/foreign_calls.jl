@@ -71,7 +71,7 @@ function _lost_derivatives(sci::StructuredIRCode, active_args, seeds, dead::Set{
             end
             # Writing an active value in an array makes it active, and what it is a part of
             if f.f !== nothing && !isempty(args) &&
-               (_has_known_targets(f) || is_mutating_function(f))
+               _has_known_targets(f)
                 _mark_memory!(depends, args[1], defs, ssa_types)
             end
         end

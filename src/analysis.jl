@@ -314,11 +314,8 @@ end
         return true, :axpy!
     elseif callee.f === LinearAlgebra.axpby!
         return true, :axpby!
-    elseif callee.f isa Function
-        name = String(_function_name(callee.f))
-        if endswith(name, "!") && callee.f !== Base.throw_boundserror
-            return true, :generic_mut!
-        end
+    elseif _has_known_targets(callee)
+        return true, :generic_mut!
     end
     return false, :none
 end
