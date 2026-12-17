@@ -129,4 +129,33 @@ const A3, b3 = example(Float64, 3, 3, 0)
     end
 end
 
+# `cholesky` of a dense real matrix: IRDiff's own rules in every mode, without ChainRules, and code without dynamic call
+const NC = 3
+spd(x) = (A = reshape(x, NC, NC); A * A' + NC * I)
+const CHOLESKY = [
+    "U" => x -> sum(cholesky(spd(x)).U), "L" => x -> sum(abs2, cholesky(spd(x)).L),
+    "solve" => x -> sum(cholesky(spd(x)) \ collect(1.0:NC)), "solve range" => x -> sum(cholesky(spd(x)) \
+                                                                                       (1:NC)),
+    "logdet" => x -> logdet(cholesky(spd(x))), "det" => x -> det(cholesky(spd(x))),
+    # LAPACK leaves the other triangle of `factors` as it was in the matrix
+    "factors" => x -> sum(cholesky(spd(x)).factors), "NoPivot" => x -> sum(cholesky(
+        spd(x), NoPivot()).U)]
+
+@testset "Cholesky" begin
+    x = [0.9, -0.3, 0.4, 0.2, 1.1, -0.5, 0.6, 0.1, 0.8]
+    own = AutoIRDiff(chainrules_fallback = false)
+    @testset "$name" for (name, f) in CHOLESKY
+        ref = Float64.(fd_gradient(f, big.(x)))
+        for b in (R, own, F, AutoIRDiffForward(chunksize = 2))
+            @test DI.gradient(f, b, x)≈ref rtol=1e-8
+        end
+        p = IRDiff.prepare_gradient(f, x)
+        @test isempty(IRDiff.strict_report(p.plan.fwds_mc.oc))
+        @test isempty(IRDiff.strict_report(p.plan.rev_mc.oc))
+        # The second order of `sum(abs2, ::LowerTriangular)` goes through a rule of ChainRules that fails
+        name == "L" && continue
+        @test DI.hessian(f, FR, x)≈Float64.(fd_hessian(f, big.(x))) rtol=1e-6
+    end
+end
+
 end # module

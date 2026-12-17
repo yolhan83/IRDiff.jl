@@ -534,6 +534,11 @@ function _rewrite_calls!(
                _orig_type(args[2], arg_types, ssa_types).type <: _RealVecOrMat
             Expr(:call, f.f === (\) ? _solve : _solve!, _raws(args)...)
         elseif f.f === (\) && length(args) == 2 &&
+               _orig_type(args[1], arg_types, ssa_types).type <: _RealSolveLHS &&
+               _orig_type(args[2], arg_types, ssa_types).type <: AbstractVecOrMat{<:Real}
+            # A range or an array of integers: the same solve, with a dense copy of the right-hand side
+            Expr(:call, _solve_copy, _raws(args)...)
+        elseif f.f === (\) && length(args) == 2 &&
                _is_dense_solve(_orig_type(args[1], arg_types, ssa_types),
                    _orig_type(args[2], arg_types, ssa_types))
             Expr(:call, _solve_dense, _raws(args)...)

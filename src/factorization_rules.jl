@@ -40,6 +40,68 @@ function _copy_tri(L::Transpose{<:Any,<:LinearAlgebra.AbstractTriangular})
         copy(parent(L)))
 end
 
+# `cholesky` of a real dense matrix, which only reads its upper triangle (`uplo = 'U'`): the calls are replaced by this
+# function, see `_rewritten_qr_call`. The shadow of the factorization holds the cotangent of the stored factor. LAPACK
+# leaves the other triangle of `factors` as it was in `A`: its derivative is that of `A`, which a direct read of
+# `F.factors` sees
+_cholesky(A::StridedMatrix) = cholesky(A)
+# `F.U`, `F.L`: a read of `factors` in a triangular wrapper, which IRDiff differentiates. The rule of ChainRules gives a
+# `Tangent` of an abstract type, which makes the generated code dynamic
+@ignore_rules getproperty(::_RealCholesky, ::Symbol)
+
+# The triangle of `factors` that the factor does not use
+_unused_triangle(F::_RealCholesky, X) = F.uplo == 'U' ? tril(X, -1) : triu(X, 1)
+function _cholesky_tangent_with_copy(F::_RealCholesky, dA)
+    dF = _cholesky_tangent(F, dA)
+    dA === nothing || (dF.factors .+= _unused_triangle(F, dA))
+    return dF
+end
+
+# A = U' U  =>  with Ū the cotangent of U, S = U⁻¹ Φ(U Ū') U⁻', where Φ keeps the lower triangle and halves the
+# diagonal, and the cotangent of the symmetric matrix A is (S + S') / 2
+function _cholesky_cotangent(F::_RealCholesky, dfactors::AbstractMatrix)
+    U = UpperTriangular(F.uplo == 'U' ? F.factors : permutedims(F.factors))
+    dU = F.uplo == 'U' ? triu(dfactors) : permutedims(tril(dfactors))
+    P = tril!(Matrix(U) * dU')
+    for i in axes(P, 1)
+        P[i, i] /= 2
+    end
+    S = U \ (P / U')
+    return (S .+ S') ./ 2
+end
+
+function _ER.augmented_primal(
+        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_cholesky)}, ::Type,
+        A::EnzymeCore.Annotation{<:_RealMat})
+    F = _cholesky(A.val)
+    dF = typeof(F)(zero(F.factors), F.uplo, F.info)
+    return _ER.AugmentedReturn(F, dF, (F, dF))
+end
+function _ER.reverse(
+        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_cholesky)}, ::Type, (F, dF),
+        A::EnzymeCore.Annotation{<:_RealMat})
+    if A isa EnzymeCore.Duplicated
+        A.dval .+= _cholesky_cotangent(F, dF.factors)
+        A.dval .+= _unused_triangle(F, dF.factors)
+    end
+    fill!(dF.factors, zero(eltype(dF.factors)))
+    return (nothing,)
+end
+@inline function jvp(::typeof(_cholesky), xs::Tuple{StridedMatrix}, dxs::Tuple)
+    F = _cholesky(xs[1])
+    return (F, _cholesky_tangent_with_copy(F, dxs[1]))
+end
+@inline function jvp_batch(::Val{B}, ::typeof(_cholesky), xs::Tuple{StridedMatrix},
+        dxs::Tuple) where {B}
+    F = _cholesky(xs[1])
+    dA = dxs[1]
+    return (
+        F, TangentBatch(ntuple(b -> _cholesky_tangent_with_copy(F, _lane(dA, b)), Val(B))))
+end
+
+# `F \ B` with a right-hand side that is not a dense array of floats (`1:n`, integers)
+_solve_copy(F, B::AbstractVecOrMat) = _solve(F, Array{float(eltype(B))}(B))
+
 # X = F \ B: the cotangent of A = L L' (or P' L U) is -(F' \ dX) X', brought back to the factors
 function _solve_factors_rev!(dF::_RealCholesky, F::_RealCholesky, dB, X)
     G = -(dB * X')

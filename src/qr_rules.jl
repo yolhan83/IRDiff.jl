@@ -169,7 +169,12 @@ end
 function _rewritten_qr_call(
         f::FuncRef, args::Vector{Operand}, types::TypeList)::Union{Nothing,Expr}
     n = length(args)
-    if f.f === qr
+    if f.f === LinearAlgebra.cholesky
+        # Real dense matrices: the rules of IRDiff (`src/factorization_rules.jl`)
+        return n >= 1 && types[1].type isa DataType && types[1].type <: _RealMat &&
+               (n == 1 || n == 2 && types[2].type === LinearAlgebra.NoPivot) ?
+               Expr(:call, _cholesky, _raw(args[1])) : nothing
+    elseif f.f === qr
         return n >= 1 && types[1].type isa DataType && types[1].type <: _RealMat &&
                (n == 1 || n == 2 && types[2].type === LinearAlgebra.NoPivot) ?
                Expr(:call, _qr, _raw(args[1])) : nothing
