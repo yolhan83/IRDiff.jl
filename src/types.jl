@@ -62,18 +62,26 @@ Reverse-mode AD backend powered by `IRStructurizer.jl` and `MistyClosures.jl`.
 Fields:
 - `checkpointing::C`: `nothing` (default, store-all) or `Revolve(n_checkpoints)`.
 - `chainrules_fallback::CR`: `Val(true)` (default) or `Val(false)`.
+- `enzyme_rules::ER`: `Val(true)` (default) or `Val(false)`, whether the `EnzymeRules` rules of other packages are used.
+  `EnzymeRules.inactive` is always respected.
 """
-struct AutoIRDiff{C,CR} <: ADTypes.AbstractADType
+struct AutoIRDiff{C,CR,ER} <: ADTypes.AbstractADType
     checkpointing::C
     chainrules_fallback::CR
+    enzyme_rules::ER
+end
+function AutoIRDiff(checkpointing, chainrules_fallback::Val)
+    AutoIRDiff(
+        checkpointing, chainrules_fallback, Val(true))
 end
 
 function AutoIRDiff(;
-        checkpointing = nothing, chainrules_fallback::Union{Bool,Val} = Val(true))
-    AutoIRDiff(
-        checkpointing,
-        chainrules_fallback isa Val ? chainrules_fallback : Val(chainrules_fallback))
+        checkpointing = nothing, chainrules_fallback::Union{Bool,Val} = Val(true),
+        enzyme_rules::Union{Bool,Val} = Val(true))
+    AutoIRDiff(checkpointing, _val(chainrules_fallback), _val(enzyme_rules))
 end
+_val(x::Val) = x
+_val(x::Bool) = Val(x)
 
 ADTypes.mode(::AutoIRDiff) = ADTypes.ReverseMode()
 
@@ -85,18 +93,21 @@ Forward-mode AD backend: a single tape-free pass over the same structured IR as 
 Fields:
 - `chainrules_fallback::CR`: `Val(true)` (default) or `Val(false)`, whether `ChainRulesCore.frule`s are used.
 - `chunksize::CS`: `nothing` (default, automatic) or an `Int` chunk size for batched forward mode.
+- `enzyme_rules::ER`: `Val(true)` (default) or `Val(false)`, whether the `EnzymeRules.forward` rules of other
+  packages are used.
 """
-struct AutoIRDiffForward{CR,CS} <: ADTypes.AbstractADType
+struct AutoIRDiffForward{CR,CS,ER} <: ADTypes.AbstractADType
     chainrules_fallback::CR
     chunksize::CS
+    enzyme_rules::ER
 end
+AutoIRDiffForward(cr::Val, chunksize) = AutoIRDiffForward(cr, chunksize, Val(true))
 
 function AutoIRDiffForward(;
         chainrules_fallback::Union{Bool,Val} = Val(true),
-        chunksize::Union{Nothing,Int} = nothing)
-    AutoIRDiffForward(
-        chainrules_fallback isa Val ? chainrules_fallback : Val(chainrules_fallback),
-        chunksize)
+        chunksize::Union{Nothing,Int} = nothing,
+        enzyme_rules::Union{Bool,Val} = Val(true))
+    AutoIRDiffForward(_val(chainrules_fallback), chunksize, _val(enzyme_rules))
 end
 AutoIRDiffForward(cr::Val) = AutoIRDiffForward(cr, nothing)
 
@@ -148,6 +159,13 @@ struct IRDiffConfig
     discard_result::Bool
     # Number of forward-mode tangent directions propagated simultaneously (1 for scalar forward mode)
     width::Int
+    # Whether the `EnzymeRules` rules of other packages are used (those of IRDiff always are)
+    enzyme_rules::Bool
+end
+function IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throws, forward,
+        numbers, aliased, discard_result, width)
+    IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throws, forward,
+        numbers, aliased, discard_result, width, true)
 end
 function IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throws, forward)
     IRDiffConfig(
@@ -164,17 +182,17 @@ end
 function _with_aliasing(c::IRDiffConfig, aliased::Bool)
     c.aliased === aliased ? c :
     IRDiffConfig(c.checkpointing, c.chainrules_fallback, c.verify_ir,
-        c.prune_throws, c.forward, c.numbers, aliased, false, c.width)
+        c.prune_throws, c.forward, c.numbers, aliased, false, c.width, c.enzyme_rules)
 end
 function _with_discarded_result(c::IRDiffConfig, discard::Bool)
     c.discard_result === discard ? c :
     IRDiffConfig(c.checkpointing, c.chainrules_fallback, c.verify_ir,
-        c.prune_throws, c.forward, c.numbers, c.aliased, discard, c.width)
+        c.prune_throws, c.forward, c.numbers, c.aliased, discard, c.width, c.enzyme_rules)
 end
 function _with_width(c::IRDiffConfig, width::Int)
     c.width === width ? c :
     IRDiffConfig(c.checkpointing, c.chainrules_fallback, c.verify_ir,
-        c.prune_throws, c.forward, c.numbers, c.aliased, c.discard_result, width)
+        c.prune_throws, c.forward, c.numbers, c.aliased, c.discard_result, width, c.enzyme_rules)
 end
 
 function IRDiffConfig(;
@@ -183,23 +201,26 @@ function IRDiffConfig(;
         verify_ir::Bool = true,
         prune_throws::Bool = true,
         forward::Bool = false,
-        width::Int = 1
+        width::Int = 1,
+        enzyme_rules::Bool = true
 )
     IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throws, forward,
-        TypeRef(Union{}), false, false, width)
+        TypeRef(Union{}), false, false, width, enzyme_rules)
 end
 
 function IRDiffConfig(backend::AutoIRDiff)
     IRDiffConfig(
         checkpointing = backend.checkpointing,
-        chainrules_fallback = (backend.chainrules_fallback isa Val{true})
+        chainrules_fallback = (backend.chainrules_fallback isa Val{true}),
+        enzyme_rules = (backend.enzyme_rules isa Val{true})
     )
 end
 
 function IRDiffConfig(backend::AutoIRDiffForward)
     IRDiffConfig(
         chainrules_fallback = (backend.chainrules_fallback isa Val{true}),
-        forward = true
+        forward = true,
+        enzyme_rules = (backend.enzyme_rules isa Val{true})
     )
 end
 

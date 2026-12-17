@@ -2054,7 +2054,8 @@ const _FwdRuleConfig{NP,NS} = EnzymeCore.EnzymeRules.FwdConfig{NP,NS,1,false,fal
 
 Check whether a custom `EnzymeRules.forward` method exists for `f`, ignoring generic fallbacks.
 """
-function has_enzyme_forward_rule(f::FuncRef, argtypes::TypeRef)::Bool
+function has_enzyme_forward_rule(
+        f::FuncRef, argtypes::TypeRef, own_only::Bool = false)::Bool
     ts = _type_list(argtypes.type)
     FT = Core.Typeof(f.f)
     anns = _map_types(
@@ -2068,6 +2069,7 @@ function has_enzyme_forward_rule(f::FuncRef, argtypes::TypeRef)::Bool
         return false
     end
     for m in ms
+        own_only && m.module !== IRDiff && continue
         params = _params(m.sig)
         length(params) >= 4 || continue
         p_func = params[3]
@@ -2200,7 +2202,7 @@ function resolve_forward_rule(
     (f in _INACTIVE_CALLS || is_enzyme_inactive(f, TypeRef(argtypes))) && return :inactive
     hasmethod(jvp, Tuple{Core.Typeof(f.f),Tuple{argtypes.parameters...},Tuple}) &&
         return :jvp
-    has_enzyme_forward_rule(f, TypeRef(argtypes)) && return :enzyme
+    has_enzyme_forward_rule(f, TypeRef(argtypes), !config.enzyme_rules) && return :enzyme
     has_frule(f, TypeRef(argtypes), config) && return :chainrule
     return :recurse
 end

@@ -67,6 +67,10 @@ end
 DI.gradient(total, AutoIRDiff(), [1.0, 2.0])
 ```
 
+`AutoIRDiff(; enzyme_rules = false)` and `AutoIRDiffForward(; enzyme_rules = false)` ignore the rules of `EnzymeRules`
+defined by other packages: IRDiff then differentiates the code of these functions. `EnzymeRules.inactive` is still
+respected.
+
 ## Functions and types without derivative
 
 ```@example rules

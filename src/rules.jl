@@ -176,7 +176,7 @@ Check whether a custom `EnzymeCore.EnzymeRules.augmented_primal` method exists
 for `(IRDiffRevConfig, Const{typeof(f)}, ...)` or `(RevConfig, Annotation{typeof(f)}, ...)`,
 ignoring generic fallbacks.
 """
-function has_enzyme_rule(f::FuncRef, argtypes::TypeRef)::Bool
+function has_enzyme_rule(f::FuncRef, argtypes::TypeRef, own_only::Bool = false)::Bool
     ts = _type_list(argtypes.type)
     FT = Core.Typeof(f.f)
     arg_anns = _map_types(
@@ -196,6 +196,7 @@ function has_enzyme_rule(f::FuncRef, argtypes::TypeRef)::Bool
 
     dummy_func_ann = EnzymeCore.Const{_IRDiffDummyCallable}
     for m in ms
+        own_only && m.module !== IRDiff && continue
         typeintersect(m.sig, full_query_sig.type) === Union{} && continue
         params = _params(m.sig)
         length(params) >= 4 || continue
@@ -614,15 +615,15 @@ function resolve_call_rule(
         return :gpu
     end
     if _is_immutable_array_call(f, argtypes)
-        has_enzyme_rule(f, argtypes) && return :enzyme
+        has_enzyme_rule(f, argtypes, !config.enzyme_rules) && return :enzyme
         return is_imported_chainrule(f, argtypes) ? :chainrule : :recurse
     end
     if _is_struct_number_call(f, argtypes, TypeRef(config.numbers.type))
-        has_enzyme_rule(f, argtypes) && return :enzyme
+        has_enzyme_rule(f, argtypes, !config.enzyme_rules) && return :enzyme
         return is_imported_chainrule(f, argtypes) ? :chainrule : :recurse
     end
     has_primitive_rule(f, argtypes.type) && return :primitive
-    has_enzyme_rule(f, argtypes) && return :enzyme
+    has_enzyme_rule(f, argtypes, !config.enzyme_rules) && return :enzyme
     has_chainrule(f, argtypes, config) && return :chainrule
     return :recurse
 end

@@ -2154,7 +2154,8 @@ function _forward_closure_source(@nospecialize(tt), config::IRDiffConfig, world:
         w > 1 && (inner_width = w; break)
     end
     inner = IRDiffConfig(chainrules_fallback = config.chainrules_fallback,
-        verify_ir = config.verify_ir, forward = true, width = inner_width)
+        verify_ir = config.verify_ir, forward = true, width = inner_width,
+        enzyme_rules = config.enzyme_rules)
     plan = types[1].type <: Core.OpaqueClosure ? nothing :
            get_or_compile_forward_plan(
         Tuple{_raw_types(types[1:n])...}, mask, inner; world = world)

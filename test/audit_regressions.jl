@@ -524,3 +524,33 @@ end
           2x
     @test DI.gradient(x -> sum(x) + _audit_sum_sq(x), AutoIRDiff(), x) ≈ 1 .+ 2x
 end
+
+# `enzyme_rules = false`: the rules of `EnzymeRules` of other packages are ignored, and the code is differentiated
+_audit_twice(x) = 2x
+function EnzymeCore.EnzymeRules.augmented_primal(
+        config, ::EnzymeCore.Const{typeof(_audit_twice)},
+        ::Type{<:EnzymeCore.Active}, x::EnzymeCore.Active)
+    return EnzymeCore.EnzymeRules.AugmentedReturn(
+        EnzymeCore.EnzymeRules.needs_primal(config) ? 2x.val : nothing, nothing, nothing)
+end
+function EnzymeCore.EnzymeRules.reverse(config, ::EnzymeCore.Const{typeof(_audit_twice)},
+        dret::EnzymeCore.Active, tape, x::EnzymeCore.Active)
+    return (5 * dret.val,)     # wrong on purpose: tells whether the rule was used
+end
+function EnzymeCore.EnzymeRules.forward(config, ::EnzymeCore.Const{typeof(_audit_twice)},
+        ::Type{<:EnzymeCore.Duplicated}, x::EnzymeCore.Duplicated)
+    return EnzymeCore.Duplicated(2x.val, 5x.dval)
+end
+
+@testset "enzyme_rules = false" begin
+    f(x) = sum(abs2, x) + _audit_twice(x[1])
+    x = [1.0, 2.0]
+    @test DI.gradient(f, AutoIRDiff(), x) ≈ [7.0, 4.0]
+    @test DI.gradient(f, AutoIRDiff(; enzyme_rules = false), x) ≈ [4.0, 4.0]
+    @test DI.gradient(f, AutoIRDiffForward(), x) ≈ [7.0, 4.0]
+    @test DI.gradient(f, AutoIRDiffForward(; enzyme_rules = false), x) ≈ [4.0, 4.0]
+    # The rules of IRDiff itself stay
+    @test DI.gradient(
+        x -> sum(abs2, [3.0 1.0; 1.0 2.0] \ x), AutoIRDiff(; enzyme_rules = false), x) ≈
+          DI.gradient(x -> sum(abs2, [3.0 1.0; 1.0 2.0] \ x), AutoIRDiff(), x)
+end
