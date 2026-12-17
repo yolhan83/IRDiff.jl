@@ -62,12 +62,18 @@ DifferentiationInterface.
 
 ## First call
 
-As with any code in Julia, the first derivative of a function has to be compiled. On the machine of the benchmarks:
+As with any code in Julia, the first derivative of a function has to be compiled. On the machine of the benchmarks, in
+a new process each time, through DifferentiationInterface (`benchmark/first_call.jl`, a function of 10 numbers):
 
-| | Before precompilation | Now |
+| | IRDiff alone | Mooncake and Enzyme loaded after IRDiff |
 | :--- | :--- | :--- |
-| first reverse gradient | 15.7 s | 0.35 s |
-| gradient of another function | 1.6 s | 0.63 s |
-| first forward gradient | 1.6 s | 0.21 s |
-| first Hessian | 23.7 s | 2.19 s |
-| Hessian of another function | 7.4 s | 3.07 s |
+| first reverse gradient | 0.63 s | 4.2 s |
+| reverse gradient of another function | 0.34 s | 0.37 s |
+| first forward gradient | 0.45 s | 3.9 s |
+| forward gradient of another function | 0.32 s | 0.34 s |
+| first Hessian | 4.4 s | 7.9 s |
+| Hessian of another function | 2.9 s | 3.0 s |
+
+Mooncake and Enzyme, like IRDiff, extend the compiler of Julia for their own interpreter: loading one of them makes
+Julia compile again part of the compiler, which the first derivative pays. With several threads, IRDiff compiles that
+part in parallel (first reverse gradient: 2.5 to 3.1 s with 4 threads).
