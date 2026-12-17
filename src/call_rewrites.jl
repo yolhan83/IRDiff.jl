@@ -568,6 +568,10 @@ function _rewrite_calls!(
                 new_args[i] = Operand(SSAValue(v.ssa_idx))
             end
             Expr(:call, f.f, _raws(new_args)...)
+        elseif f.f === hvcat && length(args) >= 2 &&
+               _orig_type(args[1], arg_types, ssa_types).type <: Tuple{Vararg{Int}} &&
+               all(a -> _orig_type(a, arg_types, ssa_types).type <: Number, args[2:end])
+            Expr(:call, _hvcat_loop, _raws(args)...)
         elseif f.f === Base.getproperty && length(args) == 2 &&
                _is_stored_field(_orig_type(args[1], arg_types, ssa_types), _raw(args[2]))
             Expr(:call, getfield, _raws(args)...)

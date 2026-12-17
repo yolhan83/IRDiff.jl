@@ -88,6 +88,24 @@ function _hcat_loop(x::AbstractVecOrMat, xs::AbstractVecOrMat...)
         Matrix{Base.promote_eltype(x, xs...)}(undef, size(x, 1), _hcat_columns(x, xs...)),
         0, x, xs...)
 end
+# `[a b; c d]` of numbers: the rule of ChainRules for `hvcat` catches exceptions (`@allowscalar`), which derivatives of
+# higher order cannot go through
+_hvcat_fill!(y::Matrix, k::Int) = y
+function _hvcat_fill!(y::Matrix, k::Int, x::Number, xs::Number...)
+    c = size(y, 2)
+    y[div(k, c) + 1, rem(k, c) + 1] = x
+    return _hvcat_fill!(y, k + 1, xs...)
+end
+function _hvcat_loop(rows::Tuple{Vararg{Int}}, xs::Number...)
+    c = rows[1]
+    for r in rows
+        r == c || throw(DimensionMismatch("row of $r values, expected $c"))
+    end
+    length(rows) * c == length(xs) ||
+        throw(ArgumentError("$(length(xs)) values for $(length(rows)) rows of $c"))
+    return _hvcat_fill!(
+        Matrix{Base.promote_typeof(xs...)}(undef, length(rows), c), 0, xs...)
+end
 function _permutedims_loop(x::AbstractVecOrMat)
     y = Matrix{eltype(x)}(undef, size(x, 2), size(x, 1))
     for j in 1:size(x, 2), i in 1:size(x, 1)

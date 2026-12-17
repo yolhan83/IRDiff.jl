@@ -11,7 +11,7 @@
 const _STATIC_LOCK = ReentrantLock()
 const _STATIC_SRCS = Core.CodeInfo[]
 const _STATIC_MEMO = IdDict{Any,Any}()
-const _STATIC_MAX_ARGS = 32
+const _STATIC_MAX_ARGS = 64
 
 struct _StaticClosure{ID,A<:Tuple,R} end
 

@@ -480,3 +480,19 @@ end
     H = DI.hessian(f, DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff()), x)
     @test DI.hessian(f, DI.SecondOrder(AutoIRDiff(), AutoIRDiffForward()), x)≈H rtol=1e-8
 end
+
+# `[a b; c d]` of numbers is written as a loop: the rule of ChainRules for `hvcat` catches exceptions
+@testset "hvcat of numbers" begin
+    F, R = AutoIRDiffForward(), AutoIRDiff()
+    x = [0.7, 1.3]
+    for f in (x -> det([x[1] 1.0; 2.0 x[2]]), x -> sum([x[1] 2; 3 x[2]; x[2] 1] * x))
+        g = FiniteDifferences.grad(_AUDIT_FDM, f, x)[1]
+        H = FiniteDifferences.jacobian(_AUDIT_FDM, y -> DI.gradient(f, R, y), x)[1]
+        @test DI.gradient(f, R, x) ≈ g
+        @test DI.gradient(f, F, x) ≈ g
+        for b in (DI.SecondOrder(F, R), DI.SecondOrder(R, F), DI.SecondOrder(F, F))
+            @test DI.hessian(f, b, x)≈H rtol=1e-6
+        end
+    end
+    @test_throws DimensionMismatch IRDiff._hvcat_loop((2, 1), 1.0, 2.0, 3.0)
+end
