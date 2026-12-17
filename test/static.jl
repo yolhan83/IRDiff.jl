@@ -98,6 +98,10 @@ function closure(@nospecialize T)
             T <: Union{Base.Generator,Base.Iterators.Filter,Base.Fix2,ComposedFunction} &&
             any(closure, T.parameters)
 end
+# Julia 1.14 names the temporaries of lowering `tmp` and the keyword arguments that it collects `kws`: in Julia 1.13, they
+# have no name
+const NEW_LOWERING = VERSION >= v"1.14-"
+lowered(nm) = NEW_LOWERING && nm in ("tmp", "kws")
 # Julia 1.14 added the field `ssadef` to `VarState`
 function varstate(@nospecialize(t))
     fieldcount(CC.VarState) == 2 ? CC.VarState(t, false) :
@@ -116,7 +120,8 @@ function visit(@nospecialize(sig))
             for (i, T0) in enumerate(something(ci.slottypes, []))
                 T = CC.widenconst(T0)
                 nm = string(ci.slotnames[i])
-                (i == 1 || isempty(nm) || startswith(nm, '#') || startswith(nm, '@')) &&
+                (i == 1 || isempty(nm) || startswith(nm, '#') || startswith(nm, '@') ||
+                 lowered(nm)) &&
                     continue
                 k = (f, Int(m.line), string(m.name), nm)
                 vars[k] = haskey(vars, k) ? Union{vars[k],T} : T
@@ -179,7 +184,7 @@ foreach(e -> visit(Tuple{typeof(e[1]),e[2].parameters...}), ENTRIES)
 
 # function => variables
 allowed(pairs...) = Dict{String,Set{String}}(k => Set(split(v)) for (k, v) in pairs)
-const ALLOWED = merge(
+const ALLOWED = mergewith(union,
     # 1. Where a type, a function or a constant of the differentiated program gets its wrapper, or is looked at
     allowed("TypeRef" => "T", "FuncRef" => "f", "Constant" => "value",
         "Operand" => "x", "_operands" => "xs",
@@ -232,7 +237,21 @@ const ALLOWED = merge(
         "_lift_block!" => "G RT T inner s slots st tail",
         "_nested_return" => "st", "_take_after!" => "t tail", "_root_block" => "p",
         "_shift_getfields!" => "st", "_is_getfield_callee" => "f", "_set_parents!" => "op", "_child_blocks" => "op",
-        "_walk_child_blocks" => "op"))
+        "_walk_child_blocks" => "op"),
+    # 7. Julia 1.14 no longer infers that `Core.Typeof` gives a type
+    NEW_LOWERING ?
+    allowed("is_enzyme_inactive" => "FT", "has_enzyme_rule" => "FT",
+        "has_enzyme_forward_rule" => "FT", "has_chainrule" => "FT", "has_frule" => "FT") :
+    allowed())
+# Exceptions that Julia 1.14 does not need: it infers these types better
+const ONLY_113 = NEW_LOWERING ?
+                 [
+    "_child_closure => tt", "_position_of_parameter => tv", "_valtype", "_field_types"] :
+                 String[]
+# Calls with too many methods to visit them all, beyond `getproperty` and `isempty`: in Julia 1.14, on values of the
+# temporaries of lowering
+const UNVISITED = NEW_LOWERING ? (getproperty, isempty, getindex, length, isassigned) :
+                  (getproperty, isempty)
 # 6. The boundary with open code, in the last section of `src/static.jl`
 const BOUNDARY = Set(split("_activity _among _closure _construct _convert _eltype _error_string _extract_type _field_types _fieldnames \
     _function_name _has_inactive_rule _inactive _is_registered_chainrule _is_type_below _is_type_kind _keytype _known_global _map_types _params \
@@ -256,7 +275,7 @@ end
     @test filter(x -> !(first(split(x, "::")) in ALLOWED_FIELDS), fields) == String[]
     @test sort!(collect(silent)) == String[]
     # Nothing escapes the visit, except reading an open value
-    @test issubset(unvisited, (getproperty, isempty))
+    @test issubset(unvisited, UNVISITED)
     # No exception is out of date
     used = Set((f, base_name(name), nm)
     for ((f, _, name, nm), T) in vars if !closed(T))
@@ -264,7 +283,7 @@ end
               for (f, vs) in ALLOWED for v in vs if !any(u -> u[2:3] == (f, v), used)]
     append!(unused, filter(b -> !any(u -> u[1:2] == ("static.jl", b), used), BOUNDARY))
     append!(unused, setdiff(ALLOWED_FIELDS, first.(split.(fields, "::"))))
-    @test unused == String[]
+    @test setdiff(unused, ONLY_113) == String[]
 end
 
 end
