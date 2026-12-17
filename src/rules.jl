@@ -371,7 +371,8 @@ function has_chainrule(f::FuncRef, argtypes::TypeRef, config::IRDiffConfig;
         user_only::Bool = false)::Bool
     is_imported_chainrule(f, argtypes) && return true
     config.chainrules_fallback || return false
-    skip_chainrules = user_only
+    # The functions that IRDiff differentiates itself, such as `fill!`: the rules of ChainRules.jl do not replace it
+    skip_chainrules = user_only || _has_known_targets(f)
 
     ts = _type_list(argtypes.type)
     FT = Core.Typeof(f.f)
