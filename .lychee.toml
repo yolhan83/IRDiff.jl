@@ -3,7 +3,8 @@ exclude = [
   "@[Cc]ite.*",
   "^https://github.com/.*/releases/tag/v.*$",
   "^https://doi.org/FIXME$",
-  "^https://yolhan83.github.io/IRDiff.jl/stable/?$",
+  # The site of the documentation exists once it is deployed, and Documenter checks its links
+  "^https://yolhan83.github.io/IRDiff.jl/",
 
   "zenodo.org/badge/DOI/FIXME$"
 ]
