@@ -1,0 +1,9 @@
+[deps]
+AbstractTrees = "1520ce14-60c1-5f80-bbc7-55ef81b5835c"
+SnoopCompile = "aa65fe97-06da-5843-b5b1-d5d13cad87d2"
+SnoopCompileCore = "e2b509da-e806-4183-be48-004708413034"
+
+[compat]
+AbstractTrees = "0.4"
+SnoopCompile = "3"
+SnoopCompileCore = "3"

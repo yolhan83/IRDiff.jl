@@ -2242,6 +2242,12 @@ end
  7. Reductions (`sum`, `prod`, `maximum`, `minimum`, `mapreduce`, `extrema`)
 =============================================================================#
 
+@inline function _batch_dual_init(::Val{B}, nt::NamedTuple) where {B}
+    (haskey(nt, :init) && nt.init isa AbstractFloat) || return nt
+    z = zero(nt.init)
+    return merge(nt, (init = _BatchDual{B,typeof(z)}(nt.init, ntuple(_ -> z, Val(B))),))
+end
+
 @inline function _jvp_mapreduce_batch(
         ::Val{B}, f, df, op, x, dx, nt::NamedTuple) where {B}
     if df === nothing && !is_gpu_array(x) && !_has_batch_host_array(dx)
@@ -2251,6 +2257,9 @@ end
         T = Base.promote_op(k, _bc_eltype(x), map(_bc_eltype, bops)...)
         if T <: _BatchDualResult && T !== Union{}
             bc = Base.Broadcast.instantiate(Base.Broadcast.broadcasted(k, x, bops...))
+            # Base types the result of a reduction after `init`, and `FastMath` operators have no dual method
+            op = _plain_op(op)
+            nt = _batch_dual_init(Val(B), nt)
             if haskey(nt, :dims) && !(nt.dims isa Colon)
                 rs = mapreduce(identity, op, Base.Broadcast.materialize(bc); nt...)
                 y = map(_bdual_val, rs)

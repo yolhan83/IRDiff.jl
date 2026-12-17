@@ -161,6 +161,7 @@ function compile_ad_plan_by_type(
         fwds_mc,
         rev_mc,
         tape_layout,
+        TypeRef(sci_fwd.argtypes[2]), # first argument after the closure itself
         analysis.ret_activity,
         ret_type,
         has_overwrites
@@ -184,7 +185,7 @@ function get_or_compile_plan(
 )::CompiledADPlan
     full_acts = _normalize_activities(f, argtypes, activities)
     tt = Tuple{Core.Typeof(f),argtypes.parameters...}
-    numbers = number_types(tt)
+    numbers = _cached_number_types(tt, world).type
     if numbers !== Union{}
         config = IRDiffConfig(
             config.checkpointing, config.chainrules_fallback, config.verify_ir,
@@ -267,7 +268,7 @@ function prepare_ad(
     plan = get_or_compile_plan(raw_f, argtypes, full_acts, config)
     all_wrapped = (f, args...)
     shadows = ntuple(i -> _make_arg_shadow(all_wrapped[i], plan.activities[i]), N)
-    tape = allocate_tape(plan.tape_layout)
+    tape = _empty_tape(plan.tape_type.type)
     prep = inplace ? ADPrep(plan, shadows, tape, Val(true)) :
            ADPrep(plan, shadows, tape, Val(false))
     return _STATIC_PREPARATION[] ? static_prep(prep) : prep

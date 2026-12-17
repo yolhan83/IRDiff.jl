@@ -529,6 +529,7 @@ struct CompiledADPlan{F,R,TL,Act<:Tuple} <: AbstractReverseADPlan
     fwds_mc::F                 # MistyClosure
     rev_mc::R                  # MistyClosure
     tape_layout::TL            # TapeLayout
+    tape_type::TypeRef
     ret_activity::ActivityKind
     ret_type::TypeRef
     has_overwrites::Bool

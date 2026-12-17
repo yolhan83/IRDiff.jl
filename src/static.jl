@@ -43,6 +43,7 @@ Base.getindex(::Type{TypeList}, @nospecialize(Ts...)) = TypeList(Ts)
 Base.size(ts::TypeList) = size(ts.refs)
 Base.IndexStyle(::Type{TypeList}) = IndexLinear()
 Base.getindex(ts::TypeList, i::Int) = ts.refs[i]
+Base.getindex(ts::TypeList, r::UnitRange{Int}) = TypeList(ts.refs[r])
 Base.getindex(ts::TypeList, r::AbstractVector{Int}) = TypeList(ts.refs[r])
 Base.copy(ts::TypeList) = TypeList(copy(ts.refs))
 function Base.setindex!(ts::TypeList, @nospecialize(T), i::Int)

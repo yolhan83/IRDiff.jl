@@ -11,6 +11,10 @@ Reverse mode computes the gradient of a function that returns a number, whatever
 propagates one or several directions in a single pass (chunks of up to 12 by default, configurable with
 `AutoIRDiffForward(; chunksize = ...)`): prefer it for few inputs or tall Jacobians.
 
+For dense Julia arrays of `Float32` or `Float64`, `DI.gradient` with `AutoIRDiffForward()` uses
+the same batch size as `DI.jacobian`. A prepared gradient reuses one seed array per direction
+in a batch. Use `chunksize = 1` to process one direction at a time and minimize scratch space.
+
 ```@example start
 f(x) = sum(abs2, x) + x[1] * x[2]
 x = [1.0, 2.0, 3.0]

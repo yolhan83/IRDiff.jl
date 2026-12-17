@@ -539,6 +539,99 @@ function DI.threshold_batchsize(backend::IRDiff.AutoIRDiffForward, B::Integer)
         backend.enzyme_rules, backend.chainrules_warn)
 end
 
+# DI's generic gradient uses a pullback with one pushforward per coordinate.
+# Reuse B dense basis vectors across batches, keeping scratch space linear in n.
+struct IRDiffForwardGradientPrep{SIG,P,S<:Tuple} <: DI.GradientPrep{SIG}
+    _sig::Val{SIG}
+    pushforward_prep::P
+    seeds::S
+    # Offset of the batch whose seeds are set, or -1: a call that threw leaves them set. No `try`/`finally`, which
+    # IRDiff cannot differentiate (forward over forward)
+    pending::Base.RefValue{Int}
+end
+
+function DI.prepare_gradient_nokwarg(strict::Val, f::F, backend::IRDiff.AutoIRDiffForward,
+        x::Array{T}, contexts::Vararg{DI.Context,C}) where {F,T<:Union{Float32,Float64},C}
+    sig = DI.signature(f, backend, x, contexts...; strict)
+    settings = DI.pick_batchsize(backend, length(x))
+    seeds = _gradient_seeds(settings, x)
+    p = DI.prepare_pushforward_nokwarg(strict, f, backend, x, seeds, contexts...)
+    return IRDiffForwardGradientPrep(sig, p, seeds, Ref(-1))
+end
+
+function _gradient_seeds(::DI.BatchSizeSettings{B}, x) where {B}
+    ntuple(_ -> zeros(eltype(x), size(x)), Val(B))
+end
+
+function _set_seeds!(seeds::NTuple{B}, offset::Int, v) where {B}
+    for i in 1:min(B, length(first(seeds)) - offset)
+        seeds[i][offset + i] = v
+    end
+    return nothing
+end
+
+function _gradient_batch(f::F, p, backend, x, seeds::NTuple{B}, offset, ctx,
+        pending::Base.RefValue{Int}) where {F,B}
+    _set_seeds!(seeds, offset, one(eltype(x)))
+    pending[] = offset
+    r = DI.value_and_pushforward(f, p, backend, x, seeds, ctx...)
+    _set_seeds!(seeds, offset, zero(eltype(x)))
+    pending[] = -1
+    return r
+end
+
+function _forward_gradient(
+        f::F, dest, prep::IRDiffForwardGradientPrep, backend, x, ctx) where {F}
+    DI.check_prep(f, prep, backend, x, ctx...)
+    seeds = prep.seeds
+    axes(first(seeds)) == axes(x) || throw(DimensionMismatch("input size changed"))
+    # Seeds left by a call that threw
+    if prep.pending[] >= 0
+        _set_seeds!(seeds, prep.pending[], zero(eltype(x)))
+        prep.pending[] = -1
+    end
+    dest === nothing || axes(dest) == axes(x) || throw(DimensionMismatch("gradient size"))
+    if isempty(x)
+        y = f(x, _unwrap_contexts(ctx...)...)
+        return y, dest === nothing ? similar(x, typeof(y)) : dest
+    end
+    # Later batches still need the original point.
+    if dest !== nothing && Base.mightalias(dest, x)
+        x = copy(x)
+    end
+    p = prep.pushforward_prep
+    B = length(seeds)
+    y, dy = _gradient_batch(f, p, backend, x, seeds, 0, ctx, prep.pending)
+    grad = dest === nothing ? similar(x, typeof(first(dy))) : dest
+    for i in 1:min(B, length(x))
+        grad[i] = dy[i]
+    end
+    for offset in B:B:(length(x) - 1)
+        _, batch = _gradient_batch(f, p, backend, x, seeds, offset, ctx, prep.pending)
+        for i in 1:min(B, length(x) - offset)
+            grad[offset + i] = batch[i]
+        end
+    end
+    return y, grad
+end
+
+function DI.value_and_gradient(f::F, prep::IRDiffForwardGradientPrep,
+        backend::IRDiff.AutoIRDiffForward, x, ctx::Vararg{DI.Context,C}) where {F,C}
+    return _forward_gradient(f, nothing, prep, backend, x, ctx)
+end
+function DI.value_and_gradient!(f::F, grad, prep::IRDiffForwardGradientPrep,
+        backend::IRDiff.AutoIRDiffForward, x, ctx::Vararg{DI.Context,C}) where {F,C}
+    return _forward_gradient(f, grad, prep, backend, x, ctx)
+end
+function DI.gradient(f::F, prep::IRDiffForwardGradientPrep,
+        backend::IRDiff.AutoIRDiffForward, x, ctx::Vararg{DI.Context,C}) where {F,C}
+    return DI.value_and_gradient(f, prep, backend, x, ctx...)[2]
+end
+function DI.gradient!(f::F, grad, prep::IRDiffForwardGradientPrep,
+        backend::IRDiff.AutoIRDiffForward, x, ctx::Vararg{DI.Context,C}) where {F,C}
+    return DI.value_and_gradient!(f, grad, prep, backend, x, ctx...)[2]
+end
+
 # Contexts which `f` may write into come with a tangent buffer, the others have no tangent
 @inline _forward_context(c::DI.Context) = IRDiff.EnzymeCore.Const(DI.unwrap(c))
 @inline _forward_context(c::Union{DI.Cache,DI.ConstantOrCache}) = DI.unwrap(c)

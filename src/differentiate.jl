@@ -137,57 +137,30 @@ Type-stable accumulation of cotangent `dy` into field `F` of an immutable struct
 @inline @generated function accum_field_tangent(
         cur::C, ::Val{F}, dy::D, ::Type{S}) where {
         C,F,D,S}
-    if S <: Tuple
-        idx = F isa Integer ? Int(F) : 1
-        N = fieldcount(S)
-        if C === Nothing
-            args = [i == idx ? :(dy) : :(zero_rgrad($(fieldtype(S, i)))) for i in 1:N]
-        else
-            args = [i == idx ? :(accumulate_tangent(getfield(cur, $i), dy)) :
-                    :(getfield(cur, $i)) for i in 1:N]
-        end
-        return Expr(:tuple, args...)
-    elseif S <: NamedTuple
-        names = fieldnames(S)
-        idx = F isa Symbol ? findfirst(==(F), names) : Int(F)
-        N = length(names)
-        if C === Nothing
-            args = [i == idx ? :(dy) : :(zero_rgrad($(fieldtype(S, i)))) for i in 1:N]
-        else
-            args = [i == idx ? :(accumulate_tangent(getfield(cur, $i), dy)) :
-                    :(getfield(cur, $i)) for i in 1:N]
-        end
-        return :(NamedTuple{$names}($(Expr(:tuple, args...))))
-    elseif isstructtype(S) && !ismutabletype(S)
-        names = fieldnames(S)
-        idx = F isa Symbol ? findfirst(==(F), names) : Int(F)
-        N = length(names)
-        if C === Nothing
-            args = [i == idx ? :(dy) : :(zero_rgrad($(fieldtype(S, i)))) for i in 1:N]
-            all_match = all(
-                i -> (i == idx ? D : cotangent_type(fieldtype(S, i))) <: fieldtype(S, i),
-                1:N)
-            if all_match
-                return Expr(:new, S, args...)
-            else
-                return :(NamedTuple{$names}($(Expr(:tuple, args...))))
-            end
-        elseif C === S
-            args = [i == idx ? :(accumulate_tangent(getfield(cur, $i), dy)) :
-                    :(getfield(cur, $i)) for i in 1:N]
-            if D <: fieldtype(S, idx)
-                return Expr(:new, S, args...)
-            else
-                return :(NamedTuple{$names}($(Expr(:tuple, args...))))
+    (isstructtype(S) && !ismutabletype(S)) || return :(cur)
+    names = fieldnames(S)
+    idx = S <: Tuple ? (F isa Integer ? Int(F) : 1) :
+          (F isa Symbol ? Base.fieldindex(S, F) : Int(F))
+    args = Any[]
+    all_match = true
+    for i in 1:fieldcount(S)
+        if i == idx
+            push!(args, C === Nothing ? :dy : :(accumulate_tangent(getfield(cur, $i), dy)))
+            all_match &= D <: fieldtype(S, i)
+        elseif C === Nothing
+            push!(args, :(zero_rgrad($(fieldtype(S, i)))))
+            if !(S <: Union{Tuple,NamedTuple})
+                all_match &= cotangent_type(fieldtype(S, i)) <: fieldtype(S, i)
             end
         else
-            args = [i == idx ? :(accumulate_tangent(getfield(cur, $i), dy)) :
-                    :(getfield(cur, $i)) for i in 1:N]
-            return :(NamedTuple{$names}($(Expr(:tuple, args...))))
+            push!(args, :(getfield(cur, $i)))
         end
-    else
-        return :(cur)
     end
+    S <: Tuple && return Expr(:tuple, args...)
+    if !(S <: NamedTuple) && (C === Nothing || C === S) && all_match
+        return Expr(:new, S, args...)
+    end
+    return :(NamedTuple{$names}($(Expr(:tuple, args...))))
 end
 
 #=============================================================================
@@ -2118,6 +2091,29 @@ function _return_annotation(
            EnzymeCore.Const{typ.type}
 end
 
+# Use the callee selected by inference for an invoke. For a call, look up the
+# matching method in the plan's world only when a dual argument needs the check.
+function _calls_number_method(call::CallParts, args::TypeRef, numbers::TypeRef, world::UInt)
+    numbers.type === Union{} && return false
+    owner = nothing
+    for arg in _params_from(args.type, 1)
+        arg.type isa DataType && arg.type <: numbers.type || continue
+        if owner === nothing
+            mi = call.mi
+            if mi isa Core.CodeInstance
+                mi = mi.def::Core.MethodInstance
+            end
+            if mi === nothing
+                mi = resolve_method_instance(
+                    Tuple{Core.Typeof(call.fn.f),_params(args.type)...}, world)
+            end
+            owner = (mi.def::Method).module
+        end
+        parentmodule(arg.type::DataType) === owner && return true
+    end
+    return false
+end
+
 function _differentiate_block_fwd!(
         ctx::DiffContext,
         fwd_b::SCIBuilder,
@@ -2789,13 +2785,7 @@ function _differentiate_block_fwd!(
             # Recursive differentiation via child CompiledADPlan
             callees = _called_values(fn, fn_raw, args)
             numbers = TypeRef(ctx.config.numbers.type)
-            if numbers.type !== Union{} &&
-               any((T) -> T.type <: numbers.type, _params_from(call_argtypes.type, 1)) &&
-               any(
-                   (T) -> T.type isa DataType && T.type <: numbers.type &&
-                              parentmodule(T.type) ===
-                              parentmodule(fn.f, call_argtypes.type),
-                   _params_from(call_argtypes.type, 1))
+            if _calls_number_method(call, call_argtypes, numbers, ctx.world)
                 throw(ArgumentError("IRDiff reverse mode has no rule for `$(fn.f)` with arguments \
                     $(call_argtypes.type). Define a `ChainRulesCore.rrule` for it."))
             end
@@ -2806,7 +2796,7 @@ function _differentiate_block_fwd!(
                 Tuple(_orig_activity(a, ctx.analysis) for a in callees),
                 _with_aliasing(ctx.config, idx in ctx.analysis.aliased_calls); world = ctx.world)
             _put!(ctx.sub_plan_cache, idx, child_plan)
-            sub_t = TypeRef(tape_type(child_plan.tape_layout))
+            sub_t = child_plan.tape_type
             slot = add_slot!(fwd_b.tape_layout, sub_t, :sub_tape)
             ctx.rule_tape_slots[idx] = TypedIndex(slot, sub_t.type)
             stk = emit_get_stack!(fwd_b, fwd_block, slot, sub_t)

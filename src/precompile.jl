@@ -25,6 +25,7 @@ function while_loop(x)
 end
 broadcast(x) = sum(sin.(x) .* x .+ 1)
 linear(x) = sum((x * x') * x)
+squared_norm(x) = sum(abs2, tanh.(x))
 function in_place!(y, x)
     for i in eachindex(y)
         y[i] = 2 * x[i]
@@ -56,7 +57,8 @@ end # module
             execute_ad!(prep, 1.0, f, x)
             pushforward(f, x, x)
         end
-        for (f, y) in ((W.dict, x), (W.broadcast, big.(x)), (W.loop, big.(x)))
+        for (f, y) in (
+            (W.dict, x), (W.squared_norm, x), (W.broadcast, big.(x)), (W.loop, big.(x)))
             prep = prepare_ad(f, y)
             execute_ad!(prep, one(eltype(y)), f, y)
         end

@@ -764,3 +764,27 @@ end
         @test DI.gradient(f, b, x) ≈ grad(central_fdm(5, 1), f, x)[1]
     end
 end
+
+# A change to a callee must invalidate the parent even when its own method
+# and signature did not change.
+_dependency_child(x::Real) = x * x
+_dependency_parent(v) = _dependency_child(v[1]) + v[2]
+
+@testset "Inference dependencies and generated adjoints" begin
+    x = [2.0, 3.0]
+    p = IRDiff.prepare_gradient(_dependency_parent, x)
+    @test IRDiff.gradient(p, _dependency_parent, x) == [4.0, 1.0]
+    @test IRDiff.is_plan_valid(p.plan)
+    @eval _dependency_child(x::Float64) = x * x * x
+    @test !Base.invokelatest(IRDiff.is_plan_valid, p.plan)
+    @test Base.invokelatest(IRDiff.gradient, _dependency_parent, x) == [12.0, 1.0]
+
+    for (T, k, expected) in ((Tuple{Float64,Float64}, 2, (0.0, 3.0)),
+        (NamedTuple{(:a, :b),Tuple{Float64,Float64}}, :b, (a = 0.0, b = 3.0)))
+        v = IRDiff.accum_field_tangent(nothing, Val(k), 3.0, T)
+        @test v === expected
+        @test IRDiff.accum_field_tangent(v, Val(k), 0.0, T) === expected
+    end
+    loss(v) = sum(sin.(v) .* v .+ v)
+    @test IRDiff.gradient(loss, x) ≈ sin.(x) .+ x .* cos.(x) .+ 1
+end

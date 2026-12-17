@@ -36,6 +36,8 @@ CL.global_logger(DropOldHVP(CL.global_logger()))
  Helper types & custom rule functions (defined at top-level for compilation)
 =============================================================================#
 
+struct CacheTestNumber <: Real end
+
 struct Point2D
     x::Float64
     y::Float64
@@ -244,6 +246,14 @@ else
             @test n1 == n2
             @test p_small.plan === p_large.plan
             @test IRDiff.is_plan_valid(p_small.plan)
+            @test p_small.tape !== p_large.tape || isempty(p_small.plan.tape_layout.slots)
+            tt = Tuple{Vector{CacheTestNumber}}
+            world = Base.get_world_counter()
+            @test IRDiff._cached_number_types(tt, world).type === CacheTestNumber
+            @eval EnzymeCore.EnzymeRules.inactive_type(::Type{CacheTestNumber}) = true
+            @test IRDiff._cached_number_types(tt, Base.get_world_counter()).type === Union{}
+            clear_plan_cache!()
+            @test isempty(IRDiff._NUMBER_TYPES)
 
             # Thread-safety: share immutable CompiledADPlan across separate ADPreps
             function f_ts(v::Vector{Float64})

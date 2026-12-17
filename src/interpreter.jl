@@ -535,15 +535,51 @@ function _unpack_vararg!(ir::CC.IRCode, tt::TypeRef, n_fixed::Int)
     return CC.compact!(ir)
 end
 
-"""
-    capture_structured_ir_by_type(tt, config; world) -> (mi, sci, ret_type)
+# An extension of AbstractInterpreter can invalidate the optimizer, and new
+# numeric methods can invalidate IRStructurizer. Keep those dependencies out
+# of the recursive AD transforms. Pin only our own single-method entry points.
+# Loading a Method from a Ref prevents constant propagation through invoke,
+# while the calls inside each entry still use the caller's world.
+function _dependency_entry(interp::IRDiffInterpreter, mi::Core.MethodInstance)
+    return CC.typeinf_ext_toplevel(interp, mi, CC.SOURCE_MODE_NOT_REQUIRED)
+end
+function _ir_entry(interp::IRDiffInterpreter, mi::Core.MethodInstance)
+    return CC.typeinf_ircode(interp, mi, nothing)
+end
+function _struct_entry(ir::IRCode)
+    return IRStructurizer.StructuredIRCode(ir; validate = true, promote = true)
+end
+const _DEPENDENCY_METHOD = Ref(only(methods(_dependency_entry)))
+const _IR_METHOD = Ref(only(methods(_ir_entry)))
+const _STRUCT_METHOD = Ref(only(methods(_struct_entry)))
 
-Same as `capture_structured_ir`, for a full call signature `Tuple{typeof(f), argtypes...}`
-(`f` itself may only be known by its type, e.g. a closure built inside the differentiated code).
-"""
+# Other interpreters can invalidate these independent specializations after
+# package precompilation. Overlap their compilation on the first capture only.
+# Keep the cost in preparation, and never reserve a thread during execution.
+const _warm_compiler = Base.OncePerProcess{Nothing}() do
+    if Threads.nthreads() > 1
+        @sync begin
+            Threads.@spawn precompile(CC.typeinf_local,
+                (IRDiffInterpreter, CC.InferenceState, CC.CurrentState))
+            Threads.@spawn precompile(_struct_entry, (IRCode,))
+            precompile(_ir_entry, (IRDiffInterpreter, Core.MethodInstance))
+        end
+    end
+    return nothing
+end
+
+# SOURCE_MODE_NOT_REQUIRED needs only a dependency valid for this owner and
+# world. A cache hit needs no new compiler invocation or executable code.
+function _infer_dependency(interp::IRDiffInterpreter, mi::Core.MethodInstance)
+    ci = CC.get(CC.code_cache(interp), mi, nothing)
+    ci isa Core.CodeInstance && return ci
+    return invoke(_dependency_entry, _DEPENDENCY_METHOD[],
+        interp, mi)::Union{Nothing,Core.CodeInstance}
+end
+
 function _track_code_instance!(mi::Core.MethodInstance, interp::IRDiffInterpreter)
     mi.def isa Method || return nothing
-    ci = CC.typeinf_ext_toplevel(interp, mi, CC.SOURCE_MODE_NOT_REQUIRED)
+    ci = _infer_dependency(interp, mi)
     if ci isa Core.CodeInstance
         stack = _ci_stack()
         isempty(stack) || _push_ci!(stack[end], ci)
@@ -551,6 +587,12 @@ function _track_code_instance!(mi::Core.MethodInstance, interp::IRDiffInterprete
     return ci
 end
 
+"""
+    capture_structured_ir_by_type(tt, config; world) -> (mi, sci, ret_type)
+
+Same as `capture_structured_ir`, for a full call signature `Tuple{typeof(f), argtypes...}`
+(`f` itself may only be known by its type, e.g. a closure built inside the differentiated code).
+"""
 function capture_structured_ir_by_type(
         @nospecialize(tt::Type{<:Tuple}),
         config::IRDiffConfig = IRDiffConfig();
@@ -565,13 +607,15 @@ function capture_structured_ir_by_type(
         return (mi, sci, R)
     end
     interp = IRDiffInterpreter(config; world = world)
-    res = Base.code_ircode_by_type(tt; world = world, interp = interp)
-    if isempty(res)
+    # Resolve once: the IR and the tracked dependency must use the same specialization.
+    _warm_compiler()
+    ir, inferred = invoke(
+        _ir_entry, _IR_METHOD[], interp, mi)::Tuple{Union{Nothing,IRCode},Type}
+    if ir === nothing
         throw(IRDiffStructurizationError(
-            f.f, argtypes, "code_ircode_by_type returned empty result", String[]))
+            f.f, argtypes, "typeinf_ircode returned no IR", String[]))
     end
     _track_code_instance!(mi, interp)
-    ir::CC.IRCode, inferred = only(res)::Pair
     _resolve_const_partitions!(ir)
     mi.def isa Method && _resolve_static_parameters!(ir, mi.def)
     def = mi.def
@@ -579,13 +623,13 @@ function capture_structured_ir_by_type(
         ir = _unpack_vararg!(ir, TypeRef(tt), Int(def.nargs) - 1)
     end
     sci = try
-        IRStructurizer.StructuredIRCode(ir; validate = true, promote = true)
+        invoke(_struct_entry, _STRUCT_METHOD[], ir)::StructuredIRCode
     catch e
         locs = _collect_ir_locations(ir)
         throw(IRDiffStructurizationError(
             f.f, argtypes, _error_string(e), locs))
     end
     # Each return must end the code that runs (see `early_returns.jl`)
-    _lift_nested_returns!(sci, widen_type(inferred))
-    return (mi, sci, TypeRef(widen_type(inferred)))
+    _lift_nested_returns!(sci, inferred)
+    return (mi, sci, TypeRef(inferred))
 end

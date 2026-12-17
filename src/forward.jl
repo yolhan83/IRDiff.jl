@@ -946,6 +946,9 @@ function _forward_new!(
     return nothing
 end
 
+# They only read and return an integer, which has no derivative (`objectid` in `Base.mightalias`)
+const _INTEGER_FOREIGN_CALLS = (:jl_object_id, :jl_type_hash, :memcmp)
+
 const _MEMORY_COPY_CALLS = (
     :memmove, :memcpy, :jl_genericmemory_copyto, :jl_genericmemory_copy_slice,
     :jl_genericmemory_copy)
@@ -1008,6 +1011,7 @@ function _forward_foreigncall!(
         b::FwdBuilder, e::FwdEnv, idx::Int, stmt::Expr, typ::TypeRef, block::Block)
     ssa = SSAValue(idx)
     if !(idx in b.dead) && !(_foreigncall_name(stmt) in _MEMORY_COPY_CALLS) &&
+       !(_foreigncall_name(stmt) in _INTEGER_FOREIGN_CALLS) &&
        any(a -> _raw(_tangent(e, a)) !== nothing, _operands(stmt.args))
         _emit_unsupported!(b, block, "the foreign call `$(_foreigncall_name(stmt))`")
     end
@@ -2112,7 +2116,7 @@ else
     end
 end
 
-function _is_reverse_preparation(@nospecialize(f), @nospecialize(argtypes))::Bool
+function _is_reverse_preparation(@nospecialize(f), argtypes::Vector{Any})::Bool
     if f === Core.kwcall && length(argtypes) >= 3
         g = _constant_value(argtypes[3])
         g === nothing && return false

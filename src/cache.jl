@@ -2,6 +2,29 @@
 
 const _PLAN_CACHE_LOCK = ReentrantLock()
 
+# Only cache complete traversals. A recursive result depends on the fields already
+# visited, and the answer for a Real may change with a new inactive_type method.
+const _NUMBER_TYPES = IdDict{Type,Tuple{UInt,TypeRef}}()
+
+function _cached_number_types(@nospecialize(tt::Type), world::UInt)
+    lock(_PLAN_CACHE_LOCK)
+    try
+        entry = get(_NUMBER_TYPES, tt, nothing)
+        entry !== nothing && entry[1] == world && return entry[2]
+    finally
+        unlock(_PLAN_CACHE_LOCK)
+    end
+    # Reflection can call user code. Keep it outside the lock.
+    result = TypeRef(number_types(tt))
+    lock(_PLAN_CACHE_LOCK)
+    try
+        _NUMBER_TYPES[tt] = (world, result)
+    finally
+        unlock(_PLAN_CACHE_LOCK)
+    end
+    return result
+end
+
 # Every plan has its own type. Plans are stored in a box and looked up without closures, otherwise Julia compiles
 # `lock`, `setindex!`... again for each plan: this took longer than the differentiation itself.
 struct _CachedPlan
@@ -167,9 +190,8 @@ function store_plan!(
         @nospecialize(plan::CompiledADPlan),
         cis::Vector{Core.CodeInstance} = Core.CodeInstance[])
     if isempty(cis) && plan.mi.def isa Method
-        ci = CC.typeinf_ext_toplevel(
-            IRDiffInterpreter(plan.config; world = plan.world_age),
-            plan.mi, CC.SOURCE_MODE_NOT_REQUIRED)
+        ci = _infer_dependency(
+            IRDiffInterpreter(plan.config; world = plan.world_age), plan.mi)
         ci isa Core.CodeInstance && push!(cis, ci)
     end
     _store_plan!(
@@ -180,6 +202,7 @@ end
 function clear_plan_cache!()
     lock(_PLAN_CACHE_LOCK) do
         empty!(_PLAN_CACHE)
+        empty!(_NUMBER_TYPES)
         empty!(_FWD_PLAN_CACHE)
         empty!(_OPAQUE_PLAN_CACHE)
         for c in _OPAQUE_FAST_CACHES

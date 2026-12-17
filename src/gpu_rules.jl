@@ -766,7 +766,7 @@ end
         ::Val{I}, darg_ref, arg_ref, dargs::D, flat_args::A)::UInt64 where {
         I,D<:Tuple,A<:Tuple}
     N = fieldcount(A)
-    I > N && return UInt64(0)
+    (I::Int) > N && return UInt64(0)
     ex = :((getfield(dargs, $I) === darg_ref && getfield(flat_args, $I) === arg_ref) ?
            $(UInt64(1) << (I - 1)) : UInt64(0))
     for k in (I + 1):N
@@ -901,6 +901,13 @@ end
     return ok && _same_axes_all(ax, Base.tail(t))
 end
 
+struct _BCRef
+    kind::Symbol
+    index::Int
+    active::Bool
+    value::Union{Expr,Symbol}
+end
+
 @generated function _fused_pullback_kernel(
         k::_Fused{Tree,Fs}, ::Val{ActMask}, dy, args::Vararg{Any,N}) where {
         Tree,Fs,ActMask,N}
@@ -910,28 +917,28 @@ end
 
     # Post-order walk: emit forward SSA values for non-root internal nodes, track active subtrees
     node_counter = Ref(0)
-    node_info = Dict{Int,Tuple{Int,Vector{Any},Bool,Symbol}}() # nid => (fn_idx, child_refs, is_act, val_sym)
+    node_info = Dict{Int,Tuple{Int,Vector{_BCRef},Bool,Symbol}}()
     node_deriv = Dict{Int,Tuple{Symbol,Bool}}() # nid => (deriv_sym, is_singular) for fused unary nodes
     node_order = Int[]
 
-    function walk(t, is_root::Bool)
+    function walk(t, is_root::Bool)::_BCRef
         if t isa Int
-            return (:leaf, t, ActMask[t], :(getfield(args, $t)))
+            return _BCRef(:leaf, t, ActMask[t], :(getfield(args, $t)))
         end
-        fn_idx = t[1]
+        fn_idx = t[1]::Int
         children = Base.tail(t)
-        child_refs = Any[]
+        child_refs = _BCRef[]
         sub_act = false
         for c in children
-            r = walk(c, false)
+            r = walk(c, false)::_BCRef
             push!(child_refs, r)
-            sub_act |= r[3]
+            sub_act |= r.active
         end
         node_counter[] += 1
         nid = node_counter[]
         vsym = Symbol(:v_, nid)
         if !is_root
-            cvals = Any[r[4] for r in child_refs]
+            cvals = Union{Expr,Symbol}[r.value for r in child_refs]
             FT = fieldtype(Fs, fn_idx)
             if sub_act && length(cvals) == 1 && FT isa DataType &&
                Base.issingletontype(FT) &&
@@ -949,22 +956,22 @@ end
         end
         node_info[nid] = (fn_idx, child_refs, sub_act, vsym)
         push!(node_order, nid)
-        return (:node, nid, sub_act, vsym)
+        return _BCRef(:node, nid, sub_act, vsym)
     end
 
     root_ref = walk(Tree, true)
-    if root_ref[1] === :leaf
-        if ActMask[root_ref[2]]
-            leaf_grad[root_ref[2]] = :dy
+    if root_ref.kind === :leaf
+        if ActMask[root_ref.index]
+            leaf_grad[root_ref.index] = :dy
         end
     else
-        root_nid = root_ref[2]
+        root_nid = root_ref.index
         d_syms = Dict{Int,Symbol}(root_nid => :dy)
         for nid in reverse(node_order)
             fn_idx, child_refs, sub_act, _ = node_info[nid]
             sub_act || continue
             dsym = d_syms[nid]
-            cvals = Any[r[4] for r in child_refs]
+            cvals = Union{Expr,Symbol}[r.value for r in child_refs]
             if haskey(node_deriv, nid)
                 dfsym, is_sing = node_deriv[nid]
                 r = child_refs[1]
@@ -976,23 +983,23 @@ end
                 else
                     push!(rev_stmts, :($ck_sym = conj($dfsym) * $dsym))
                 end
-                if r[1] === :node
-                    d_syms[r[2]] = ck_sym
+                if r.kind === :node
+                    d_syms[r.index] = ck_sym
                 else
-                    leaf_grad[r[2]] = ck_sym
+                    leaf_grad[r.index] = ck_sym
                 end
             else
                 gsym = Symbol(:g_, nid)
                 push!(rev_stmts,
                     :($gsym = _node_pullback(getfield(fs, $fn_idx), $dsym, $(cvals...))))
                 for (k_i, r) in enumerate(child_refs)
-                    r[3] || continue
+                    r.active || continue
                     ck_sym = Symbol(:d_, nid, :_, k_i)
                     push!(rev_stmts, :($ck_sym = getfield($gsym, $k_i)))
-                    if r[1] === :node
-                        d_syms[r[2]] = ck_sym
+                    if r.kind === :node
+                        d_syms[r.index] = ck_sym
                     else
-                        leaf_grad[r[2]] = ck_sym
+                        leaf_grad[r.index] = ck_sym
                     end
                 end
             end

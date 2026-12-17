@@ -321,6 +321,44 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
               AutoIRDiffForward(Val(false), 3)
     end
 
+    @testset "Dense forward gradients" begin
+        loss(x, a) = a * sum(abs2, x)
+        function check_gradient(p, b, x, c)
+            g = similar(x)
+            y, result = @inferred DI.value_and_gradient!(loss, g, p, b, x, c)
+            @test result === g
+            @test y ≈ loss(x, DI.unwrap(c))
+            @test g ≈ (2 * DI.unwrap(c)) .* x
+            @test (@inferred DI.gradient(loss, p, b, -x, c)) ≈ -g
+            @test DI.value_and_gradient(loss, p, b, x, c) == (y, g)
+            @test DI.gradient!(loss, g, p, b, x, c) === g
+            @test (@allocated DI.gradient!(loss, g, p, b, x, c)) == 0
+            z = copy(x)
+            @test DI.gradient!(loss, z, p, b, z, c) ≈ g
+        end
+        for (x, b) in ((randn(10), chunk4_backend), (randn(Float32, 3, 5), auto_backend),
+            (randn(3), single_backend), (Float64[], auto_backend))
+            c = DI.Constant(eltype(x)(1.5))
+            p = DI.prepare_gradient(loss, b, x, c)
+            check_gradient(p, b, x, c)
+            @test_throws DimensionMismatch DI.gradient(
+                loss, p, b, similar(x, size(x) .+ 1), c)
+        end
+        # A call that throws leaves no seed set for the next one
+        thrower(x) = (x[1] > 100 && error("boom"); sum(abs2, x))
+        p = DI.prepare_gradient(thrower, chunk4_backend, [1.0, 2.0, 3.0])
+        @test_throws ErrorException DI.gradient(
+            thrower, p, chunk4_backend, [101.0, 2.0, 3.0])
+        @test DI.gradient(thrower, p, chunk4_backend, [1.0, 2.0, 3.0]) == [2.0, 4.0, 6.0]
+        # Second order with this gradient inside: forward over forward goes through it
+        h(x) = sum(abs2, sin.(x) .* x) + x[1] * x[2]^2
+        xh = [0.3, -1.2, 0.8, 1.5, -0.4]
+        for so in (SecondOrder(auto_backend, auto_backend),
+            SecondOrder(AutoIRDiff(), auto_backend))
+            @test DI.hessian(h, so, xh) ≈ ForwardDiff.hessian(h, xh)
+        end
+    end
+
     # -------------------------------------------------------------------------
     # 1. 1st-order batched pushforward (B = 1, 2, 4, 8)
     # -------------------------------------------------------------------------
