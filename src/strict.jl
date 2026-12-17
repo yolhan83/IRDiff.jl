@@ -2,7 +2,7 @@
  Strict check of the generated code
 
  With the environment variable `IRDIFF_STRICT` set to `warn`, `error` or `report`, every closure that IRDiff compiles is
- inspected after inference: a call resolved only when the program runs, a boxed variable or a jump to the latest world
+ inspected after inference: a call resolved only when the program runs, a used value of type Any, a boxed variable or a jump to the latest world
  (`invokelatest`) is reported. A job of the CI runs the tests with it and lists what it finds. It costs nothing when the variable is not set.
 =============================================================================#
 
@@ -20,14 +20,26 @@ function strict_report(oc::Core.OpaqueClosure)::Vector{String}
     results = Base.code_typed(oc, sig)
     isempty(results) && return ["no typed code"]
     ci = first(only(results))::Core.CodeInfo
-    for (i, st) in enumerate(ci.code)
+    # Only count values that are actually read. Statements without a result
+    # (including control flow) may also have an Any entry in ssavaluetypes.
+    reported = BitSet()
+    for st in ci.code
+        # gc_preserve_end consumes an opaque compiler token, not Julia data.
+        st isa Expr && st.head === :gc_preserve_end && continue
+        for ref in CC.userefs(st)
+            v = ref[]
+            if v isa SSAValue && ci.ssavaluetypes[v.id] === Any && !(v.id in reported)
+                push!(reported, v.id)
+                push!(found, "Any value %$(v.id)")
+            end
+        end
         st isa Expr || continue
         if st.head === :call
             # A builtin, or a closure of a known type (another plan), is called directly
             G = _strict_callee_type(st.args[1], ci)
             (G <: Union{Core.Builtin,Core.IntrinsicFunction} ||
-             (G <: Core.OpaqueClosure && isconcretetype(G))) && continue
-            push!(found, "dynamic call `$(_strict_show(st))`")
+             (G <: Core.OpaqueClosure && isconcretetype(G))) ||
+                push!(found, "dynamic call `$(_strict_show(st))`")
         elseif st.head === :new && st.args[1] === _BOX
             push!(found, "boxed variable")
         end
@@ -68,15 +80,14 @@ function check_strict(oc::Core.OpaqueClosure, kind::String, @nospecialize(tt))
     path = get(ENV, "IRDIFF_STRICT_REPORT", "")
     if !isempty(path)
         sig = replace(string(tt), '\t' => ' ', '\n' => ' ')
-        # No `do` block: a closure would capture these variables
         lock(_STRICT_REPORT_LOCK)
-        io = open(path, "a")
         try
-            for line in found
-                println(io, kind, '\t', sig, '\t', line)
+            open(path, "a") do io
+                for line in found
+                    println(io, kind, '\t', sig, '\t', line)
+                end
             end
         finally
-            close(io)
             unlock(_STRICT_REPORT_LOCK)
         end
     end

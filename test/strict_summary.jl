@@ -20,6 +20,7 @@ end
 function kindof(f)
     startswith(f, "dynamic call") ? "dynamic call" :
     startswith(f, "call resolved at run time") ? "invokelatest / forward_call" :
+    startswith(f, "Any value") ? "Any value" :
     startswith(f, "boxed variable") ? "boxed variable" : "other"
 end
 println("## ", title, "\n")

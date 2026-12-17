@@ -801,6 +801,15 @@ _audit_unstable(x) = (r = Ref{Any}(x[1]); r[] * x[2])
     @test isempty(IRDiff.strict_report(p.plan.rev_mc.oc))
     q = IRDiff.prepare_gradient(_audit_unstable, x)
     @test any(startswith("dynamic call"), IRDiff.strict_report(q.plan.rev_mc.oc))
+    read_any = Base.Experimental.@opaque (x::Vector{Any}) -> x[1]
+    @test any(startswith("Any value"), IRDiff.strict_report(read_any))
+    mktempdir() do dir
+        path = joinpath(dir, "strict.tsv")
+        withenv("IRDIFF_STRICT" => "report", "IRDIFF_STRICT_REPORT" => path) do
+            IRDiff.check_strict(read_any, "read", Tuple{Vector{Any}})
+            @test occursin("read\tTuple{Vector{Any}}\tAny value", read(path, String))
+        end
+    end
     withenv("IRDIFF_STRICT" => "error") do
         @test_throws "is not static" IRDiff.check_strict(
             q.plan.rev_mc.oc, "reverse plan", Tuple{
