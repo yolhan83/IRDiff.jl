@@ -1,0 +1,717 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><meta name="referrer" content="no-referrer"/><title>Performance · IRDiff.jl</title><meta name="title" content="Performance · IRDiff.jl"/><meta property="og:title" content="Performance · IRDiff.jl"/><meta property="twitter:title" content="Performance · IRDiff.jl"/><meta name="description" content="Documentation for IRDiff.jl."/><meta property="og:description" content="Documentation for IRDiff.jl."/><meta property="twitter:description" content="Documentation for IRDiff.jl."/><meta property="og:url" content="https://yolhan83.github.io/IRDiff.jl/performance/"/><meta property="twitter:url" content="https://yolhan83.github.io/IRDiff.jl/performance/"/><link rel="canonical" href="https://yolhan83.github.io/IRDiff.jl/performance/"/><script data-outdated-warner src="../assets/warner.js"></script><link href="https://cdnjs.cloudflare.com/ajax/libs/lato-font/3.0.0/css/lato-font.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/juliamono/0.63.2/juliamono.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/fontawesome.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/solid.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/brands.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.8/katex.min.css" rel="stylesheet" type="text/css"/><script>documenterBaseURL=".."</script><script src="https://cdnjs.cloudflare.com/ajax/libs/require.js/2.3.6/require.min.js" data-main="../assets/documenter.js"></script><script src="../search_index.js"></script><script src="../siteinfo.js"></script><script src="../../versions.js"></script><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/catppuccin-mocha.css" data-theme-name="catppuccin-mocha"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/catppuccin-macchiato.css" data-theme-name="catppuccin-macchiato"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/catppuccin-frappe.css" data-theme-name="catppuccin-frappe"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/catppuccin-latte.css" data-theme-name="catppuccin-latte"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/documenter-dark.css" data-theme-name="documenter-dark" data-theme-primary-dark/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/documenter-light.css" data-theme-name="documenter-light" data-theme-primary/><script src="../assets/themeswap.js"></script><link href="../assets/performance.css" rel="stylesheet" type="text/css"/><script src="../assets/performance.js"></script></head><body><div id="documenter"><nav class="docs-sidebar"><div class="docs-package-name"><span class="docs-autofit"><a href="../">IRDiff.jl</a></span></div><button class="docs-search-query input is-rounded is-small is-clickable my-2 mx-auto py-1 px-2" id="documenter-search-query">Search docs (Ctrl + /)</button><ul class="docs-menu"><li><a class="tocitem" href="../">Home</a></li><li class="is-active"><a class="tocitem" href>Performance</a><ul class="internal"><li><a class="tocitem" href="#Reading-the-numbers"><span>Reading the numbers</span></a></li><li><a class="tocitem" href="#Coverage"><span>Coverage</span></a></li><li><a class="tocitem" href="#What-is-timed"><span>What is timed</span></a></li><li><a class="tocitem" href="#Workloads"><span>Workloads</span></a></li><li><a class="tocitem" href="#Measurement-protocol"><span>Measurement protocol</span></a></li></ul></li><li><span class="tocitem">Tutorials</span><ul><li><a class="tocitem" href="../tutorials/getting_started/">Getting started</a></li><li><a class="tocitem" href="../tutorials/second_order_sparse/">Second order and sparsity</a></li><li><a class="tocitem" href="../tutorials/rules/">Rules</a></li><li><a class="tocitem" href="../tutorials/juliac/">Standalone binaries (juliac)</a></li></ul></li><li><span class="tocitem">Explanation</span><ul><li><a class="tocitem" href="../explanation/architecture/">Architecture</a></li><li><a class="tocitem" href="../explanation/limitations/">Limitations</a></li></ul></li><li><a class="tocitem" href="../reference/api/">API reference</a></li></ul><div class="docs-version-selector field has-addons"><div class="control"><span class="docs-label button is-static is-size-7">Version</span></div><div class="docs-selector control is-expanded"><div class="select is-fullwidth is-size-7"><select id="documenter-version-selector"></select></div></div></div></nav><div class="docs-main"><header class="docs-navbar"><a class="docs-sidebar-button docs-navbar-link fa-solid fa-bars is-hidden-desktop" id="documenter-sidebar-button" href="#"></a><nav class="breadcrumb"><ul class="is-hidden-mobile"><li class="is-active"><a href>Performance</a></li></ul><ul class="is-hidden-tablet"><li class="is-active"><a href>Performance</a></li></ul></nav><div class="docs-right"><a class="docs-navbar-link" href="https://github.com/yolhan83/IRDiff.jl" title="View the repository on GitHub"><span class="docs-icon fa-brands"></span><span class="docs-label is-hidden-touch">GitHub</span></a><a class="docs-navbar-link" href="https://github.com/yolhan83/IRDiff.jl/blob/main/docs/src/performance.md#" title="Edit source on GitHub"><span class="docs-icon fa-solid"></span></a><a class="docs-settings-button docs-navbar-link fa-solid fa-gear" id="documenter-settings-button" href="#" title="Settings"></a><a class="docs-article-toggle-button fa-solid fa-chevron-up" id="documenter-article-toggle-button" href="javascript:;" title="Collapse all docstrings"></a></div></header><article class="content" id="documenter-page"><h1 id="Performance"><a class="docs-heading-anchor" href="#Performance">Performance</a><a id="Performance-1"></a><a class="docs-heading-anchor-permalink" href="#Performance" title="Permalink"></a></h1><p>Compare prepared derivatives on the same inputs. <strong>Lower is better</strong> for every metric. Choose an operation or search for a workload. Select a column heading to sort. The highlight marks the lowest measured value in the row, including ties.</p><p><a href="../assets/performance.csv">Download the measurements as CSV</a> · <a href="https://github.com/yolhan83/IRDiff.jl/tree/main/benchmark">Benchmark source</a></p><div id="perf-grid" class="perf" data-perf><div class="perf-scroll" tabindex="0">
+<table aria-label="Prepared derivative benchmarks"><thead><tr><th scope='col'>Workload</th><th scope='col'>N</th><th scope='col'>Primal</th><th scope='col'>IRDiff</th><th scope='col'>Enzyme</th><th scope='col'>Mooncake</th><th scope='col'>ForwardDiff</th><th scope='col'>FD over IRDiff</th></tr></thead><tbody><tr data-op="Gradient" data-name="Loop" data-n="8" data-type="Float64">
+<th scope="row">Loop<small>Gradient</small></th><td>8</td>
+<td data-time="15.723723723723724">15.7 ns</td><td data-time="95.39315352697095" data-min="88.82261410788382" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 3806 samples">
+95.4 ns</td><td data-time="31.752008032128515" data-min="27.944779116465863" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+31.8 ns</td><td data-time="77.11349693251533" data-min="71.87321063394683" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 4634 samples">
+77.1 ns</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Loop" data-n="128" data-type="Float64">
+<th scope="row">Loop<small>Gradient</small></th><td>128</td>
+<td data-time="235.58893280632412">235.6 ns</td><td data-time="1075.0" data-min="983.3" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+1.07 μs</td><td data-time="537.4545454545455" data-min="496.2121212121212" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 3303 samples">
+537.5 ns</td><td data-time="1083.3" data-min="1000.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+1.08 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Loop" data-n="1024" data-type="Float64">
+<th scope="row">Loop<small>Gradient</small></th><td>1024</td>
+<td data-time="2004.2">2.00 μs</td><td data-time="8736.333333333334" data-min="8013.666666666667" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+8.74 μs</td><td data-time="4348.875" data-min="4052.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+4.35 μs</td><td data-time="8986.0" data-min="8347.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+8.99 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Loop" data-n="1024" data-type="Float32">
+<th scope="row">Loop · F32<small>Gradient</small></th><td>1024</td>
+<td data-time="1904.1">1.90 μs</td><td data-time="8271.0" data-min="7593.75" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+8.27 μs</td><td data-time="4427.0" data-min="3578.125" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+4.43 μs</td><td data-time="8500.0" data-min="7847.333333333333" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+8.50 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Loop" data-n="16384" data-type="Float64">
+<th scope="row">Loop<small>Gradient</small></th><td>16384</td>
+<td data-time="38208.0">38.21 μs</td><td data-time="161375.0" data-min="147334.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 2172 samples">
+161.38 μs</td><td data-time="71542.0" data-min="64042.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 4836 samples">
+71.54 μs</td><td data-time="158083.0" data-min="146792.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 2217 samples">
+158.08 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Loop" data-n="65536" data-type="Float64">
+<th scope="row">Loop<small>Gradient</small></th><td>65536</td>
+<td data-time="203167.0">203.17 μs</td><td data-time="713375.0" data-min="658500.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 493 samples">
+713.38 μs</td><td data-time="324500.0" data-min="305791.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 1082 samples">
+324.50 μs</td><td data-time="642771.0" data-min="600250.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 548 samples">
+642.77 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Fused broadcast" data-n="128" data-type="Float64">
+<th scope="row">Fused broadcast<small>Gradient</small></th><td>128</td>
+<td data-time="566.2263157894737">566.2 ns</td><td data-time="1645.8" data-min="1520.8" data-bytes="2256"
+data-allocs="6" title="2256 B · 6 allocations · 10000 samples">
+1.65 μs</td><td data-time="1950.0" data-min="1787.5" data-bytes="2176"
+data-allocs="2" title="2176 B · 2 allocations · 10000 samples">
+1.95 μs</td><td data-time="2029.1" data-min="1887.5" data-bytes="2256"
+data-allocs="6" title="2256 B · 6 allocations · 10000 samples">
+2.03 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Fused broadcast" data-n="1024" data-type="Float64">
+<th scope="row">Fused broadcast<small>Gradient</small></th><td>1024</td>
+<td data-time="4756.0">4.76 μs</td><td data-time="13792.0" data-min="12875.0" data-bytes="16528"
+data-allocs="8" title="16528 B · 8 allocations · 10000 samples">
+13.79 μs</td><td data-time="17166.0" data-min="15875.0" data-bytes="16448"
+data-allocs="4" title="16448 B · 4 allocations · 10000 samples">
+17.17 μs</td><td data-time="17209.0" data-min="15875.0" data-bytes="16528"
+data-allocs="8" title="16528 B · 8 allocations · 10000 samples">
+17.21 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Fused broadcast" data-n="1024" data-type="Float32">
+<th scope="row">Fused broadcast · F32<small>Gradient</small></th><td>1024</td>
+<td data-time="4387.0">4.39 μs</td><td data-time="11208.0" data-min="10416.0" data-bytes="8336"
+data-allocs="8" title="8336 B · 8 allocations · 10000 samples">
+11.21 μs</td><td data-time="17125.0" data-min="15875.0" data-bytes="8256"
+data-allocs="4" title="8256 B · 4 allocations · 10000 samples">
+17.12 μs</td><td data-time="16167.0" data-min="14875.0" data-bytes="8336"
+data-allocs="8" title="8336 B · 8 allocations · 10000 samples">
+16.17 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Fused broadcast" data-n="16384" data-type="Float64">
+<th scope="row">Fused broadcast<small>Gradient</small></th><td>16384</td>
+<td data-time="88583.0">88.58 μs</td><td data-time="241500.0" data-min="225750.0" data-bytes="262288"
+data-allocs="8" title="262288 B · 8 allocations · 1437 samples">
+241.50 μs</td><td data-time="283625.0" data-min="261292.0" data-bytes="262208"
+data-allocs="4" title="262208 B · 4 allocations · 1165 samples">
+283.62 μs</td><td data-time="282625.0" data-min="262708.0" data-bytes="262288"
+data-allocs="8" title="262288 B · 8 allocations · 1219 samples">
+282.62 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Fused broadcast" data-n="65536" data-type="Float64">
+<th scope="row">Fused broadcast<small>Gradient</small></th><td>65536</td>
+<td data-time="382854.0">382.85 μs</td><td data-time="983854.5" data-min="916958.0" data-bytes="1048720"
+data-allocs="8" title="1048720 B · 8 allocations · 354 samples">
+983.85 μs</td><td data-time="1.1235835e6" data-min="1.061416e6" data-bytes="1048640"
+data-allocs="4" title="1048640 B · 4 allocations · 310 samples">
+1.12 ms</td><td data-time="1.129125e6" data-min="1.064541e6" data-bytes="1048720"
+data-allocs="8" title="1048720 B · 8 allocations · 307 samples">
+1.13 ms</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Huber branches" data-n="128" data-type="Float64">
+<th scope="row">Huber branches<small>Gradient</small></th><td>128</td>
+<td data-time="46.250252270433904">46.3 ns</td><td data-time="996.3296703296703" data-min="922.1648351648352" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 3806 samples">
+996.3 ns</td><td data-time="88.98963730569949" data-min="83.50569948186528" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 4051 samples">
+89.0 ns</td><td data-time="1270.9" data-min="1250.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+1.27 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Huber branches" data-n="1024" data-type="Float64">
+<th scope="row">Huber branches<small>Gradient</small></th><td>1024</td>
+<td data-time="516.6666666666666">516.7 ns</td><td data-time="7812.5" data-min="5729.166666666667" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 7389 samples">
+7.81 μs</td><td data-time="672.5857988165681" data-min="628.2011834319527" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 2903 samples">
+672.6 ns</td><td data-time="11125.0" data-min="9875.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+11.12 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Huber branches" data-n="16384" data-type="Float64">
+<th scope="row">Huber branches<small>Gradient</small></th><td>16384</td>
+<td data-time="8819.333333333334">8.82 μs</td><td data-time="125208.0" data-min="118458.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 2770 samples">
+125.21 μs</td><td data-time="10708.0" data-min="9958.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+10.71 μs</td><td data-time="180812.5" data-min="165666.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 1930 samples">
+180.81 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Rosenbrock" data-n="32" data-type="Float64">
+<th scope="row">Rosenbrock<small>Gradient</small></th><td>32</td>
+<td data-time="10.292">10.3 ns</td><td data-time="118.85917030567686" data-min="117.44868995633188" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 3169 samples">
+118.9 ns</td><td data-time="16.683683683683682" data-min="15.598598598598599" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+16.7 ns</td><td data-time="343.482905982906" data-min="317.6623931623932" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 4347 samples">
+343.5 ns</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Rosenbrock" data-n="1024" data-type="Float64">
+<th scope="row">Rosenbrock<small>Gradient</small></th><td>1024</td>
+<td data-time="532.2164948453608">532.2 ns</td><td data-time="3755.25" data-min="3739.5" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+3.76 μs</td><td data-time="595.8763440860215" data-min="559.3655913978495" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 3136 samples">
+595.9 ns</td><td data-time="10875.0" data-min="10000.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+10.88 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Rosenbrock" data-n="16384" data-type="Float64">
+<th scope="row">Rosenbrock<small>Gradient</small></th><td>16384</td>
+<td data-time="8972.333333333334">8.97 μs</td><td data-time="63709.0" data-min="60833.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 5393 samples">
+63.71 μs</td><td data-time="9667.0" data-min="9000.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+9.67 μs</td><td data-time="186417.0" data-min="173334.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 1872 samples">
+186.42 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Scratch buffer" data-n="128" data-type="Float64">
+<th scope="row">Scratch buffer<small>Gradient</small></th><td>128</td>
+<td data-time="274.60724233983285">274.6 ns</td><td data-time="887.4047619047619" data-min="807.547619047619" data-bytes="2240"
+data-allocs="4" title="2240 B · 4 allocations · 4479 samples">
+887.4 ns</td><td data-time="1112.5" data-min="983.3" data-bytes="2176"
+data-allocs="2" title="2176 B · 2 allocations · 10000 samples">
+1.11 μs</td><td data-time="2634.222222222222" data-min="2314.777777777778" data-bytes="2240"
+data-allocs="4" title="2240 B · 4 allocations · 10000 samples">
+2.63 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Scratch buffer" data-n="1024" data-type="Float64">
+<th scope="row">Scratch buffer<small>Gradient</small></th><td>1024</td>
+<td data-time="2277.777777777778">2.28 μs</td><td data-time="6766.8" data-min="6258.2" data-bytes="16512"
+data-allocs="6" title="16512 B · 6 allocations · 9689 samples">
+6.77 μs</td><td data-time="9708.0" data-min="8875.0" data-bytes="16448"
+data-allocs="4" title="16448 B · 4 allocations · 10000 samples">
+9.71 μs</td><td data-time="21167.0" data-min="19500.0" data-bytes="16512"
+data-allocs="6" title="16512 B · 6 allocations · 10000 samples">
+21.17 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Scratch buffer" data-n="1024" data-type="Float32">
+<th scope="row">Scratch buffer · F32<small>Gradient</small></th><td>1024</td>
+<td data-time="2143.5555555555557">2.14 μs</td><td data-time="6000.0" data-min="5500.0" data-bytes="8320"
+data-allocs="6" title="8320 B · 6 allocations · 9112 samples">
+6.00 μs</td><td data-time="9069.333333333334" data-min="8208.333333333334" data-bytes="8256"
+data-allocs="4" title="8256 B · 4 allocations · 10000 samples">
+9.07 μs</td><td data-time="21708.0" data-min="18750.0" data-bytes="8320"
+data-allocs="6" title="8320 B · 6 allocations · 10000 samples">
+21.71 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Scratch buffer" data-n="16384" data-type="Float64">
+<th scope="row">Scratch buffer<small>Gradient</small></th><td>16384</td>
+<td data-time="41166.0">41.17 μs</td><td data-time="132084.0" data-min="120833.0" data-bytes="262272"
+data-allocs="6" title="262272 B · 6 allocations · 2501 samples">
+132.08 μs</td><td data-time="171750.0" data-min="156875.0" data-bytes="262208"
+data-allocs="4" title="262208 B · 4 allocations · 1983 samples">
+171.75 μs</td><td data-time="354708.0" data-min="330541.0" data-bytes="262272"
+data-allocs="6" title="262272 B · 6 allocations · 978 samples">
+354.71 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Recurrence" data-n="32" data-type="Float64">
+<th scope="row">Recurrence<small>Gradient</small></th><td>32</td>
+<td data-time="54.238143289606455">54.2 ns</td><td data-time="296.31418918918916" data-min="275.05743243243245" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 3904 samples">
+296.3 ns</td><td data-time="130.41375545851528" data-min="115.72052401746726" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 2929 samples">
+130.4 ns</td><td data-time="289.3987915407855" data-min="262.0845921450151" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 3629 samples">
+289.4 ns</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Recurrence" data-n="512" data-type="Float64">
+<th scope="row">Recurrence<small>Gradient</small></th><td>512</td>
+<td data-time="978.078947368421">978.1 ns</td><td data-time="4309.571428571428" data-min="3952.4285714285716" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+4.31 μs</td><td data-time="2560.222222222222" data-min="2263.8888888888887" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+2.56 μs</td><td data-time="4553.571428571428" data-min="4220.142857142857" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+4.55 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Recurrence" data-n="4096" data-type="Float64">
+<th scope="row">Recurrence<small>Gradient</small></th><td>4096</td>
+<td data-time="8062.5">8.06 μs</td><td data-time="37791.0" data-min="34083.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 9187 samples">
+37.79 μs</td><td data-time="24583.0" data-min="22250.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+24.58 μs</td><td data-time="39958.0" data-min="36958.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 8613 samples">
+39.96 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Diffusion energy" data-n="128" data-type="Float64">
+<th scope="row">Diffusion energy<small>Gradient</small></th><td>128</td>
+<td data-time="40.995979899497485">41.0 ns</td><td data-time="540.159793814433" data-min="492.91237113402065" data-bytes="2240"
+data-allocs="4" title="2240 B · 4 allocations · 3078 samples">
+540.2 ns</td><td data-time="323.2758620689655" data-min="281.75172413793103" data-bytes="2176"
+data-allocs="2" title="2176 B · 2 allocations · 3406 samples">
+323.3 ns</td><td data-time="1558.4" data-min="1337.5" data-bytes="2240"
+data-allocs="4" title="2240 B · 4 allocations · 10000 samples">
+1.56 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Diffusion energy" data-n="1024" data-type="Float64">
+<th scope="row">Diffusion energy<small>Gradient</small></th><td>1024</td>
+<td data-time="268.484412470024">268.5 ns</td><td data-time="3812.5" data-min="3687.5" data-bytes="16512"
+data-allocs="6" title="16512 B · 6 allocations · 10000 samples">
+3.81 μs</td><td data-time="2407.4444444444443" data-min="2240.6666666666665" data-bytes="16448"
+data-allocs="4" title="16448 B · 4 allocations · 10000 samples">
+2.41 μs</td><td data-time="12333.0" data-min="11000.0" data-bytes="16512"
+data-allocs="6" title="16512 B · 6 allocations · 10000 samples">
+12.33 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Diffusion energy" data-n="16384" data-type="Float64">
+<th scope="row">Diffusion energy<small>Gradient</small></th><td>16384</td>
+<td data-time="3812.5">3.81 μs</td><td data-time="62875.0" data-min="59583.0" data-bytes="262272"
+data-allocs="6" title="262272 B · 6 allocations · 5031 samples">
+62.88 μs</td><td data-time="37166.0" data-min="34750.0" data-bytes="262208"
+data-allocs="4" title="262208 B · 4 allocations · 8820 samples">
+37.17 μs</td><td data-time="214959.0" data-min="199250.0" data-bytes="262272"
+data-allocs="6" title="262272 B · 6 allocations · 1607 samples">
+214.96 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Logistic regression" data-n="64" data-type="Float64">
+<th scope="row">Logistic regression<small>Gradient</small></th><td>64</td>
+<td data-time="3192.625">3.19 μs</td><td data-time="6591.6" data-min="6041.6" data-bytes="8448"
+data-allocs="12" title="8448 B · 12 allocations · 10000 samples">
+6.59 μs</td><td data-time="8569.666666666666" data-min="7694.333333333333" data-bytes="8384"
+data-allocs="10" title="8384 B · 10 allocations · 10000 samples">
+8.57 μs</td><td data-time="12042.0" data-min="10958.0" data-bytes="10816"
+data-allocs="23" title="10816 B · 23 allocations · 10000 samples">
+12.04 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Dense solve" data-n="64" data-type="Float64">
+<th scope="row">Dense solve<small>Gradient</small></th><td>64</td>
+<td data-time="13417.0">13.42 μs</td><td data-time="15833.0" data-min="14500.0" data-bytes="69152"
+data-allocs="18" title="69152 B · 18 allocations · 10000 samples">
+15.83 μs</td><td data-time="15375.0" data-min="14041.0" data-bytes="35792"
+data-allocs="15" title="35792 B · 15 allocations · 10000 samples">
+15.38 μs</td><td data-time="16541.0" data-min="15083.0" data-bytes="35712"
+data-allocs="21" title="35712 B · 21 allocations · 10000 samples">
+16.54 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Loop" data-n="8" data-type="Float64">
+<th scope="row">Loop<small>JVP</small></th><td>8</td>
+<td data-time="16.266266266266268">16.3 ns</td><td data-time="33.95372233400403" data-min="31.857142857142858" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+34.0 ns</td><td data-time="58.90770791075051" data-min="55.27383367139959" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 6041 samples">
+58.9 ns</td><td data-time="70.94790602655772" data-min="64.35137895812053" data-bytes="80"
+data-allocs="4" title="80 B · 4 allocations · 4758 samples">
+70.9 ns</td><td data-time="35.3427135678392" data-min="32.914572864321606" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 9740 samples">
+35.3 ns</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Loop" data-n="128" data-type="Float64">
+<th scope="row">Loop<small>JVP</small></th><td>128</td>
+<td data-time="236.39112903225808">236.4 ns</td><td data-time="476.73604060913704" data-min="450.2994923857868" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 3647 samples">
+476.7 ns</td><td data-time="1845.9" data-min="1725.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+1.85 μs</td><td data-time="513.8923076923077" data-min="484.825641025641" data-bytes="80"
+data-allocs="4" title="80 B · 4 allocations · 3429 samples">
+513.9 ns</td><td data-time="491.11675126903555" data-min="460.4467005076142" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 3538 samples">
+491.1 ns</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Loop" data-n="1024" data-type="Float64">
+<th scope="row">Loop<small>JVP</small></th><td>1024</td>
+<td data-time="1995.9">2.00 μs</td><td data-time="3911.375" data-min="3656.25" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+3.91 μs</td><td data-time="15708.0" data-min="14666.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+15.71 μs</td><td data-time="3937.5" data-min="3687.5" data-bytes="80"
+data-allocs="4" title="80 B · 4 allocations · 10000 samples">
+3.94 μs</td><td data-time="4015.625" data-min="3760.375" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+4.02 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Loop" data-n="1024" data-type="Float32">
+<th scope="row">Loop · F32<small>JVP</small></th><td>1024</td>
+<td data-time="1908.4">1.91 μs</td><td data-time="2296.222222222222" data-min="2254.5555555555557" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+2.30 μs</td><td data-time="10333.0" data-min="9666.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+10.33 μs</td><td data-time="2388.8888888888887" data-min="2347.222222222222" data-bytes="64"
+data-allocs="4" title="64 B · 4 allocations · 10000 samples">
+2.39 μs</td><td data-time="2583.3333333333335" data-min="2527.777777777778" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+2.58 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Loop" data-n="16384" data-type="Float64">
+<th scope="row">Loop<small>JVP</small></th><td>16384</td>
+<td data-time="38250.0">38.25 μs</td><td data-time="71500.0" data-min="69208.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 4792 samples">
+71.50 μs</td><td data-time="254917.0" data-min="236500.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 1363 samples">
+254.92 μs</td><td data-time="68000.0" data-min="63334.0" data-bytes="80"
+data-allocs="4" title="80 B · 4 allocations · 4994 samples">
+68.00 μs</td><td data-time="70542.0" data-min="66084.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 4878 samples">
+70.54 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Loop" data-n="65536" data-type="Float64">
+<th scope="row">Loop<small>JVP</small></th><td>65536</td>
+<td data-time="211708.0">211.71 μs</td><td data-time="334708.0" data-min="313875.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 1035 samples">
+334.71 μs</td><td data-time="1.016417e6" data-min="945292.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 343 samples">
+1.02 ms</td><td data-time="326875.0" data-min="310584.0" data-bytes="80"
+data-allocs="4" title="80 B · 4 allocations · 1062 samples">
+326.88 μs</td><td data-time="339208.0" data-min="321459.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 1023 samples">
+339.21 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Fused broadcast" data-n="128" data-type="Float64">
+<th scope="row">Fused broadcast<small>JVP</small></th><td>128</td>
+<td data-time="565.8795811518324">565.9 ns</td><td data-time="923.2456140350877" data-min="838.4561403508771" data-bytes="2240"
+data-allocs="4" title="2240 B · 4 allocations · 5870 samples">
+923.2 ns</td><td data-time="1074.6666666666667" data-min="932.2916666666666" data-bytes="2176"
+data-allocs="2" title="2176 B · 2 allocations · 10000 samples">
+1.07 μs</td><td data-time="978.7111111111111" data-min="873.1333333333333" data-bytes="2320"
+data-allocs="8" title="2320 B · 8 allocations · 7059 samples">
+978.7 ns</td><td data-time="860.7764705882353" data-min="797.5411764705882" data-bytes="2112"
+data-allocs="3" title="2112 B · 3 allocations · 4384 samples">
+860.8 ns</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Fused broadcast" data-n="1024" data-type="Float64">
+<th scope="row">Fused broadcast<small>JVP</small></th><td>1024</td>
+<td data-time="4773.857142857143">4.77 μs</td><td data-time="7437.5" data-min="6885.5" data-bytes="16512"
+data-allocs="6" title="16512 B · 6 allocations · 10000 samples">
+7.44 μs</td><td data-time="8736.333333333334" data-min="8152.666666666667" data-bytes="16448"
+data-allocs="4" title="16448 B · 4 allocations · 10000 samples">
+8.74 μs</td><td data-time="7341.6" data-min="6741.8" data-bytes="16592"
+data-allocs="10" title="16592 B · 10 allocations · 9040 samples">
+7.34 μs</td><td data-time="6983.4" data-min="6533.2" data-bytes="16448"
+data-allocs="3" title="16448 B · 3 allocations · 9502 samples">
+6.98 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Fused broadcast" data-n="1024" data-type="Float32">
+<th scope="row">Fused broadcast · F32<small>JVP</small></th><td>1024</td>
+<td data-time="4505.857142857143">4.51 μs</td><td data-time="5979.166666666667" data-min="5569.5" data-bytes="8320"
+data-allocs="6" title="8320 B · 6 allocations · 9292 samples">
+5.98 μs</td><td data-time="8444.333333333334" data-min="7861.0" data-bytes="8256"
+data-allocs="4" title="8256 B · 4 allocations · 10000 samples">
+8.44 μs</td><td data-time="5895.833333333333" data-min="5729.166666666667" data-bytes="8384"
+data-allocs="10" title="8384 B · 10 allocations · 9170 samples">
+5.90 μs</td><td data-time="6090.333333333333" data-min="5777.833333333333" data-bytes="8256"
+data-allocs="3" title="8256 B · 3 allocations · 9056 samples">
+6.09 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Fused broadcast" data-n="16384" data-type="Float64">
+<th scope="row">Fused broadcast<small>JVP</small></th><td>16384</td>
+<td data-time="88458.0">88.46 μs</td><td data-time="128583.0" data-min="122875.0" data-bytes="262272"
+data-allocs="6" title="262272 B · 6 allocations · 2607 samples">
+128.58 μs</td><td data-time="142416.0" data-min="137333.0" data-bytes="262208"
+data-allocs="4" title="262208 B · 4 allocations · 2386 samples">
+142.42 μs</td><td data-time="124959.0" data-min="116958.0" data-bytes="262352"
+data-allocs="10" title="262352 B · 10 allocations · 2689 samples">
+124.96 μs</td><td data-time="124291.0" data-min="116584.0" data-bytes="262208"
+data-allocs="3" title="262208 B · 3 allocations · 2719 samples">
+124.29 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Fused broadcast" data-n="65536" data-type="Float64">
+<th scope="row">Fused broadcast<small>JVP</small></th><td>65536</td>
+<td data-time="382834.0">382.83 μs</td><td data-time="540791.0" data-min="522291.0" data-bytes="1048704"
+data-allocs="6" title="1048704 B · 6 allocations · 629 samples">
+540.79 μs</td><td data-time="566792.0" data-min="553209.0" data-bytes="1048640"
+data-allocs="4" title="1048640 B · 4 allocations · 605 samples">
+566.79 μs</td><td data-time="520084.0" data-min="500000.0" data-bytes="1048784"
+data-allocs="10" title="1048784 B · 10 allocations · 658 samples">
+520.08 μs</td><td data-time="526792.0" data-min="508084.0" data-bytes="1048640"
+data-allocs="3" title="1048640 B · 3 allocations · 642 samples">
+526.79 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Huber branches" data-n="128" data-type="Float64">
+<th scope="row">Huber branches<small>JVP</small></th><td>128</td>
+<td data-time="46.29162462159435">46.3 ns</td><td data-time="79.71938775510205" data-min="75.59489795918367" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 4394 samples">
+79.7 ns</td><td data-time="46.50252270433905" data-min="46.250252270433904" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 7408 samples">
+46.5 ns</td><td data-time="138.2508398656215" data-min="126.63269876819709" data-bytes="80"
+data-allocs="4" title="80 B · 4 allocations · 2781 samples">
+138.3 ns</td><td data-time="115.60625674217907" data-min="108.50377562028048" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 3217 samples">
+115.6 ns</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Huber branches" data-n="1024" data-type="Float64">
+<th scope="row">Huber branches<small>JVP</small></th><td>1024</td>
+<td data-time="517.0923076923077">517.1 ns</td><td data-time="628.0971428571429" data-min="590.24" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 3074 samples">
+628.1 ns</td><td data-time="358.72093023255815" data-min="337.7906976744186" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 4460 samples">
+358.7 ns</td><td data-time="864.8111111111111" data-min="809.7222222222222" data-bytes="80"
+data-allocs="4" title="80 B · 4 allocations · 4429 samples">
+864.8 ns</td><td data-time="976.8611111111111" data-min="915.5" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 9777 samples">
+976.9 ns</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Huber branches" data-n="16384" data-type="Float64">
+<th scope="row">Huber branches<small>JVP</small></th><td>16384</td>
+<td data-time="8847.0">8.85 μs</td><td data-time="10042.0" data-min="9375.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+10.04 μs</td><td data-time="5736.166666666667" data-min="5604.166666666667" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+5.74 μs</td><td data-time="13333.0" data-min="12458.0" data-bytes="80"
+data-allocs="4" title="80 B · 4 allocations · 10000 samples">
+13.33 μs</td><td data-time="16750.0" data-min="15625.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+16.75 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Rosenbrock" data-n="32" data-type="Float64">
+<th scope="row">Rosenbrock<small>JVP</small></th><td>32</td>
+<td data-time="10.292">10.3 ns</td><td data-time="23.334" data-min="21.875" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+23.3 ns</td><td data-time="10.5" data-min="9.708" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+10.5 ns</td><td data-time="62.68996960486322" data-min="53.951367781155014" data-bytes="80"
+data-allocs="4" title="80 B · 4 allocations · 5422 samples">
+62.7 ns</td><td data-time="29.004012036108325" data-min="27.165496489468406" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+29.0 ns</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Rosenbrock" data-n="1024" data-type="Float64">
+<th scope="row">Rosenbrock<small>JVP</small></th><td>1024</td>
+<td data-time="529.4226804123712">529.4 ns</td><td data-time="682.2916666666666" data-min="640.8690476190476" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 3016 samples">
+682.3 ns</td><td data-time="273.09470752089135" data-min="260.908077994429" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 3529 samples">
+273.1 ns</td><td data-time="776.2045454545455" data-min="724.75" data-bytes="80"
+data-allocs="4" title="80 B · 4 allocations · 3378 samples">
+776.2 ns</td><td data-time="976.8611111111111" data-min="915.5" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 9372 samples">
+976.9 ns</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Rosenbrock" data-n="16384" data-type="Float64">
+<th scope="row">Rosenbrock<small>JVP</small></th><td>16384</td>
+<td data-time="8930.333333333334">8.93 μs</td><td data-time="10875.0" data-min="10166.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+10.88 μs</td><td data-time="4291.714285714285" data-min="4267.857142857143" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+4.29 μs</td><td data-time="11958.0" data-min="11166.0" data-bytes="80"
+data-allocs="4" title="80 B · 4 allocations · 10000 samples">
+11.96 μs</td><td data-time="16875.0" data-min="15750.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+16.88 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Scratch buffer" data-n="128" data-type="Float64">
+<th scope="row">Scratch buffer<small>JVP</small></th><td>128</td>
+<td data-time="295.62314540059344">295.6 ns</td><td data-time="579.4083769633507" data-min="517.890052356021" data-bytes="2240"
+data-allocs="4" title="2240 B · 4 allocations · 2851 samples">
+579.4 ns</td><td data-time="688.2309941520468" data-min="611.3508771929825" data-bytes="2176"
+data-allocs="2" title="2176 B · 2 allocations · 2676 samples">
+688.2 ns</td><td data-time="617.6075268817204" data-min="554.8870967741935" data-bytes="2320"
+data-allocs="8" title="2320 B · 8 allocations · 2722 samples">
+617.6 ns</td><td data-time="592.2956989247311" data-min="542.5645161290323" data-bytes="2112"
+data-allocs="3" title="2112 B · 3 allocations · 2856 samples">
+592.3 ns</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Scratch buffer" data-n="1024" data-type="Float64">
+<th scope="row">Scratch buffer<small>JVP</small></th><td>1024</td>
+<td data-time="2282.4444444444443">2.28 μs</td><td data-time="4625.0" data-min="4202.285714285715" data-bytes="16512"
+data-allocs="6" title="16512 B · 6 allocations · 9814 samples">
+4.62 μs</td><td data-time="6408.4" data-min="5625.0" data-bytes="16448"
+data-allocs="4" title="16448 B · 4 allocations · 10000 samples">
+6.41 μs</td><td data-time="4738.142857142857" data-min="4333.428571428572" data-bytes="16592"
+data-allocs="10" title="16592 B · 10 allocations · 9784 samples">
+4.74 μs</td><td data-time="4565.571428571428" data-min="4261.857142857143" data-bytes="16448"
+data-allocs="3" title="16448 B · 3 allocations · 10000 samples">
+4.57 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Scratch buffer" data-n="1024" data-type="Float32">
+<th scope="row">Scratch buffer · F32<small>JVP</small></th><td>1024</td>
+<td data-time="2162.0">2.16 μs</td><td data-time="2791.6666666666665" data-min="2560.222222222222" data-bytes="8320"
+data-allocs="6" title="8320 B · 6 allocations · 10000 samples">
+2.79 μs</td><td data-time="5569.5" data-min="5076.333333333333" data-bytes="8256"
+data-allocs="4" title="8256 B · 4 allocations · 9975 samples">
+5.57 μs</td><td data-time="2986.1111111111113" data-min="2703.6666666666665" data-bytes="8384"
+data-allocs="10" title="8384 B · 10 allocations · 10000 samples">
+2.99 μs</td><td data-time="3354.25" data-min="3093.75" data-bytes="8256"
+data-allocs="3" title="8256 B · 3 allocations · 10000 samples">
+3.35 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Scratch buffer" data-n="16384" data-type="Float64">
+<th scope="row">Scratch buffer<small>JVP</small></th><td>16384</td>
+<td data-time="41125.0">41.12 μs</td><td data-time="81042.0" data-min="72208.0" data-bytes="262272"
+data-allocs="6" title="262272 B · 6 allocations · 4071 samples">
+81.04 μs</td><td data-time="116917.0" data-min="105458.0" data-bytes="262208"
+data-allocs="4" title="262208 B · 4 allocations · 2903 samples">
+116.92 μs</td><td data-time="81084.0" data-min="73333.0" data-bytes="262352"
+data-allocs="10" title="262352 B · 10 allocations · 4045 samples">
+81.08 μs</td><td data-time="79041.0" data-min="73375.0" data-bytes="262208"
+data-allocs="3" title="262208 B · 3 allocations · 4107 samples">
+79.04 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Recurrence" data-n="32" data-type="Float64">
+<th scope="row">Recurrence<small>JVP</small></th><td>32</td>
+<td data-time="54.24721377912867">54.2 ns</td><td data-time="114.04046858359958" data-min="106.94036208732695" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 3185 samples">
+114.0 ns</td><td data-time="137.66703786191536" data-min="124.72160356347439" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 2803 samples">
+137.7 ns</td><td data-time="154.4894366197183" data-min="142.45892018779344" data-bytes="80"
+data-allocs="4" title="80 B · 4 allocations · 2626 samples">
+154.5 ns</td><td data-time="119.00972972972973" data-min="111.80216216216216" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 3145 samples">
+119.0 ns</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Recurrence" data-n="512" data-type="Float64">
+<th scope="row">Recurrence<small>JVP</small></th><td>512</td>
+<td data-time="983.695652173913">983.7 ns</td><td data-time="1933.4" data-min="1808.4" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+1.93 μs</td><td data-time="2574.1111111111113" data-min="2324.1111111111113" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+2.57 μs</td><td data-time="2008.3" data-min="1879.2" data-bytes="80"
+data-allocs="4" title="80 B · 4 allocations · 10000 samples">
+2.01 μs</td><td data-time="2012.5" data-min="1883.3" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+2.01 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Recurrence" data-n="4096" data-type="Float64">
+<th scope="row">Recurrence<small>JVP</small></th><td>4096</td>
+<td data-time="8041.5">8.04 μs</td><td data-time="15666.0" data-min="14625.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+15.67 μs</td><td data-time="22458.0" data-min="20833.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+22.46 μs</td><td data-time="16042.0" data-min="15000.0" data-bytes="80"
+data-allocs="4" title="80 B · 4 allocations · 10000 samples">
+16.04 μs</td><td data-time="16292.0" data-min="15208.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+16.29 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Diffusion energy" data-n="128" data-type="Float64">
+<th scope="row">Diffusion energy<small>JVP</small></th><td>128</td>
+<td data-time="46.424044265593565">46.4 ns</td><td data-time="114.86534446764092" data-min="86.63883089770354" data-bytes="2240"
+data-allocs="4" title="2240 B · 4 allocations · 2004 samples">
+114.9 ns</td><td data-time="78.9674465920651" data-min="57.391658189216685" data-bytes="2176"
+data-allocs="2" title="2176 B · 2 allocations · 3044 samples">
+79.0 ns</td><td data-time="183.20381406436235" data-min="146.3051251489869" data-bytes="2320"
+data-allocs="8" title="2320 B · 8 allocations · 1611 samples">
+183.2 ns</td><td data-time="107.26729559748428" data-min="92.72327044025157" data-bytes="2112"
+data-allocs="3" title="2112 B · 3 allocations · 2339 samples">
+107.3 ns</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Diffusion energy" data-n="1024" data-type="Float64">
+<th scope="row">Diffusion energy<small>JVP</small></th><td>1024</td>
+<td data-time="263.61985472154964">263.6 ns</td><td data-time="953.1586206896552" data-min="729.0206896551724" data-bytes="16512"
+data-allocs="6" title="16512 B · 6 allocations · 1881 samples">
+953.2 ns</td><td data-time="741.8159509202454" data-min="651.0736196319018" data-bytes="16448"
+data-allocs="4" title="16448 B · 4 allocations · 2115 samples">
+741.8 ns</td><td data-time="1065.6923076923076" data-min="921.4615384615385" data-bytes="16592"
+data-allocs="10" title="16592 B · 10 allocations · 9543 samples">
+1.07 μs</td><td data-time="675.1011904761905" data-min="635.6666666666666" data-bytes="16448"
+data-allocs="3" title="16448 B · 3 allocations · 2357 samples">
+675.1 ns</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Diffusion energy" data-n="16384" data-type="Float64">
+<th scope="row">Diffusion energy<small>JVP</small></th><td>16384</td>
+<td data-time="3849.0">3.85 μs</td><td data-time="15166.0" data-min="10083.0" data-bytes="262272"
+data-allocs="6" title="262272 B · 6 allocations · 10000 samples">
+15.17 μs</td><td data-time="13958.0" data-min="8500.0" data-bytes="262208"
+data-allocs="4" title="262208 B · 4 allocations · 10000 samples">
+13.96 μs</td><td data-time="16125.0" data-min="12750.0" data-bytes="262352"
+data-allocs="10" title="262352 B · 10 allocations · 10000 samples">
+16.12 μs</td><td data-time="11250.0" data-min="10416.0" data-bytes="262208"
+data-allocs="3" title="262208 B · 3 allocations · 10000 samples">
+11.25 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Logistic regression" data-n="64" data-type="Float64">
+<th scope="row">Logistic regression<small>JVP</small></th><td>64</td>
+<td data-time="3213.625">3.21 μs</td><td data-time="5645.833333333333" data-min="5493.0" data-bytes="10560"
+data-allocs="15" title="10560 B · 15 allocations · 9747 samples">
+5.65 μs</td><td data-time="5639.0" data-min="5500.0" data-bytes="8384"
+data-allocs="10" title="8384 B · 10 allocations · 9638 samples">
+5.64 μs</td><td data-time="7666.75" data-min="7458.25" data-bytes="8528"
+data-allocs="16" title="8528 B · 16 allocations · 10000 samples">
+7.67 μs</td><td data-time="6408.4" data-min="6300.0" data-bytes="8320"
+data-allocs="6" title="8320 B · 6 allocations · 10000 samples">
+6.41 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Dense solve" data-n="64" data-type="Float64">
+<th scope="row">Dense solve<small>JVP</small></th><td>64</td>
+<td data-time="13709.0">13.71 μs</td><td data-time="14667.0" data-min="14083.0" data-bytes="34576"
+data-allocs="9" title="34576 B · 9 allocations · 10000 samples">
+14.67 μs</td><td class='perf-error' title='IllegalTypeAnalysisException'>Error</td><td data-time="15542.0" data-min="14792.0" data-bytes="36032"
+data-allocs="21" title="36032 B · 21 allocations · 10000 samples">
+15.54 μs</td><td data-time="16208.0" data-min="15458.0" data-bytes="100160"
+data-allocs="10" title="100160 B · 10 allocations · 10000 samples">
+16.21 μs</td><td class='perf-na'>—</td></tr><tr data-op="Batched JVP" data-name="Loop" data-n="1024" data-type="Float64">
+<th scope="row">Loop · 2 directions<small>Batched JVP</small></th><td>1024</td>
+<td data-time="2037.5">2.04 μs</td><td data-time="4131.0" data-min="4113.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+4.13 μs</td><td data-time="4363.142857142857" data-min="4250.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+4.36 μs</td><td data-time="7916.75" data-min="7875.0" data-bytes="112"
+data-allocs="4" title="112 B · 4 allocations · 10000 samples">
+7.92 μs</td><td data-time="4238.142857142857" data-min="4196.428571428572" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+4.24 μs</td><td class='perf-na'>—</td></tr><tr data-op="Batched JVP" data-name="Loop" data-n="1024" data-type="Float64">
+<th scope="row">Loop · 4 directions<small>Batched JVP</small></th><td>1024</td>
+<td data-time="2025.0">2.02 μs</td><td data-time="4845.142857142857" data-min="4708.285714285715" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 9751 samples">
+4.85 μs</td><td data-time="4547.571428571428" data-min="4339.285714285715" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+4.55 μs</td><td data-time="15833.0" data-min="15708.0" data-bytes="160"
+data-allocs="4" title="160 B · 4 allocations · 10000 samples">
+15.83 μs</td><td data-time="4821.428571428572" data-min="4773.857142857143" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+4.82 μs</td><td class='perf-na'>—</td></tr><tr data-op="Batched JVP" data-name="Loop" data-n="1024" data-type="Float64">
+<th scope="row">Loop · 8 directions<small>Batched JVP</small></th><td>1024</td>
+<td data-time="2029.2">2.03 μs</td><td data-time="5993.166666666667" data-min="5770.833333333333" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 9502 samples">
+5.99 μs</td><td data-time="16042.0" data-min="15875.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+16.04 μs</td><td data-time="31667.0" data-min="31416.0" data-bytes="256"
+data-allocs="4" title="256 B · 4 allocations · 10000 samples">
+31.67 μs</td><td data-time="6583.4" data-min="6458.2" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+6.58 μs</td><td class='perf-na'>—</td></tr><tr data-op="Batched JVP" data-name="Loop" data-n="1024" data-type="Float64">
+<th scope="row">Loop · 16 directions<small>Batched JVP</small></th><td>1024</td>
+<td data-time="2029.2">2.03 μs</td><td data-time="9708.0" data-min="9208.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+9.71 μs</td><td data-time="17250.0" data-min="17000.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+17.25 μs</td><td data-time="63375.0" data-min="63000.0" data-bytes="448"
+data-allocs="4" title="448 B · 4 allocations · 5382 samples">
+63.38 μs</td><td data-time="19709.0" data-min="19167.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+19.71 μs</td><td class='perf-na'>—</td></tr><tr data-op="Batched JVP" data-name="Fused broadcast" data-n="1024" data-type="Float64">
+<th scope="row">Fused broadcast · 2 directions<small>Batched JVP</small></th><td>1024</td>
+<td data-time="4839.285714285715">4.84 μs</td><td data-time="8000.0" data-min="7875.0" data-bytes="24768"
+data-allocs="9" title="24768 B · 9 allocations · 10000 samples">
+8.00 μs</td><td data-time="9500.0" data-min="8902.666666666666" data-bytes="24672"
+data-allocs="6" title="24672 B · 6 allocations · 10000 samples">
+9.50 μs</td><td data-time="14708.0" data-min="14292.0" data-bytes="33136"
+data-allocs="16" title="33136 B · 16 allocations · 10000 samples">
+14.71 μs</td><td data-time="7531.25" data-min="7416.75" data-bytes="24640"
+data-allocs="3" title="24640 B · 3 allocations · 10000 samples">
+7.53 μs</td><td class='perf-na'>—</td></tr><tr data-op="Batched JVP" data-name="Fused broadcast" data-n="1024" data-type="Float64">
+<th scope="row">Fused broadcast · 4 directions<small>Batched JVP</small></th><td>1024</td>
+<td data-time="4863.142857142857">4.86 μs</td><td data-time="10208.0" data-min="9750.0" data-bytes="41280"
+data-allocs="15" title="41280 B · 15 allocations · 10000 samples">
+10.21 μs</td><td data-time="9666.0" data-min="9250.0" data-bytes="41120"
+data-allocs="10" title="41120 B · 10 allocations · 10000 samples">
+9.67 μs</td><td data-time="29625.0" data-min="28708.0" data-bytes="66208"
+data-allocs="28" title="66208 B · 28 allocations · 10000 samples">
+29.62 μs</td><td data-time="8333.333333333334" data-min="8111.0" data-bytes="49216"
+data-allocs="3" title="49216 B · 3 allocations · 10000 samples">
+8.33 μs</td><td class='perf-na'>—</td></tr><tr data-op="Batched JVP" data-name="Fused broadcast" data-n="1024" data-type="Float64">
+<th scope="row">Fused broadcast · 8 directions<small>Batched JVP</small></th><td>1024</td>
+<td data-time="4875.0">4.88 μs</td><td data-time="21500.0" data-min="19125.0" data-bytes="74304"
+data-allocs="27" title="74304 B · 27 allocations · 10000 samples">
+21.50 μs</td><td data-time="12958.0" data-min="12125.0" data-bytes="74016"
+data-allocs="18" title="74016 B · 18 allocations · 10000 samples">
+12.96 μs</td><td data-time="61875.0" data-min="57833.0" data-bytes="132352"
+data-allocs="52" title="132352 B · 52 allocations · 5286 samples">
+61.88 μs</td><td data-time="11375.0" data-min="11083.0" data-bytes="81984"
+data-allocs="3" title="81984 B · 3 allocations · 10000 samples">
+11.38 μs</td><td class='perf-na'>—</td></tr><tr data-op="Batched JVP" data-name="Fused broadcast" data-n="1024" data-type="Float64">
+<th scope="row">Fused broadcast · 16 directions<small>Batched JVP</small></th><td>1024</td>
+<td data-time="4881.0">4.88 μs</td><td data-time="72959.0" data-min="70334.0" data-bytes="140352"
+data-allocs="51" title="140352 B · 51 allocations · 4551 samples">
+72.96 μs</td><td data-time="50375.0" data-min="46291.0" data-bytes="139808"
+data-allocs="34" title="139808 B · 34 allocations · 6359 samples">
+50.38 μs</td><td data-time="118042.0" data-min="115458.0" data-bytes="264640"
+data-allocs="100" title="264640 B · 100 allocations · 2754 samples">
+118.04 μs</td><td data-time="21416.0" data-min="20500.0" data-bytes="147520"
+data-allocs="3" title="147520 B · 3 allocations · 10000 samples">
+21.42 μs</td><td class='perf-na'>—</td></tr><tr data-op="Pullback" data-name="In-place map" data-n="32" data-type="Float64">
+<th scope="row">In-place map<small>Pullback</small></th><td>32</td>
+<td data-time="62.09766022380468">62.1 ns</td><td data-time="188.96978417266186" data-min="180.33669064748202" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 2628 samples">
+189.0 ns</td><td data-time="238.62899786780383" data-min="226.1897654584222" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 3085 samples">
+238.6 ns</td><td data-time="500.6345177664975" data-min="473.1421319796954" data-bytes="320"
+data-allocs="2" title="320 B · 2 allocations · 3318 samples">
+500.6 ns</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Pullback" data-name="In-place map" data-n="1024" data-type="Float64">
+<th scope="row">In-place map<small>Pullback</small></th><td>1024</td>
+<td data-time="2268.4444444444443">2.27 μs</td><td data-time="5819.333333333333" data-min="5486.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 9493 samples">
+5.82 μs</td><td data-time="9361.333333333334" data-min="8611.333333333334" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+9.36 μs</td><td data-time="15083.0" data-min="14375.0" data-bytes="8256"
+data-allocs="3" title="8256 B · 3 allocations · 10000 samples">
+15.08 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Pullback" data-name="In-place map" data-n="16384" data-type="Float64">
+<th scope="row">In-place map<small>Pullback</small></th><td>16384</td>
+<td data-time="43125.0">43.12 μs</td><td data-time="115334.0" data-min="105042.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 2995 samples">
+115.33 μs</td><td data-time="164958.0" data-min="157291.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 2091 samples">
+164.96 μs</td><td data-time="267917.0" data-min="248083.0" data-bytes="131136"
+data-allocs="3" title="131136 B · 3 allocations · 1257 samples">
+267.92 μs</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="In-place JVP" data-name="In-place map" data-n="32" data-type="Float64">
+<th scope="row">In-place map<small>In-place JVP</small></th><td>32</td>
+<td data-time="63.98170731707317">64.0 ns</td><td data-time="125.96471885336274" data-min="120.58985667034179" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 2995 samples">
+126.0 ns</td><td data-time="145.32871972318338" data-min="136.48558246828142" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 2749 samples">
+145.3 ns</td><td data-time="129.82628062360803" data-min="129.4086859688196" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 2880 samples">
+129.8 ns</td><td data-time="131.50056116722783" data-min="130.93827160493828" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 2890 samples">
+131.5 ns</td><td class='perf-na'>—</td></tr><tr data-op="In-place JVP" data-name="In-place map" data-n="1024" data-type="Float64">
+<th scope="row">In-place map<small>In-place JVP</small></th><td>1024</td>
+<td data-time="2245.3333333333335">2.25 μs</td><td data-time="4285.714285714285" data-min="4095.1428571428573" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+4.29 μs</td><td data-time="5583.333333333333" data-min="5291.666666666667" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 9938 samples">
+5.58 μs</td><td data-time="4404.714285714285" data-min="4095.1428571428573" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+4.40 μs</td><td data-time="4500.0" data-min="4357.142857142857" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 10000 samples">
+4.50 μs</td><td class='perf-na'>—</td></tr><tr data-op="In-place JVP" data-name="In-place map" data-n="16384" data-type="Float64">
+<th scope="row">In-place map<small>In-place JVP</small></th><td>16384</td>
+<td data-time="41875.0">41.88 μs</td><td data-time="74333.0" data-min="72167.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 4552 samples">
+74.33 μs</td><td data-time="96250.0" data-min="90625.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 3455 samples">
+96.25 μs</td><td data-time="74812.5" data-min="69708.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 4462 samples">
+74.81 μs</td><td data-time="78750.0" data-min="75708.0" data-bytes="0"
+data-allocs="0" title="0 B · 0 allocations · 4344 samples">
+78.75 μs</td><td class='perf-na'>—</td></tr><tr data-op="Jacobian" data-name="Diffusion" data-n="8" data-type="Float64">
+<th scope="row">Diffusion<small>Jacobian</small></th><td>8</td>
+<td data-time="12.792">12.8 ns</td><td data-time="213.81682496607868" data-min="171.69742198100408" data-bytes="1152"
+data-allocs="18" title="1152 B · 18 allocations · 1702 samples">
+213.8 ns</td><td data-time="132.2924226254002" data-min="118.32977588046958" data-bytes="1712"
+data-allocs="19" title="1712 B · 19 allocations · 1795 samples">
+132.3 ns</td><td data-time="631.9444444444445" data-min="583.8" data-bytes="4608"
+data-allocs="88" title="4608 B · 88 allocations · 2244 samples">
+631.9 ns</td><td data-time="136.40855614973262" data-min="107.48663101604278" data-bytes="656"
+data-allocs="2" title="656 B · 2 allocations · 2370 samples">
+136.4 ns</td><td class='perf-na'>—</td></tr><tr data-op="Jacobian" data-name="Diffusion" data-n="32" data-type="Float64">
+<th scope="row">Diffusion<small>Jacobian</small></th><td>32</td>
+<td data-time="16.14114114114114">16.1 ns</td><td data-time="1250.0" data-min="1100.0" data-bytes="11520"
+data-allocs="72" title="11520 B · 72 allocations · 10000 samples">
+1.25 μs</td><td data-time="1127.157894736842" data-min="943.0" data-bytes="19088"
+data-allocs="69" title="19088 B · 69 allocations · 10000 samples">
+1.13 μs</td><td data-time="3401.125" data-min="2916.625" data-bytes="43008"
+data-allocs="352" title="43008 B · 352 allocations · 9411 samples">
+3.40 μs</td><td data-time="1762.5" data-min="1579.1" data-bytes="9456"
+data-allocs="10" title="9456 B · 10 allocations · 10000 samples">
+1.76 μs</td><td class='perf-na'>—</td></tr><tr data-op="Jacobian" data-name="Diffusion" data-n="128" data-type="Float64">
+<th scope="row">Diffusion<small>Jacobian</small></th><td>128</td>
+<td data-time="39.19879518072289">39.2 ns</td><td data-time="14500.0" data-min="12125.0" data-bytes="160160"
+data-allocs="286" title="160160 B · 286 allocations · 10000 samples">
+14.50 μs</td><td data-time="15000.0" data-min="12500.0" data-bytes="283216"
+data-allocs="267" title="283216 B · 267 allocations · 10000 samples">
+15.00 μs</td><td data-time="29875.0" data-min="21417.0" data-bytes="581632"
+data-allocs="1408" title="581632 B · 1408 allocations · 8308 samples">
+29.88 μs</td><td data-time="27166.0" data-min="25125.0" data-bytes="158448"
+data-allocs="34" title="158448 B · 34 allocations · 10000 samples">
+27.17 μs</td><td class='perf-na'>—</td></tr><tr data-op="Jacobian" data-name="Softmax" data-n="8" data-type="Float64">
+<th scope="row">Softmax<small>Jacobian</small></th><td>8</td>
+<td data-time="57.98082744702321">58.0 ns</td><td data-time="373.35526315789474" data-min="329.859649122807" data-bytes="2304"
+data-allocs="36" title="2304 B · 36 allocations · 3103 samples">
+373.4 ns</td><td data-time="241.82692307692307" data-min="218.42884615384617" data-bytes="2576"
+data-allocs="28" title="2576 B · 28 allocations · 1858 samples">
+241.8 ns</td><td data-time="1362.5" data-min="1154.1" data-bytes="6656"
+data-allocs="120" title="6656 B · 120 allocations · 10000 samples">
+1.36 μs</td><td data-time="187.28589743589743" data-min="163.94230769230768" data-bytes="1312"
+data-allocs="4" title="1312 B · 4 allocations · 1813 samples">
+187.3 ns</td><td class='perf-na'>—</td></tr><tr data-op="Jacobian" data-name="Softmax" data-n="32" data-type="Float64">
+<th scope="row">Softmax<small>Jacobian</small></th><td>32</td>
+<td data-time="184.7644171779141">184.8 ns</td><td data-time="2768.5555555555557" data-min="2523.1111111111113" data-bytes="23040"
+data-allocs="144" title="23040 B · 144 allocations · 10000 samples">
+2.77 μs</td><td data-time="2254.5555555555557" data-min="1935.2222222222222" data-bytes="28880"
+data-allocs="103" title="28880 B · 103 allocations · 10000 samples">
+2.25 μs</td><td data-time="10083.0" data-min="8750.0" data-bytes="63488"
+data-allocs="480" title="63488 B · 480 allocations · 10000 samples">
+10.08 μs</td><td data-time="2504.6666666666665" data-min="2212.8888888888887" data-bytes="18864"
+data-allocs="19" title="18864 B · 19 allocations · 10000 samples">
+2.50 μs</td><td class='perf-na'>—</td></tr><tr data-op="Jacobian" data-name="Softmax" data-n="128" data-type="Float64">
+<th scope="row">Softmax<small>Jacobian</small></th><td>128</td>
+<td data-time="593.918918918919">593.9 ns</td><td data-time="33834.0" data-min="29542.0" data-bytes="320320"
+data-allocs="572" title="320320 B · 572 allocations · 8438 samples">
+33.83 μs</td><td data-time="30792.0" data-min="26917.0" data-bytes="431184"
+data-allocs="403" title="431184 B · 403 allocations · 9414 samples">
+30.79 μs</td><td data-time="112959.0" data-min="102834.0" data-bytes="868352"
+data-allocs="1920" title="868352 B · 1920 allocations · 2576 samples">
+112.96 μs</td><td data-time="37500.0" data-min="34500.0" data-bytes="316848"
+data-allocs="67" title="316848 B · 67 allocations · 7815 samples">
+37.50 μs</td><td class='perf-na'>—</td></tr></tbody></table></div></div><h2 id="Reading-the-numbers"><a class="docs-heading-anchor" href="#Reading-the-numbers">Reading the numbers</a><a id="Reading-the-numbers-1"></a><a class="docs-heading-anchor-permalink" href="#Reading-the-numbers" title="Permalink"></a></h2><ul><li><strong>N</strong> counts input values. Rows use Float64 unless marked F32. For a batched JVP the time covers all indicated directions together.</li><li><strong>Primal</strong> is the median time for the original function. <strong>Time / primal</strong> compares a derivative with that function. <strong>Time / IRDiff</strong> divides each backend&#39;s median by IRDiff&#39;s median. A value of 2× means the backend took twice as long as IRDiff on that row.</li><li><strong>Allocated memory</strong> and <strong>allocations</strong> describe Julia heap traffic per evaluation. They exclude preparation and preallocated output buffers. The CSV includes raw nanoseconds, bytes, allocation counts, sample counts and evaluations per sample.</li><li><strong>—</strong> means a combination was outside the comparison. <strong>Error</strong> means the call raised an exception. <strong>Mismatch</strong> means it failed a numerical check. The CSV records each status. Neither failure contributes a timing or a highlight.</li></ul><p>Small differences can change between runs. Compare rows with the same operation, input size, precision and direction count. In particular, a full Hessian produces an N × N matrix while an HVP produces a single vector.</p><h2 id="Coverage"><a class="docs-heading-anchor" href="#Coverage">Coverage</a><a id="Coverage-1"></a><a class="docs-heading-anchor-permalink" href="#Coverage" title="Permalink"></a></h2><p>The published CSV covers gradients, single and batched JVPs, pullbacks, in-place JVPs and Jacobians. The runner also supports scalar derivatives, HVPs, Hessians, the Gram matrix, strided views and the tanh network. Those additional runs are outside this snapshot. <a href="https://github.com/yolhan83/IRDiff.jl/blob/5734e13/docs/src/index.md#benchmarks">Earlier second-order and JLArray results</a> use a different protocol.</p><h2 id="What-is-timed"><a class="docs-heading-anchor" href="#What-is-timed">What is timed</a><a id="What-is-timed-1"></a><a class="docs-heading-anchor-permalink" href="#What-is-timed" title="Permalink"></a></h2><table><tr><th style="text-align: left">Operation</th><th style="text-align: left">DifferentiationInterface call</th><th style="text-align: left">Output</th></tr><tr><td style="text-align: left">Derivative</td><td style="text-align: left"><code>derivative</code></td><td style="text-align: left">One scalar derivative</td></tr><tr><td style="text-align: left">Gradient</td><td style="text-align: left"><code>gradient!</code></td><td style="text-align: left">Reverse gradient in a reusable buffer</td></tr><tr><td style="text-align: left">JVP and batched JVP</td><td style="text-align: left"><code>pushforward</code></td><td style="text-align: left">One directional derivative per seed</td></tr><tr><td style="text-align: left">Pullback</td><td style="text-align: left"><code>pullback!</code></td><td style="text-align: left">One vector-Jacobian product through a mutating map</td></tr><tr><td style="text-align: left">In-place JVP</td><td style="text-align: left"><code>pushforward!</code></td><td style="text-align: left">One Jacobian-vector product through that map</td></tr><tr><td style="text-align: left">Jacobian</td><td style="text-align: left"><code>jacobian!</code></td><td style="text-align: left">Dense matrix with a reusable output</td></tr><tr><td style="text-align: left">HVP</td><td style="text-align: left"><code>hvp!</code></td><td style="text-align: left">Hessian times one direction</td></tr><tr><td style="text-align: left">Hessian</td><td style="text-align: left"><code>hessian!</code></td><td style="text-align: left">Full dense matrix</td></tr></table><p>For second order, IRDiff, Enzyme and Mooncake each use their own forward mode over reverse mode. ForwardDiff uses forward over forward. <strong>FD over IRDiff</strong> differentiates an IRDiff reverse gradient with ForwardDiff. The first-order columns use each backend&#39;s native mode for the selected operation.</p><h2 id="Workloads"><a class="docs-heading-anchor" href="#Workloads">Workloads</a><a id="Workloads-1"></a><a class="docs-heading-anchor-permalink" href="#Workloads" title="Permalink"></a></h2><table><tr><th style="text-align: left">Family</th><th style="text-align: left">Computation</th></tr><tr><td style="text-align: left">Scalar</td><td style="text-align: left">A product with sine and an exponential, and a Newton iteration for the square root</td></tr><tr><td style="text-align: left">Reductions</td><td style="text-align: left">A sum of squares and sines, fused exponential broadcast, piecewise Huber loss and adjacent Rosenbrock terms</td></tr><tr><td style="text-align: left">Mutation and indexing</td><td style="text-align: left">A buffer written twice, a strided view and an in-place map of each input to its product with its sine</td></tr><tr><td style="text-align: left">Time and space</td><td style="text-align: left">A recurrent state driven by a sequence, a three-point diffusion stencil with fixed endpoints and its squared norm</td></tr><tr><td style="text-align: left">Linear algebra</td><td style="text-align: left">A 64 × 64 linear solve with an active right-hand side and the squared Frobenius norm of a 64 × 64 Gram matrix</td></tr><tr><td style="text-align: left">Statistical models</td><td style="text-align: left">Logistic loss with 256 observations and 64 weights, softmax and a dense 64 → 128 → 16 network with tanh activation</td></tr></table><h2 id="Measurement-protocol"><a class="docs-heading-anchor" href="#Measurement-protocol">Measurement protocol</a><a id="Measurement-protocol-1"></a><a class="docs-heading-anchor-permalink" href="#Measurement-protocol" title="Permalink"></a></h2><p>The snapshot uses IRDiff at <code>5734e13</code>, DifferentiationInterface 0.7.22, Enzyme 0.13.224, Mooncake 0.5.75, ForwardDiff 1.5.1 and BenchmarkTools 1.8.0 with Julia 1.13.5 on Apple Silicon (aarch64), with one Julia thread and one OpenBLAS thread. Inputs and directions come from fixed seeds. Each implementation uses a separate copy. Preparation, compilation, two numerical checks and BenchmarkTools tuning happen outside the timed samples. The measurement budget is 0.35 seconds per trial with up to 10,000 samples.</p><p>First-order checks use analytic derivatives. Second-order checks use centered differences of an analytic gradient with step 10⁻⁵. Both absolute and relative tolerances are 10⁻⁶ for Float64 and 3 × 10⁻⁴ for Float32. The benchmarks run on the CPU. The standalone scripts also cover JLArrays for testing array compatibility.</p><p>See <a href="../#First-call">First call</a> for compilation latency. The <a href="https://github.com/yolhan83/IRDiff.jl/blob/main/benchmark/README.md">benchmark guide</a> explains how to reproduce the measurements and how pull requests are compared with <code>main</code>.</p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../">« Home</a><a class="docs-footer-nextpage" href="../tutorials/getting_started/">Getting started »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Friday 18 December 2026 09:03">Friday 18 December 2026</span>. Using Julia version 1.13.5.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
