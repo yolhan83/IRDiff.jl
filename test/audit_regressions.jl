@@ -1087,3 +1087,50 @@ end
     s)
     @test slots(simple) <= slots(by_index)
 end
+
+# Functions of complex numbers: on their own, broadcast, and with several directions
+@testset "Functions of complex numbers" begin
+    z = [1.0 + 2im, 0.2 + 0.5im, -0.3 + 0.1im]
+    dz = [0.3 - 0.2im, 1.0 + 0.1im, -0.5 + 0.7im]
+    dz2 = [1.0im, 0.4 + 0im, 0.2 - 0.3im]
+    R, F = AutoIRDiff(), AutoIRDiffForward()
+    inner(a, b) = sum(real.(conj.(a) .* b))
+    function check(f, x, dx, dx2)
+        loss(y) = real(y) + 2 * imag(y) + abs2(y)
+        l1(x) = loss(sum(f.(x)))
+        l2(x) = loss(sum(map(f, x)))
+        l3(x) = loss(f(x[1]) + f(x[end]))
+        for l in (l1, l2, l3)
+            d, d2 = (_AUDIT_FDM(t -> l(x .+ t .* v), 0.0) for v in (dx, dx2))
+            g = DI.gradient(l, R, x)
+            @test eltype(g) == eltype(x)
+            @test inner(g, dx)≈d rtol=1e-7 atol=1e-8
+            @test DI.pushforward(l, F, x, (dx,))[1]≈d rtol=1e-7 atol=1e-8
+            @test collect(DI.pushforward(l, F, x, (dx, dx2)))≈[d, d2] rtol=1e-7 atol=1e-8
+        end
+    end
+    powers = (
+        z -> z^3, z -> z^2, z -> z^1, z -> z^0, z -> z^-1, z -> z^-2, z -> z^Int32(3),
+        z -> z^2.5, z -> z^2.0, z -> z^(1 // 2), z -> z^(1.5 + 0.5im), z -> z^z, z -> z^true)
+    others = (exp, log, log2, log10, log1p, sqrt, inv, sin,
+        tan, asin, acos, atan, asinh, acosh, atanh,
+        sinpi, tanpi, sinc, cot, z -> 2.0^z, z -> (-2.0)^z,
+        z -> (1.0 + 2im)^z, z -> ℯ^z, z -> z^real(z))
+    for f in (powers..., others...)
+        check(f, z, dz, dz2)
+    end
+    # Exponents that are real or integers: the derivative with respect to the exponent is kept
+    for f in (z -> 2.0^z, z -> (1.0 + 2im)^z, z -> z^z), x in (3.0 + 0im, 2.5 + 0im)
+        check(f, [x], [0.3 - 0.7im], [1.0 + 0im])
+    end
+    # A real number with a complex exponent
+    for f in (x -> x^(1.5 + 0.5im), x -> x^complex(x, 1.0), x -> (1.0 + 2im)^x),
+        x in (-2.0, 1.7)
+
+        check(f, [x], [1.0], [-0.5])
+    end
+    for f in (z -> z^1, z -> z^2, z -> z^3, z -> z^2.0)
+        check(f, [0.0im], [0.3 - 0.7im], [1.0 + 0im])
+    end
+    @test DI.gradient(z -> abs2(sum(z .^ 3)), R, ComplexF32.(z)) isa Vector{ComplexF32}
+end

@@ -492,6 +492,8 @@ y = xs[1] - xs[2]; (y, _as_type(y, _tsub(dxs[1], dxs[2]))))
                                                 (p * x^(p - 1)) * dx
 @inline _pow_dexp(x, p, y, ::Nothing) = nothing
 @inline _pow_dexp(x::Real, p, y, dp::Number) = x > 0 ? _pow_log(y, x) * dp : zero(y * dp)
+# A negative base has a complex logarithm
+@inline _pow_dexp(x::Real, p, y::Complex, dp::Number) = _pow_dexp(complex(x), p, y, dp)
 @inline _pow_dexp(x, p, y, dp::Number) = iszero(x) ? zero(y * dp) : _pow_log(y, x) * dp
 @inline function jvp(::typeof(^), xs::Tuple{Number,Number}, dxs::Tuple)
     x, p = xs

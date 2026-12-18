@@ -411,6 +411,9 @@ end
     end
     return TangentBatch(ntuple(i -> zero(y * @inbounds(dp.vals[i])), Val(B)))
 end
+# A negative base has a complex logarithm
+@inline _bpow_dexp(x::Real, p, y::Complex, dp::TangentBatch{B}) where {B} = _bpow_dexp(
+    complex(x), p, y, dp)
 @inline function _bpow_dexp(x, p, y, dp::TangentBatch{B}) where {B}
     if iszero(x)
         return TangentBatch(ntuple(i -> zero(y * @inbounds(dp.vals[i])), Val(B)))
@@ -1385,6 +1388,65 @@ end
 @inline _bdual_deriv(r::Complex{<:_BatchDual}, b::Int) = Complex(
     @inbounds(real(r).derivs[b]), @inbounds(imag(r).derivs[b]))
 @inline _bdual_deriv(r, ::Int) = _zero_element(r)
+
+# Functions of complex dual numbers. The code of Base for them needs functions that a dual number does not have
+# (`isinteger`, `nextfloat`), and takes shortcuts that would lose a part of the derivative, such as that of an exponent
+# which is an integer.
+const _AnyDual = Union{_ScalarDual,_BatchDual}
+@inline _complex_dual(y::Number, dy::Number) = Complex(
+    _ScalarDual(real(y), real(dy)), _ScalarDual(imag(y), imag(dy)))
+@inline _complex_dual(y::Number, dys::Tuple) = Complex(
+    _BatchDual(real(y), map(real, dys)), _BatchDual(imag(y), map(imag, dys)))
+@inline _dual_unary(f::F, z::Complex{<:_ScalarDual}) where {F} = _complex_dual(
+    jvp(f, (_dual_val(z),), (_dual_deriv(z),))...)
+@inline function _dual_unary(f::F, z::Complex{<:_BatchDual{B}}) where {F,B}
+    x = _bdual_val(z)
+    return _complex_dual(f(x),
+        ntuple(b -> last(jvp(f, (x,), (_bdual_deriv(z, b),))), Val(B)))
+end
+for f in _SCALAR_UNARY_FUNCS
+    f in (cbrt, rad2deg, deg2rad) && continue # real functions
+    @eval @inline Base.$(nameof(f))(z::Complex{<:_AnyDual}) = _dual_unary($f, z)
+end
+@inline jvp(::typeof(sinc), xs::Tuple{Complex}, dxs::Tuple) = (
+    sinc(xs[1]), _tscale(cosc(xs[1]), dxs[1]))
+@inline Base.sinc(z::Complex{<:_AnyDual}) = _dual_unary(sinc, z)
+
+# Value and derivatives, `nothing` for a constant
+@inline _dual_parts(x::Number) = (x, nothing)
+@inline _dual_parts(x::Union{_ScalarDual,Complex{<:_ScalarDual}}) = (
+    _dual_val(x), _dual_deriv(x))
+@inline _dual_parts(x::Union{_BatchDual{B},Complex{<:_BatchDual{B}}}) where {B} = (
+    _bdual_val(x), ntuple(b -> _bdual_deriv(x, b), Val(B)))
+@inline _pow_tangent(x, p, y, dx, dp) = _as_type(
+    y, _tadd(_pow_dbase(x, p, dx), _pow_dexp(x, p, y, dp)))
+@inline _pow_tangents(x, p, y, dx, dp) = _pow_tangent(x, p, y, dx, dp)
+@inline _pow_tangents(x, p, y, dx::Tuple, ::Nothing) = map(
+    d -> _pow_tangent(x, p, y, d, nothing), dx)
+@inline _pow_tangents(x, p, y, ::Nothing, dp::Tuple) = map(
+    d -> _pow_tangent(x, p, y, nothing, d), dp)
+@inline _pow_tangents(x, p, y, dx::Tuple, dp::Tuple) = map(
+    (d, e) -> _pow_tangent(x, p, y, d, e), dx, dp)
+@inline function _complex_dual_pow(a, b)
+    x, dx = _dual_parts(a)
+    p, dp = _dual_parts(b)
+    y = x^p
+    return _complex_dual(y, _pow_tangents(x, p, y, dx, dp))
+end
+@inline Base.:^(z::Complex{<:_AnyDual}, n::Bool) = _complex_dual_pow(z, Int(n))
+for P in (Integer, Rational, Real, _AnyDual, Complex{<:Real}, Complex{<:_AnyDual})
+    @eval @inline Base.:^(z::Complex{<:_AnyDual}, p::$P) = _complex_dual_pow(z, p)
+end
+for T in (Real, _AnyDual, Complex{<:Real})
+    @eval @inline Base.:^(x::$T, p::Complex{<:_AnyDual}) = _complex_dual_pow(x, p)
+end
+@inline Base.:^(x::_AnyDual, p::Complex{<:Real}) = _complex_dual_pow(x, p)
+@inline Base.:^(z::Complex{<:Real}, p::_AnyDual) = _complex_dual_pow(z, p)
+@inline Base.:^(::Irrational{:ℯ}, z::Complex{<:_AnyDual}) = exp(z)
+# The same types as the methods of Base
+@inline Base.:^(z::Complex{T}, p::Complex{T}) where {T<:_AnyDual} = _complex_dual_pow(z, p)
+@inline Base.:^(z::Complex{T}, p::T) where {T<:_AnyDual} = _complex_dual_pow(z, p)
+@inline Base.:^(z::T, p::Complex{T}) where {T<:_AnyDual} = _complex_dual_pow(z, p)
 
 # Zero-overhead wrapper presenting `B` tangent arrays as an array of `NTuple{B,T}`
 struct _BatchBroadcastArray{B,T,N,A<:AbstractArray{T,N}} <: AbstractArray{NTuple{B,T},N}

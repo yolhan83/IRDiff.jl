@@ -323,9 +323,12 @@ end
 end
 @inline function prim_binary_rev(::typeof(^), x::Number, y::Number, dy)
     dx = iszero(y) ? zero(x) * dy : conj(y * x^(y - 1)) * dy
-    dy_out = !iszero(x) ? conj(_pow_log(x^y, x)) * dy : zero(y)
-    return (dx, dy_out)
+    dy_out = !iszero(x) ? conj(_pow_log(x^y, complex(x))) * dy : zero(y)
+    return (_cotangent_of(x, dx), _cotangent_of(y, dy_out))
 end
+# The cotangent of a real number is real
+@inline _cotangent_of(::Number, d) = d
+@inline _cotangent_of(::Real, d::Number) = real(d)
 
 @inline function prim_binary_rev(::typeof(atan), y, x, dy)
     py, px = _scalar_atan2_partials(y, x)
