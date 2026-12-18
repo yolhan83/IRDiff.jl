@@ -446,6 +446,8 @@ Accumulate cotangent `dy` into shadow array `dA` at indices `idx...`.
     end
     return nothing
 end
+# IRStructurizer drops the flags of the statements, so `@inbounds` has to be inside a function
+@inline _getindex_inbounds(A, idx...) = @inbounds A[idx...]
 @inline function prim_getindex_rev!(dA::AbstractArray, dy, idx...)
     dy === nothing && return nothing
     if _all_scalar_indices(idx...)

@@ -2336,6 +2336,8 @@ end
     end
     return (nothing, nothing)
 end
+@inline jvp(::typeof(_getindex_inbounds), xs::Tuple{AbstractArray,Vararg}, dxs::Tuple) = @inbounds jvp(
+    getindex, xs, dxs)
 for f in (pop_tape!, peek_tape)
     @eval @inline function jvp(::typeof($f), xs::Tuple{Stack}, dxs::Tuple)
         x = $f(xs[1])

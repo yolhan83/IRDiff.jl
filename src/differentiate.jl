@@ -1097,7 +1097,7 @@ struct DiffContext
     ow_shadow_slots::Dict{Int,TypedIndex}    # same, for the shadow of the overwritten element
     ow_slots::Dict{Int,TypedIndex}           # orig ssa_idx => (slot_id, eltype)
     cond_slots::Dict{Int,Int}                     # orig IfOp ssa_idx => slot_id
-    for_slots::Dict{Int,Tuple{Int,Int,Int}}     # orig ForOp ssa_idx => (lo_slot, n_slot, st_slot)
+    for_slots::Dict{Int,Tuple{Int,Int,Int}}     # orig ForOp ssa_idx => (lo_slot, n_slot, st_slot), 0: literal
     revolve_ckpt_slots::Dict{Int,TypedIndex} # orig ForOp ssa_idx => (ckpt_slot, state_t)
     while_slots::Dict{Int,Int}                    # orig WhileOp ssa_idx => k_slot
     loop_slots::Dict{Int,Tuple{Int,Int}}         # orig LoopOp ssa_idx => (cnt_slot, tag_slot)
@@ -1284,8 +1284,7 @@ function _remat_val!(
             vals, Operand[_remat_val!(ctx, b, block, am, x) for x in indices])
         # The forward pass has checked the bounds
         res = emit!(
-            b, block, Expr(:call, Base.getindex, _raws(vals)...),
-            type, _IR_FLAG_INBOUNDS)
+            b, block, Expr(:call, _getindex_inbounds, _raws(vals)...), type)
         am.val_map[a] = Operand(res)
         return Operand(res)
     elseif haskey(ctx.remat_ops, id)
@@ -3097,14 +3096,16 @@ function _diff_for_fwd!(
             :call, GlobalRef(IRDiff, :_for_n_iter), _raw(flo), _raw(fhi), _raw(fst)),
         TypeRef(Int))
 
-    lo_slot = add_slot!(fwd_b.tape_layout, TypeRef(Int), :counter)
+    # A literal bound or step is not recorded. The compiler then knows the step of the reverse loop: without it, the
+    # entries that two iterations share go through memory.
+    lo_slot = op.lower isa Int ? 0 : add_slot!(fwd_b.tape_layout, TypeRef(Int), :counter)
     n_slot = add_slot!(fwd_b.tape_layout, TypeRef(Int), :counter)
-    st_slot = add_slot!(fwd_b.tape_layout, TypeRef(Int), :counter)
+    st_slot = op.step isa Int ? 0 : add_slot!(fwd_b.tape_layout, TypeRef(Int), :counter)
     ctx.for_slots[idx] = (lo_slot, n_slot, st_slot)
     if record_tbr
-        emit_push!(fwd_b, fwd_block, lo_slot, TypeRef(Int), flo)
+        lo_slot == 0 || emit_push!(fwd_b, fwd_block, lo_slot, TypeRef(Int), flo)
         emit_push!(fwd_b, fwd_block, n_slot, TypeRef(Int), Operand(fn_iter))
-        emit_push!(fwd_b, fwd_block, st_slot, TypeRef(Int), fst)
+        st_slot == 0 || emit_push!(fwd_b, fwd_block, st_slot, TypeRef(Int), fst)
     end
 
     use_revolve = _can_replay(ctx, op)
@@ -4662,9 +4663,9 @@ function _diff_for_rev!(
         outer_needed::Set{Int}
 )
     lo_slot, n_slot, st_slot = ctx.for_slots[idx]
-    rst = emit_pop!(rev_b, rev_block, st_slot, TypeRef(Int))
+    rst = st_slot == 0 ? op.step::Int : emit_pop!(rev_b, rev_block, st_slot, TypeRef(Int))
     rn_iter = emit_pop!(rev_b, rev_block, n_slot, TypeRef(Int))
-    rlo = emit_pop!(rev_b, rev_block, lo_slot, TypeRef(Int))
+    rlo = lo_slot == 0 ? op.lower::Int : emit_pop!(rev_b, rev_block, lo_slot, TypeRef(Int))
 
     cont_term = terminator(op.body)::ContinueOp
     n_carried = length(op.init_values)

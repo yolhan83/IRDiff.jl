@@ -3241,6 +3241,10 @@ end
     end
     return (nothing, nothing)
 end
+@inline function jvp_batch(w::Val{B}, ::typeof(_getindex_inbounds),
+        xs::Tuple{AbstractArray,Vararg}, dxs::Tuple) where {B}
+    return @inbounds jvp_batch(w, getindex, xs, dxs)
+end
 for f in (pop_tape!, peek_tape)
     @eval @inline function jvp_batch(
             ::Val{B}, ::typeof($f), xs::Tuple{Stack}, dxs::Tuple) where {B}

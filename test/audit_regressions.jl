@@ -883,3 +883,54 @@ end
         @test H ≈ 2 .* g .* g'
     end
 end
+
+# A literal first index or step is not recorded on the tape, and the reverse pass reads `x` again without checking the
+# bounds that the forward pass has checked
+@testset "Loops with literal and variable bounds" begin
+    term(x, i, j) = 3 * (x[i] - x[j]^2)^2 + x[j]
+    function up(x, lo, st)
+        s = zero(eltype(x))
+        for i in lo:st:(length(x) - 1)
+            s += term(x, i + 1, i)
+        end
+        return s
+    end
+    function down(x)
+        s = zero(eltype(x))
+        for i in (length(x) - 1):-1:1
+            s += term(x, i + 1, i)
+        end
+        return s
+    end
+    function nested(x)
+        s = zero(eltype(x))
+        for j in 1:2:(length(x) - 1), i in 2:j
+            s += term(x, i, j) * sin(s)
+        end
+        return s
+    end
+    function carried(x)
+        s = one(eltype(x))
+        for i in 2:3:length(x)
+            s = sin(s) * x[i] + x[i - 1]
+        end
+        return s
+    end
+    x = [0.3, -0.7, 0.2, 0.9, -0.4, 0.6, 0.1]
+    fs = (x -> up(x, 1, 1), x -> up(x, 2, 2), x -> up(x, 9, 1),
+        x -> up(x, length(x) - 5, length(x) - 4),
+        down, nested, carried)
+    for f in fs
+        g = ForwardDiff.gradient(f, x)
+        @test DI.gradient(f, AutoIRDiff(), x) ≈ g
+        @test DI.gradient(f, AutoIRDiff(checkpointing = Revolve(2)), x) ≈ g
+        @test DI.hessian(f, AutoIRDiff(), x) ≈ ForwardDiff.hessian(f, x)
+        @test DI.gradient(f, AutoIRDiff(), view([x; x], 1:7)) ≈ g
+    end
+    # The vector loses entries after the loop
+    for shrink! in (x -> resize!(x, 1), empty!, pop!, popfirst!)
+        @test DI.gradient(x -> (s = down(x); shrink!(x); s), AutoIRDiff(), copy(x)) ≈
+              ForwardDiff.gradient(down, x)
+    end
+    @test_throws BoundsError DI.gradient(x -> up(x, 0, 1), AutoIRDiff(), x)
+end
