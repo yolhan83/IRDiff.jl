@@ -830,4 +830,17 @@ _audit_unstable(x) = (r = Ref{Any}(x[1]); r[] * x[2])
     @test isempty(filter(!startswith("Any value"), IRDiff.strict_report(r.plan.closure.oc)))
     @test DI.gradient(mixed, AutoIRDiffForward(chunksize = 2), [0.3, 0.7]) ≈ [1.0, 4.0]
     @test_throws "different types" IRDiff.TangentBatch((1.0, 2))
+    # Second order: calls whose arguments have a small `Union` type use one plan for each concrete signature
+    split(f, Ts...) = (F = IRDiff.TypeRef(typeof(f));
+    ts = IRDiff.TypeList(Ts);
+    IRDiff._is_split_call(F, ts, Base.get_world_counter()) ?
+    Set(s.type for s in IRDiff._split_signatures(F, ts)) : nothing)
+    @test split(*, Union{Int,Float64}, Float64) ==
+          Set([Tuple{typeof(*),Int,Float64}, Tuple{typeof(*),Float64,Float64}])
+    @test split(sin, Real) === nothing
+    # A signature without method is an error only if it is met
+    @test split(sin, Union{Nothing,Float64}) === nothing
+    FF = DI.SecondOrder(AutoIRDiffForward(), AutoIRDiffForward())
+    in_union(x) = (v = Union{Float64,Int}[x[1], 2, x[2]]; sum(y * x[1] for y in v))
+    @test DI.hessian(in_union, FF, [0.3, 0.7]) ≈ [2.0 1.0; 1.0 0.0]
 end
