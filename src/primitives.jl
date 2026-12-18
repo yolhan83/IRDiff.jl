@@ -263,6 +263,9 @@ end
 @inline prim_binary_rev(::typeof(*), x, ::Nothing, dy) = (nothing, conj(x) * dy)
 @inline prim_binary_rev(::typeof(*), ::Nothing, ::Nothing, dy) = (nothing, nothing)
 @inline prim_binary_rev(::typeof(/), x, y, dy) = _scalar_div_rev(x, y, dy)
+# The numerator is not recorded when the denominator is constant
+@inline prim_binary_rev(::typeof(/), ::Nothing, y, dy) = (dy / conj(y), nothing)
+@inline prim_binary_rev(::typeof(\), x, ::Nothing, dy) = (nothing, dy / conj(x))
 @inline function prim_binary_rev(::typeof(\), x, y, dy)
     dy2, dx2 = _scalar_div_rev(y, x, dy)
     return (dx2, dy2)

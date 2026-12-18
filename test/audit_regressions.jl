@@ -858,3 +858,28 @@ _audit_unstable(x) = (r = Ref{Any}(x[1]); r[] * x[2])
     in_union(x) = (v = Union{Float64,Int}[x[1], 2, x[2]]; sum(y * x[1] for y in v))
     @test DI.hessian(in_union, FF, [0.3, 0.7]) ≈ [2.0 1.0; 1.0 0.0]
 end
+
+# The numerator of a division by a constant is not recorded on the tape: the rule must not read it
+@testset "Division by a constant in a loop" begin
+    over(x, c) = (s = zero(eltype(x));
+    for i in 2:length(x)
+        s += (x[i - 1] + 2 * x[i]) / c
+    end;
+    s)
+    under(x, c) = (s = zero(eltype(x));
+    for i in 2:length(x)
+        s += c \ (x[i - 1] + 2 * x[i])
+    end;
+    s)
+    x = [0.3, 0.7, -0.2]
+    for f in (over, under)
+        @test DI.gradient(x -> f(x, 4), AutoIRDiff(), x) ≈ [0.25, 0.75, 0.5]
+        z = complex.(x, 1.0)
+        @test DI.gradient(z -> real(f(z, 4.0 + 0im)), AutoIRDiff(), z) ≈ [0.25, 0.75, 0.5]
+        # ForwardDiff over the reverse mode of IRDiff
+        H = DI.hessian(
+            x -> f(x, 4)^2, DI.SecondOrder(DI.AutoForwardDiff(), AutoIRDiff()), x)
+        g = [0.25, 0.75, 0.5]
+        @test H ≈ 2 .* g .* g'
+    end
+end
