@@ -9,7 +9,8 @@ using IRStructurizer: StructuredIRCode, Block, BlockArgument, ControlFlowOp,
                       YieldOp, ContinueOp, BreakOp, ConditionOp, LeaveOp,
                       Undef, UnstructuredControlFlowError,
                       instructions, arguments, terminator, operands, blocks,
-                      ssavalue, value_type, source_location, carries
+                      ssavalue, value_type, source_location, carries, init_value, body_arg,
+                      after_arg, term_value
 using MistyClosures: MistyClosure
 using WrappedUnions: @wrapped, unwrap
 using EnzymeCore

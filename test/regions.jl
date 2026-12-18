@@ -8,7 +8,7 @@ const D = IRDiff
     outer, inner = S.Block(), S.Block()
     S.StructuredIRCode(Any[], Any[], outer, 0)
     push!(outer, S.LoopOp(inner, Any[]), Nothing)
-    for body in (outer, inner)
+    for body in (inner, outer)
         body.terminator = S.ContinueOp(Any[1])
         left, right = S.Block(), S.Block()
         push!(body, S.IfOp(true, left, right), Nothing)
@@ -18,12 +18,9 @@ const D = IRDiff
         push!(right, S.IfOp(true, a, b), Nothing)
         a.terminator = S.ContinueOp(Any[3])
         b.terminator = S.BreakOp(Any[4])
-        cs, bs = S.ContinueOp[], S.BreakOp[]
-        D._collect_loop_terminators!(cs, bs, body)
-        terms = S.reachable_terminators(body)
-        @test cs == filter(t -> t isa S.ContinueOp, terms) ==
-              [body.terminator, a.terminator]
-        @test bs == filter(t -> t isa S.BreakOp, terms) == [left.terminator, b.terminator]
+        terms = S.carries(S.LoopOp(body, Any[0])).terminators
+        @test filter(t -> t isa S.ContinueOp, terms) == [body.terminator, a.terminator]
+        @test filter(t -> t isa S.BreakOp, terms) == [left.terminator, b.terminator]
     end
 end
 
@@ -111,5 +108,82 @@ end
     end
     backend = DI.SecondOrder(AutoIRDiff(), AutoIRDiffForward())
     @test DI.hessian(loss, backend, [0.2, 0.3, 1.0]) ≈ [1.0 0 0; 0 1 0; 0 0 0]
+end
+
+function roots(op)
+    entry = S.Block()
+    S.StructuredIRCode(Any[], Any[], entry, 0)
+    push!(entry, op,
+        op isa S.LoopOp ? Tuple{Vector{Float64},Vector{Float64}} : Tuple{Vector{Float64}})
+    ssas, args = Dict{Int,Vector{D.IRKey}}(), Dict{Int,Vector{D.IRKey}}()
+    outs = Dict{Int,Vector{Vector{D.IRKey}}}()
+    for i in 1:5
+        D._build_root_map!(entry, Set{Int}(), ssas, args, outs,
+            Set{Int}(), Set([1, 2]), Dict{Int,Vector{D.Operand}}()) || return args, outs[1]
+    end
+    error("alias analysis did not converge")
+end
+
+@testset "Loop roots distinguish carried values and exits" begin
+    x, y = Core.Argument(1), Core.Argument(2)
+    rx, ry = D._arg_key(1), D._arg_key(2)
+    a, b = S.BlockArgument(1, Vector{Float64}), S.BlockArgument(2, Vector{Float64})
+    for n in (0, 3)
+        body = S.Block()
+        push!(body.args, a)
+        body.terminator = S.ContinueOp(Any[y])
+        args, out = roots(S.ForOp(0, n, 1, S.BlockArgument(3, Int), body, Any[x]))
+        @test args[1] == [rx, ry]
+        @test out == [[rx, ry]]
+    end
+    before, after = S.Block(), S.Block()
+    push!(before.args, a)
+    push!(after.args, b)
+    before.terminator = S.ConditionOp(false, Any[a])
+    after.terminator = S.YieldOp(Any[y])
+    args, out = roots(S.WhileOp(before, after, Any[x]))
+    @test args[1] == args[2] == [rx, ry]
+    @test out == [[rx, ry]]
+    body = S.Block()
+    push!(body.args, a)
+    body.terminator = S.BreakOp(Any[y, a])
+    args, out = roots(S.LoopOp(body, Any[x]))
+    @test args[1] == [rx]
+    @test out == [[ry], [rx]]
+end
+
+@testset "Zero iterations preserve the initial tangent and adjoint" begin
+    function recurrence(x)
+        s = x[1]
+        for i in 2:length(x)
+            x[i] < 0 && break
+            s = s * x[i] + x[1]
+        end
+        return s
+    end
+    for (x, g) in (([2.0], [1.0]), ([2.0, -1.0], [1.0, 0.0]),
+        ([2.0, 3.0, -1.0], [4.0, 2.0, 0.0]))
+        @test D.gradient(recurrence, x) == g
+        prep = D.prepare_pushforward(recurrence, x)
+        @test D.value_and_pushforward(prep, recurrence, x, ones(length(x))) ==
+              (recurrence(x), sum(g))
+    end
+end
+
+@testset "Only the taken break defines the result" begin
+    function first_positive(x)
+        local y
+        for v in x
+            if v > 0
+                y = v^2
+                break
+            end
+        end
+        return @isdefined(y) ? y : x[1]
+    end
+    for (x, g) in (([-2.0, -3.0], [1.0, 0.0]), ([-2.0, 3.0], [0.0, 6.0]))
+        @test D.gradient(first_positive, x) == g
+        @test DI.gradient(first_positive, AutoIRDiffForward(), x) == g
+    end
 end
 end

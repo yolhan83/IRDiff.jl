@@ -142,17 +142,7 @@ function _collect_for_iv_args!(iv_ids::Set{Int}, block::Block)
     return iv_ids
 end
 
-function _collect_loop_terminators!(
-        continues::Vector{ContinueOp},
-        breaks::Vector{BreakOp},
-        block::Block
-)
-    for term in IRStructurizer.reachable_terminators(block)
-        term isa ContinueOp && push!(continues, term)
-        term isa BreakOp && push!(breaks, term)
-    end
-    return nothing
-end
+_carry_inits(cs::IRStructurizer.LoopCarries) = Operand[Operand(init_value(c)) for c in cs]
 
 #=============================================================================
  Inactive / Alias / Mutation Classification Tables
@@ -498,95 +488,66 @@ function _build_root_map!(
                         outs[k], _get_roots(Operand(y.values[k]), ssa_roots, ba_roots))
                 end
             end
-        elseif stmt isa ForOp
-            n_carries = length(stmt.init_values)
-            for k in 1:n_carries
-                changed |= _set_ba_roots!(ba_roots, stmt.body.args[k].id,
-                    _get_roots(Operand(stmt.init_values[k]), ssa_roots, ba_roots))
+        elseif stmt isa Union{ForOp,WhileOp,LoopOp}
+            cs = carries(stmt)
+            for c in cs
+                changed |= _set_ba_roots!(ba_roots, body_arg(c).id,
+                    _get_roots(Operand(init_value(c)), ssa_roots, ba_roots))
             end
+            if stmt isa WhileOp
+                changed |= _build_root_map!(
+                    stmt.before, dead_throw_ssas, ssa_roots, ba_roots,
+                    cf_output_roots, memory_ssas, memory_args, returned_args)
+                cond = stmt.before.terminator
+                if cond isa ConditionOp
+                    for k in 1:min(length(cs), length(stmt.after.args), length(cond.args))
+                        changed |= _set_ba_roots!(
+                            ba_roots, after_arg(cs[k]).id,
+                            _get_roots(Operand(cond.args[k]), ssa_roots, ba_roots))
+                    end
+                end
+            end
+            body = stmt isa WhileOp ? stmt.after : stmt.body
             changed |= _build_root_map!(
-                stmt.body, dead_throw_ssas, ssa_roots, ba_roots,
+                body, dead_throw_ssas, ssa_roots, ba_roots,
                 cf_output_roots, memory_ssas, memory_args, returned_args)
-            continues = ContinueOp[]
-            breaks = BreakOp[]
-            _collect_loop_terminators!(continues, breaks, stmt.body)
-            for c in continues
-                for k in 1:min(n_carries, length(c.values))
-                    changed |= _set_ba_roots!(ba_roots, stmt.body.args[k].id,
-                        _get_roots(Operand(c.values[k]), ssa_roots, ba_roots))
+            for t in cs.terminators
+                (t isa ContinueOp || (stmt isa WhileOp && t isa YieldOp)) || continue
+                for k in 1:min(length(cs), length(t.values))
+                    changed |= _set_ba_roots!(ba_roots, body_arg(cs[k]).id,
+                        _get_roots(Operand(term_value(cs[k], t)),
+                            ssa_roots, ba_roots))
                 end
             end
-            outs = _outputs!(cf_output_roots, idx, n_carries)
-            for k in 1:n_carries
-                changed |= _merge_roots!(
-                    outs[k], _get_roots(Operand(stmt.body.args[k]), ssa_roots, ba_roots))
-            end
-        elseif stmt isa WhileOp
-            n_carries = length(stmt.init_values)
-            for k in 1:n_carries
-                changed |= _set_ba_roots!(ba_roots, stmt.before.args[k].id,
-                    _get_roots(Operand(stmt.init_values[k]), ssa_roots, ba_roots))
-            end
-            changed |= _build_root_map!(
-                stmt.before, dead_throw_ssas, ssa_roots, ba_roots,
-                cf_output_roots, memory_ssas, memory_args, returned_args)
-            cond_term = stmt.before.terminator
-            if cond_term isa ConditionOp
-                for k in 1:min(length(stmt.after.args), length(cond_term.args))
-                    changed |= _set_ba_roots!(ba_roots, stmt.after.args[k].id,
-                        _get_roots(Operand(cond_term.args[k]), ssa_roots, ba_roots))
+            if stmt isa ForOp
+                outs = _outputs!(cf_output_roots, idx, length(cs))
+                for (k, c) in enumerate(cs)
+                    changed |= _merge_roots!(outs[k],
+                        _get_roots(
+                            Operand(body_arg(c)), ssa_roots, ba_roots))
                 end
-            end
-            changed |= _build_root_map!(
-                stmt.after, dead_throw_ssas, ssa_roots, ba_roots,
-                cf_output_roots, memory_ssas, memory_args, returned_args)
-            continues = ContinueOp[]
-            breaks = BreakOp[]
-            _collect_loop_terminators!(continues, breaks, stmt.after)
-            yields_after = YieldOp[]
-            _collect_yields!(yields_after, stmt.after)
-            for c in Iterators.flatten((continues, yields_after))
-                for k in 1:min(n_carries, length(c.values))
-                    changed |= _set_ba_roots!(ba_roots, stmt.before.args[k].id,
-                        _get_roots(Operand(c.values[k]), ssa_roots, ba_roots))
+            elseif stmt isa WhileOp
+                cond = stmt.before.terminator
+                n_out = cond isa ConditionOp ? length(cond.args) : length(cs)
+                outs = _outputs!(cf_output_roots, idx, n_out)
+                if cond isa ConditionOp
+                    for k in 1:n_out
+                        changed |= _merge_roots!(outs[k],
+                            _get_roots(Operand(cond.args[k]), ssa_roots, ba_roots))
+                    end
                 end
-            end
-            n_out = cond_term isa ConditionOp ? length(cond_term.args) : n_carries
-            outs = _outputs!(cf_output_roots, idx, n_out)
-            if cond_term isa ConditionOp
-                for k in 1:n_out
-                    changed |= _merge_roots!(
-                        outs[k], _get_roots(
-                            Operand(cond_term.args[k]), ssa_roots, ba_roots))
-                end
-            end
-        elseif stmt isa LoopOp
-            n_carries = length(stmt.init_values)
-            for k in 1:n_carries
-                changed |= _set_ba_roots!(ba_roots, stmt.body.args[k].id,
-                    _get_roots(Operand(stmt.init_values[k]), ssa_roots, ba_roots))
-            end
-            changed |= _build_root_map!(
-                stmt.body, dead_throw_ssas, ssa_roots, ba_roots,
-                cf_output_roots, memory_ssas, memory_args, returned_args)
-            continues = ContinueOp[]
-            breaks = BreakOp[]
-            _collect_loop_terminators!(continues, breaks, stmt.body)
-            for c in continues
-                for k in 1:min(n_carries, length(c.values))
-                    changed |= _set_ba_roots!(ba_roots, stmt.body.args[k].id,
-                        _get_roots(Operand(c.values[k]), ssa_roots, ba_roots))
-                end
-            end
-            n_out = isempty(breaks) ? 0 : length(breaks[1].values)
-            outs = _outputs!(cf_output_roots, idx, n_out)
-            while length(outs) < n_out
-                push!(outs, IRKey[])
-            end
-            for b in breaks
-                for k in 1:min(n_out, length(b.values))
-                    changed |= _merge_roots!(
-                        outs[k], _get_roots(Operand(b.values[k]), ssa_roots, ba_roots))
+            else
+                # A differentiated loop can return more or fewer values than it carries.
+                outs = _outputs!(cf_output_roots, idx, 0)
+                for t in cs.terminators
+                    t isa BreakOp || continue
+                    while length(outs) < length(t.values)
+                        push!(outs, IRKey[])
+                    end
+                    for k in eachindex(t.values)
+                        changed |= _merge_roots!(outs[k],
+                            _get_roots(Operand(t.values[k]), ssa_roots, ba_roots))
+                    end
                 end
             end
         elseif stmt isa PiNode
@@ -736,6 +697,12 @@ end
  Pass 2: Forward + Backward Activity Analysis
 =============================================================================#
 
+function _join_output!(outs::Vector{ActivityKind}, k::Int, act::ActivityKind)
+    old = outs[k]
+    outs[k] = join_activity(old, act)
+    return old != outs[k]
+end
+
 function _set_ssa_act!(ssa_acts::Dict{Int,ActivityKind}, idx::Int, act::ActivityKind)::Bool
     old = get(ssa_acts, idx, ACT_CONST)
     nxt = join_activity(old, act)
@@ -850,110 +817,68 @@ function _forward_block!(
             joined = isempty(outs) ? ACT_CONST : reduce(join_activity, outs)
             changed |= _set_ssa_act!(ssa_acts, idx, _constrain_by_type(joined, type_act))
 
-        elseif stmt isa ForOp
-            changed |= _set_ba_act!(ba_acts, stmt.iv_arg.id, ACT_CONST)
-            n_carries = length(stmt.init_values)
-            for k in 1:n_carries
-                init_a = _val_activity(
-                    Operand(stmt.init_values[k]), arg_acts, ssa_acts, ba_acts)
-                changed |= _set_ba_act!(ba_acts, stmt.body.args[k].id, init_a)
+        elseif stmt isa Union{ForOp,WhileOp,LoopOp}
+            cs = carries(stmt)
+            if stmt isa ForOp
+                changed |= _set_ba_act!(ba_acts, stmt.iv_arg.id, ACT_CONST)
             end
-            changed |= _forward_block!(stmt.body, arg_acts, ssa_acts, ba_acts, root_acts,
-                cf_output_acts, ssa_roots, ba_roots, dead_throw_ssas, numbers, mutated_args)
-            continues = ContinueOp[]
-            breaks = BreakOp[]
-            _collect_loop_terminators!(continues, breaks, stmt.body)
-            for c in continues
-                for k in 1:min(n_carries, length(c.values))
-                    ca = _val_activity(Operand(c.values[k]), arg_acts, ssa_acts, ba_acts)
-                    changed |= _set_ba_act!(ba_acts, stmt.body.args[k].id, ca)
-                end
+            for c in cs
+                init_a = _val_activity(Operand(init_value(c)), arg_acts, ssa_acts, ba_acts)
+                changed |= _set_ba_act!(ba_acts, body_arg(c).id, init_a)
             end
-            outs = _outputs!(cf_output_acts, idx, n_carries)
-            for k in 1:n_carries
-                ba = get(ba_acts, stmt.body.args[k].id, ACT_CONST)
-                if ba != outs[k]
-                    outs[k] = join_activity(outs[k], ba)
-                    changed = true
-                end
-            end
-            joined = isempty(outs) ? ACT_CONST : reduce(join_activity, outs)
-            changed |= _set_ssa_act!(ssa_acts, idx, _constrain_by_type(joined, type_act))
-
-        elseif stmt isa WhileOp
-            n_carries = length(stmt.init_values)
-            for k in 1:n_carries
-                init_a = _val_activity(
-                    Operand(stmt.init_values[k]), arg_acts, ssa_acts, ba_acts)
-                changed |= _set_ba_act!(ba_acts, stmt.before.args[k].id, init_a)
-            end
-            changed |= _forward_block!(stmt.before, arg_acts, ssa_acts, ba_acts, root_acts,
-                cf_output_acts, ssa_roots, ba_roots, dead_throw_ssas, numbers, mutated_args)
-            cond_term = stmt.before.terminator
-            if cond_term isa ConditionOp
-                for k in 1:min(length(stmt.after.args), length(cond_term.args))
-                    ca = _val_activity(
-                        Operand(cond_term.args[k]), arg_acts, ssa_acts, ba_acts)
-                    changed |= _set_ba_act!(ba_acts, stmt.after.args[k].id, ca)
-                end
-            end
-            changed |= _forward_block!(stmt.after, arg_acts, ssa_acts, ba_acts, root_acts,
-                cf_output_acts, ssa_roots, ba_roots, dead_throw_ssas, numbers, mutated_args)
-            continues = ContinueOp[]
-            breaks = BreakOp[]
-            _collect_loop_terminators!(continues, breaks, stmt.after)
-            yields_after = YieldOp[]
-            _collect_yields!(yields_after, stmt.after)
-            for c in Iterators.flatten((continues, yields_after))
-                for k in 1:min(n_carries, length(c.values))
-                    ca = _val_activity(Operand(c.values[k]), arg_acts, ssa_acts, ba_acts)
-                    changed |= _set_ba_act!(ba_acts, stmt.before.args[k].id, ca)
-                end
-            end
-            n_out = cond_term isa ConditionOp ? length(cond_term.args) : n_carries
-            outs = _outputs!(cf_output_acts, idx, n_out)
-            if cond_term isa ConditionOp
-                for k in 1:n_out
-                    ca = _val_activity(
-                        Operand(cond_term.args[k]), arg_acts, ssa_acts, ba_acts)
-                    if ca != outs[k]
-                        outs[k] = join_activity(outs[k], ca)
-                        changed = true
+            if stmt isa WhileOp
+                changed |= _forward_block!(
+                    stmt.before, arg_acts, ssa_acts, ba_acts, root_acts,
+                    cf_output_acts, ssa_roots, ba_roots, dead_throw_ssas, numbers, mutated_args)
+                cond_term = stmt.before.terminator
+                if cond_term isa ConditionOp
+                    for k in 1:min(
+                        length(cs), length(stmt.after.args), length(cond_term.args))
+                        ca = _val_activity(Operand(term_value(cs[k], cond_term)),
+                            arg_acts, ssa_acts, ba_acts)
+                        changed |= _set_ba_act!(ba_acts, after_arg(cs[k]).id, ca)
                     end
                 end
             end
-            joined = isempty(outs) ? ACT_CONST : reduce(join_activity, outs)
-            changed |= _set_ssa_act!(ssa_acts, idx, _constrain_by_type(joined, type_act))
-
-        elseif stmt isa LoopOp
-            n_carries = length(stmt.init_values)
-            for k in 1:n_carries
-                init_a = _val_activity(
-                    Operand(stmt.init_values[k]), arg_acts, ssa_acts, ba_acts)
-                changed |= _set_ba_act!(ba_acts, stmt.body.args[k].id, init_a)
-            end
-            changed |= _forward_block!(stmt.body, arg_acts, ssa_acts, ba_acts, root_acts,
+            body = stmt isa WhileOp ? stmt.after : stmt.body
+            changed |= _forward_block!(body, arg_acts, ssa_acts, ba_acts, root_acts,
                 cf_output_acts, ssa_roots, ba_roots, dead_throw_ssas, numbers, mutated_args)
-            continues = ContinueOp[]
-            breaks = BreakOp[]
-            _collect_loop_terminators!(continues, breaks, stmt.body)
-            for c in continues
-                for k in 1:min(n_carries, length(c.values))
-                    ca = _val_activity(Operand(c.values[k]), arg_acts, ssa_acts, ba_acts)
-                    changed |= _set_ba_act!(ba_acts, stmt.body.args[k].id, ca)
+            for t in cs.terminators
+                (t isa ContinueOp || (stmt isa WhileOp && t isa YieldOp)) || continue
+                for k in 1:min(length(cs), length(t.values))
+                    ca = _val_activity(
+                        Operand(term_value(cs[k], t)), arg_acts, ssa_acts, ba_acts)
+                    changed |= _set_ba_act!(ba_acts, body_arg(cs[k]).id, ca)
                 end
             end
-            n_out = isempty(breaks) ? 0 : length(breaks[1].values)
-            outs = _outputs!(cf_output_acts, idx, n_out)
-            while length(outs) < n_out
-                push!(outs, ACT_CONST)
-            end
-            for b in breaks
-                for k in 1:min(n_out, length(b.values))
-                    ba = _val_activity(Operand(b.values[k]), arg_acts, ssa_acts, ba_acts)
-                    if ba != outs[k]
-                        outs[k] = join_activity(outs[k], ba)
-                        changed = true
+            if stmt isa ForOp
+                outs = _outputs!(cf_output_acts, idx, length(cs))
+                for (k, c) in enumerate(cs)
+                    ba = get(ba_acts, body_arg(c).id, ACT_CONST)
+                    changed |= _join_output!(outs, k, ba)
+                end
+            elseif stmt isa WhileOp
+                cond_term = stmt.before.terminator
+                n_out = cond_term isa ConditionOp ? length(cond_term.args) : length(cs)
+                outs = _outputs!(cf_output_acts, idx, n_out)
+                if cond_term isa ConditionOp
+                    for k in 1:n_out
+                        ca = _val_activity(
+                            Operand(cond_term.args[k]), arg_acts, ssa_acts, ba_acts)
+                        changed |= _join_output!(outs, k, ca)
+                    end
+                end
+            else
+                outs = _outputs!(cf_output_acts, idx, 0)
+                for t in cs.terminators
+                    t isa BreakOp || continue
+                    while length(outs) < length(t.values)
+                        push!(outs, ACT_CONST)
+                    end
+                    for k in eachindex(t.values)
+                        ba = _val_activity(
+                            Operand(t.values[k]), arg_acts, ssa_acts, ba_acts)
+                        changed |= _join_output!(outs, k, ba)
                     end
                 end
             end
@@ -1274,121 +1199,66 @@ function _backward_block!(
                 stmt.else_region, arg_acts, ssa_acts, ba_acts, ssa_roots, ba_roots,
                 useful_ssas, useful_bas, useful_roots, useful_cf_fields, dead_throw_ssas, mutated_args)
 
-        elseif stmt isa ForOp
-            n_carries = length(stmt.init_values)
-            if_useful = idx in useful_ssas
+        elseif stmt isa Union{ForOp,WhileOp,LoopOp}
+            cs = carries(stmt)
             ufields = get(useful_cf_fields, idx, Set{Int}())
-            for k in 1:n_carries
-                if (if_useful && isempty(ufields)) || (k in ufields)
-                    if get(ba_acts, stmt.body.args[k].id, ACT_CONST) != ACT_CONST &&
-                       !(stmt.body.args[k].id in useful_bas)
-                        push!(useful_bas, stmt.body.args[k].id)
+            all_fields = idx in useful_ssas && isempty(ufields)
+            if stmt isa ForOp
+                for (k, c) in enumerate(cs)
+                    (all_fields || k in ufields) || continue
+                    id = body_arg(c).id
+                    if get(ba_acts, id, ACT_CONST) != ACT_CONST && !(id in useful_bas)
+                        push!(useful_bas, id)
                         changed = true
                     end
                 end
-            end
-            continues = ContinueOp[]
-            breaks = BreakOp[]
-            _collect_loop_terminators!(continues, breaks, stmt.body)
-            for c in continues
-                for k in 1:min(n_carries, length(c.values))
-                    if stmt.body.args[k].id in useful_bas
+            elseif stmt isa WhileOp
+                cond_term = stmt.before.terminator
+                if cond_term isa ConditionOp
+                    for k in eachindex(cond_term.args)
+                        after_needed = k <= length(stmt.after.args) &&
+                                       after_arg(cs[k]).id in useful_bas
+                        (all_fields || k in ufields || after_needed) || continue
                         changed |= _mark_val_useful!(
-                            Operand(c.values[k]), arg_acts, ssa_acts, ba_acts, ssa_roots,
-                            ba_roots, useful_ssas, useful_bas, useful_roots)
+                            Operand(cond_term.args[k]), arg_acts, ssa_acts, ba_acts,
+                            ssa_roots, ba_roots, useful_ssas, useful_bas, useful_roots)
+                    end
+                end
+            else
+                for t in cs.terminators
+                    t isa BreakOp || continue
+                    for k in eachindex(t.values)
+                        (all_fields || k in ufields) || continue
+                        changed |= _mark_val_useful!(
+                            Operand(t.values[k]), arg_acts, ssa_acts, ba_acts,
+                            ssa_roots, ba_roots, useful_ssas, useful_bas, useful_roots)
                     end
                 end
             end
+            for t in cs.terminators
+                (t isa ContinueOp || (stmt isa WhileOp && t isa YieldOp)) || continue
+                for k in 1:min(length(cs), length(t.values))
+                    body_arg(cs[k]).id in useful_bas || continue
+                    changed |= _mark_val_useful!(
+                        Operand(term_value(cs[k], t)), arg_acts, ssa_acts, ba_acts,
+                        ssa_roots, ba_roots, useful_ssas, useful_bas, useful_roots)
+                end
+            end
+            body = stmt isa WhileOp ? stmt.after : stmt.body
             changed |= _backward_block!(
-                stmt.body, arg_acts, ssa_acts, ba_acts, ssa_roots, ba_roots, useful_ssas,
+                body, arg_acts, ssa_acts, ba_acts, ssa_roots, ba_roots, useful_ssas,
                 useful_bas, useful_roots, useful_cf_fields, dead_throw_ssas, mutated_args)
-            for k in 1:n_carries
-                if stmt.body.args[k].id in useful_bas
-                    changed |= _mark_val_useful!(
-                        Operand(stmt.init_values[k]), arg_acts, ssa_acts, ba_acts,
-                        ssa_roots, ba_roots, useful_ssas, useful_bas, useful_roots)
-                end
+            if stmt isa WhileOp
+                changed |= _backward_block!(
+                    stmt.before, arg_acts, ssa_acts, ba_acts, ssa_roots, ba_roots,
+                    useful_ssas, useful_bas, useful_roots, useful_cf_fields,
+                    dead_throw_ssas, mutated_args)
             end
-
-        elseif stmt isa WhileOp
-            n_carries = length(stmt.init_values)
-            if_useful = idx in useful_ssas
-            ufields = get(useful_cf_fields, idx, Set{Int}())
-            cond_term = stmt.before.terminator
-            if cond_term isa ConditionOp
-                for k in 1:length(cond_term.args)
-                    out_needed = (if_useful && isempty(ufields)) || (k in ufields)
-                    after_needed = k <= length(stmt.after.args) &&
-                                   (stmt.after.args[k].id in useful_bas)
-                    if out_needed || after_needed
-                        changed |= _mark_val_useful!(
-                            Operand(cond_term.args[k]), arg_acts, ssa_acts, ba_acts, ssa_roots,
-                            ba_roots, useful_ssas, useful_bas, useful_roots)
-                    end
-                end
-            end
-            continues = ContinueOp[]
-            breaks = BreakOp[]
-            _collect_loop_terminators!(continues, breaks, stmt.after)
-            yields_after = YieldOp[]
-            _collect_yields!(yields_after, stmt.after)
-            for c in Iterators.flatten((continues, yields_after))
-                for k in 1:min(n_carries, length(c.values))
-                    if stmt.before.args[k].id in useful_bas
-                        changed |= _mark_val_useful!(
-                            Operand(c.values[k]), arg_acts, ssa_acts, ba_acts, ssa_roots,
-                            ba_roots, useful_ssas, useful_bas, useful_roots)
-                    end
-                end
-            end
-            changed |= _backward_block!(
-                stmt.after, arg_acts, ssa_acts, ba_acts, ssa_roots, ba_roots,
-                useful_ssas, useful_bas, useful_roots, useful_cf_fields, dead_throw_ssas, mutated_args)
-            changed |= _backward_block!(
-                stmt.before, arg_acts, ssa_acts, ba_acts, ssa_roots, ba_roots,
-                useful_ssas, useful_bas, useful_roots, useful_cf_fields, dead_throw_ssas, mutated_args)
-            for k in 1:n_carries
-                if stmt.before.args[k].id in useful_bas
-                    changed |= _mark_val_useful!(
-                        Operand(stmt.init_values[k]), arg_acts, ssa_acts, ba_acts,
-                        ssa_roots, ba_roots, useful_ssas, useful_bas, useful_roots)
-                end
-            end
-
-        elseif stmt isa LoopOp
-            n_carries = length(stmt.init_values)
-            if_useful = idx in useful_ssas
-            ufields = get(useful_cf_fields, idx, Set{Int}())
-            continues = ContinueOp[]
-            breaks = BreakOp[]
-            _collect_loop_terminators!(continues, breaks, stmt.body)
-            for b in breaks
-                for k in 1:length(b.values)
-                    if (if_useful && isempty(ufields)) || (k in ufields)
-                        changed |= _mark_val_useful!(
-                            Operand(b.values[k]), arg_acts, ssa_acts, ba_acts, ssa_roots,
-                            ba_roots, useful_ssas, useful_bas, useful_roots)
-                    end
-                end
-            end
-            for c in continues
-                for k in 1:min(n_carries, length(c.values))
-                    if stmt.body.args[k].id in useful_bas
-                        changed |= _mark_val_useful!(
-                            Operand(c.values[k]), arg_acts, ssa_acts, ba_acts, ssa_roots,
-                            ba_roots, useful_ssas, useful_bas, useful_roots)
-                    end
-                end
-            end
-            changed |= _backward_block!(
-                stmt.body, arg_acts, ssa_acts, ba_acts, ssa_roots, ba_roots, useful_ssas,
-                useful_bas, useful_roots, useful_cf_fields, dead_throw_ssas, mutated_args)
-            for k in 1:n_carries
-                if stmt.body.args[k].id in useful_bas
-                    changed |= _mark_val_useful!(
-                        Operand(stmt.init_values[k]), arg_acts, ssa_acts, ba_acts,
-                        ssa_roots, ba_roots, useful_ssas, useful_bas, useful_roots)
-                end
+            for c in cs
+                body_arg(c).id in useful_bas || continue
+                changed |= _mark_val_useful!(
+                    Operand(init_value(c)), arg_acts, ssa_acts, ba_acts,
+                    ssa_roots, ba_roots, useful_ssas, useful_bas, useful_roots)
             end
 
         else

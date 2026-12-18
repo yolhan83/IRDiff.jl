@@ -1052,11 +1052,11 @@ end
  Forward + Reverse Block Differentiation Context
 =============================================================================#
 
-# Variable of a loop: position, adjoint in the reverse loop, and type of the variable
-struct _LoopCarry
-    index::Int
-    adj::BlockArgument
-    type::TypeRef
+# A continue feeds the next iteration. A break feeds the enclosing expression,
+# whose results can differ from the carries in both number and type.
+struct _LoopAdjoints
+    backedge::Vector{Operand}
+    exits::Vector{Operand}
 end
 
 # How to compute a value again in the reverse pass instead of recording it
@@ -3147,6 +3147,9 @@ function _diff_for_fwd!(
         ctx.revolve_ckpt_slots[idx] = TypedIndex(ckpt_slot, state_t.type)
     end
 
+    cs = carries(op)
+    inits = _carry_inits(cs)
+    passed = _operand_lists(inits, (terminator(op.body)::ContinueOp).values)
     new_iv = next_barg!(fwd_b, TypeRef(op.iv_arg.type))
     new_bargs = BlockArgument[next_barg!(fwd_b, TypeRef(ba.type)) for ba in op.body.args]
     fwd_body = Block(new_bargs, IRStructurizer.SSAMap(), nothing, fwd_block)
@@ -3157,7 +3160,7 @@ function _diff_for_fwd!(
         ba_act = _orig_activity(Operand(orig_ba), ctx.analysis)
         undef = _maybe_undef(
             TypeRef(orig_ba.type), k,
-            _operand_lists(op.init_values, (terminator(op.body)::ContinueOp).values))
+            passed)
         if body_record_tbr && !undef &&
            (orig_ba.id in ctx.analysis.tbr_blockargs ||
             ba_act == ACT_DUPLICATED || ba_act == ACT_MIXED)
@@ -3172,12 +3175,11 @@ function _diff_for_fwd!(
     types = _map_types(ba -> widen_type(ba.type), op.body.args)
     sh_outs = _shadow_outs(
         ctx, types,
-        _operand_lists(
-            op.body.args, op.init_values, (terminator(op.body)::ContinueOp).values))
+        vcat(_operand_lists(op.body.args), passed))
     append!(new_bargs,
         _bind_shadow_args!(
             ctx, fwd_b, fwd_body, am_body, op.body.args, sh_outs, body_record_tbr,
-            _operand_lists(op.init_values, (terminator(op.body)::ContinueOp).values)))
+            passed))
 
     slots_before = length(fwd_b.tape_layout.slots)
     _differentiate_block_fwd!(
@@ -3195,7 +3197,7 @@ function _diff_for_fwd!(
             :_store_entry!, Operand[flo, Operand(new_iv), fst])
     end
 
-    finit = _with_shadows!(fwd_b, fwd_block, am_fwd, _operands(op.init_values), sh_outs)
+    finit = _with_shadows!(fwd_b, fwd_block, am_fwd, inits, sh_outs)
     fwd_for = emit!(fwd_b, fwd_block,
         ForOp(_raw(flo), _raw(fhi), _raw(fst), new_iv, fwd_body, _raws(finit)),
         TypeRef(_with_shadow_types(typ, sh_outs)))
@@ -3228,8 +3230,11 @@ function _diff_while_fwd!(
     after_args = BlockArgument[next_barg!(fwd_b, TypeRef(ba.type)) for ba in op.after.args]
     k_after_arg = next_barg!(fwd_b, TypeRef(Int))
     cont_op = terminator(op.after)
+    cs = carries(op)
+    inits = _carry_inits(cs)
+    passed = _operand_lists(inits, cont_op.values)
     before_outs = _shadow_outs(ctx, _map_types(ba -> widen_type(ba.type), op.before.args),
-        _operand_lists(op.before.args, op.init_values, cont_op.values))
+        vcat(_operand_lists(op.before.args), passed))
     after_outs = _shadow_outs(ctx, _map_types(ba -> widen_type(ba.type), op.after.args),
         _operand_lists(op.after.args, cond_op.args))
 
@@ -3237,11 +3242,12 @@ function _diff_while_fwd!(
     fwd_after = Block(after_args, IRStructurizer.SSAMap(), nothing, fwd_block)
 
     am_before = _copy_map(am_fwd)
-    for (k, (oba, nba)) in enumerate(zip(op.before.args, before_args))
+    for (k, c) in enumerate(cs)
+        oba, nba = body_arg(c), before_args[k]
         am_before.val_map[oba] = Operand(nba)
         if record_tbr &&
            !_maybe_undef(
-            TypeRef(oba.type), k, _operand_lists(op.init_values, cont_op.values))
+            TypeRef(oba.type), k, passed)
             bt = TypeRef(widen_type(oba.type))
             if bt.type !== Nothing && !(isbitstype(bt.type) && sizeof(bt.type) == 0)
                 slot, et = _ensure_barg_tbr_slot!(ctx, fwd_b, oba.id, bt)
@@ -3252,7 +3258,7 @@ function _diff_while_fwd!(
     append!(before_args,
         _bind_shadow_args!(
             ctx, fwd_b, fwd_before, am_before, op.before.args, before_outs, record_tbr,
-            _operand_lists(op.init_values, cont_op.values)))
+            passed))
     push!(before_args, k_before_arg)
     _differentiate_block_fwd!(
         ctx, fwd_b, am_before, op.before, fwd_before, extra_tbr; record_tbr,
@@ -3262,7 +3268,8 @@ function _diff_while_fwd!(
     push!(orig_cond_term.args, k_before_arg)
 
     am_after = _copy_map(am_fwd)
-    for (k, (oba, nba)) in enumerate(zip(op.after.args, after_args))
+    for (k, c) in enumerate(cs)
+        oba, nba = after_arg(c), after_args[k]
         am_after.val_map[oba] = Operand(nba)
         if record_tbr && !_maybe_undef(TypeRef(oba.type), k, _operand_lists(cond_op.args))
             bt = TypeRef(widen_type(oba.type))
@@ -3291,7 +3298,7 @@ function _diff_while_fwd!(
         error("Unexpected WhileOp.after terminator: $(typeof(orig_cont_term))")
     end
 
-    finit = _with_shadows!(fwd_b, fwd_block, am_fwd, _operands(op.init_values), before_outs)
+    finit = _with_shadows!(fwd_b, fwd_block, am_fwd, inits, before_outs)
     push!(finit, Operand(0))
     out_types = _params_from(typ.type, 1)
     n_out = length(out_types)
@@ -3338,11 +3345,14 @@ function _diff_loop_fwd!(
     p0 = emit!(fwd_b, fwd_block,
         Expr(:call, GlobalRef(IRDiff, :_stack_ptr), tag_stk), TypeRef(Int))
 
-    cont_list = ContinueOp[]
-    brk_list = BreakOp[]
-    _collect_loop_terminators!(cont_list, brk_list, op.body)
-    passed = vcat(_operand_lists(op.init_values),
-        Vector{Operand}[_operands(c.values) for c in cont_list])
+    cs = carries(op)
+    inits = _carry_inits(cs)
+    passed = _operand_lists(inits)
+    exits = Vector{Operand}[]
+    for t in cs.terminators
+        t isa ContinueOp && push!(passed, _operands(t.values))
+        t isa BreakOp && push!(exits, _operands(t.values))
+    end
     new_bargs = BlockArgument[next_barg!(fwd_b, TypeRef(ba.type)) for ba in op.body.args]
     fwd_body = Block(new_bargs, IRStructurizer.SSAMap(), nothing, fwd_block)
     am_body = _copy_map(am_fwd)
@@ -3362,7 +3372,7 @@ function _diff_loop_fwd!(
         vcat(_operand_lists(op.body.args), passed))
     res_types = typ.type <: Tuple ? _params_from(typ.type, 1) : TypeList()
     res_outs = _shadow_outs(
-        ctx, res_types, Vector{Operand}[_operands(t.values) for t in brk_list])
+        ctx, res_types, exits)
     append!(new_bargs,
         _bind_shadow_args!(
             ctx, fwd_b, fwd_body, am_body, op.body.args, arg_outs, record_tbr,
@@ -3371,7 +3381,7 @@ function _diff_loop_fwd!(
         record_tbr, push_loop_tags_slot = tag_slot,
         outs = RegionOuts(ShadowOuts(), arg_outs, res_outs, length(res_types)))
 
-    finit = _with_shadows!(fwd_b, fwd_block, am_fwd, _operands(op.init_values), arg_outs)
+    finit = _with_shadows!(fwd_b, fwd_block, am_fwd, inits, arg_outs)
     fwd_loop = emit!(
         fwd_b, fwd_block, LoopOp(fwd_body, _raws(finit)),
         TypeRef(_with_shadow_types(
@@ -3398,7 +3408,7 @@ function _differentiate_block_rev!(
         rev_block::Block,
         outer_needed::Set{Int};
         consume_tbr::Bool = true,
-        loop_carry_adjs::Union{Nothing,Vector{_LoopCarry}} = nothing
+        loop_carry_adjs::Union{Nothing,_LoopAdjoints} = nothing
 )
     insts = collect(instructions(orig_block))
     cf_getfields = _collect_cf_getfields(orig_block)
@@ -4578,6 +4588,18 @@ end
 # The caller may pass the shadow itself: it already holds the cotangent
 @inline _seed_shadow!(sh, dsh) = (sh === dsh || accumulate_tangent!(sh, dsh); nothing)
 
+function _seed_loop_edge!(ctx::DiffContext, b::SCIBuilder, block::Block,
+        am::AdjointMap, term::Union{ContinueOp,BreakOp}, seeds::_LoopAdjoints)
+    adjs = term isa BreakOp ? seeds.exits : seeds.backedge
+    for (v, adj) in zip(_operands(term.values), adjs)
+        _raw(adj) === nothing && continue
+        _is_undef(v) && continue
+        _orig_activity(v, ctx.analysis) == ACT_CONST && continue
+        accum_adj!(b, block, am, v, adj, _orig_type(v, ctx.arg_types, ctx.ssa_types))
+    end
+    return nothing
+end
+
 function _diff_if_rev!(
         ctx::DiffContext,
         rev_b::SCIBuilder,
@@ -4588,7 +4610,7 @@ function _diff_if_rev!(
         rev_block::Block,
         cf_getfields::Dict{Int,Vector{Tuple{Int,Int}}},
         outer_needed::Set{Int};
-        loop_carry_adjs::Union{Nothing,Vector{_LoopCarry}} = nothing
+        loop_carry_adjs::Union{Nothing,_LoopAdjoints} = nothing
 )
     _is_inactive_if(ctx, idx, op) && return
     rcond = if haskey(ctx.cond_slots, idx)
@@ -4645,16 +4667,7 @@ function _diff_if_rev!(
             end
             # Unreachable ReturnNode() (dead throw branch): skip reverse body completely!
         elseif (bterm isa ContinueOp || bterm isa BreakOp) && loop_carry_adjs !== nothing
-            for (; index, adj, type) in loop_carry_adjs
-                c_idx, c_adj, c_typ = index, adj, type
-                if c_idx <= length(bterm.values)
-                    cv = Operand(bterm.values[c_idx])
-                    if !(_raw(cv) isa Undef) &&
-                       _orig_activity(cv, ctx.analysis) != ACT_CONST
-                        accum_adj!(rev_b, rbranch, am_branch, cv, Operand(c_adj), c_typ)
-                    end
-                end
-            end
+            _seed_loop_edge!(ctx, rev_b, rbranch, am_branch, bterm, loop_carry_adjs)
             _differentiate_block_rev!(
                 ctx, rev_b, am_branch, orig_branch, rbranch, outer_needed; loop_carry_adjs)
         else
@@ -4698,15 +4711,16 @@ function _diff_for_rev!(
     rlo = lo_slot == 0 ? op.lower::Int : emit_pop!(rev_b, rev_block, lo_slot, TypeRef(Int))
 
     cont_term = terminator(op.body)::ContinueOp
-    n_carried = length(op.init_values)
+    cs = carries(op)
+    n_carried = length(cs)
     out_adjs = _cf_output_adjs(am_rev, idx, n_carried, cf_getfields)
 
     # Active carried indices
     active_c = Int[c
                    for c in 1:n_carried
-                   if _orig_activity(Operand(op.body.args[c]), ctx.analysis) ==
+                   if _orig_activity(Operand(body_arg(cs[c])), ctx.analysis) ==
                       ACT_ACTIVE ||
-                      _orig_activity(Operand(op.body.args[c]), ctx.analysis) == ACT_MIXED]
+                      _orig_activity(Operand(body_arg(cs[c])), ctx.analysis) == ACT_MIXED]
 
     # Outer active variables used inside op.body
     outer_active = _outer_active_values(ctx.analysis, op.body)
@@ -4715,12 +4729,12 @@ function _diff_for_rev!(
     rev_bargs = BlockArgument[]
     carried_types = TypeList()
     for c in active_c
-        ct = TypeRef(cotangent_type(widen_type(op.body.args[c].type)))
+        ct = TypeRef(cotangent_type(widen_type(body_arg(cs[c]).type)))
         push!(carried_types, ct.type)
         init_c = out_adjs[c]
         if _raw(init_c) === nothing
             init_c = Operand(_materialize_zero_val!(
-                rev_b, rev_block, TypeRef(widen_type(op.body.args[c].type)), ct))
+                rev_b, rev_block, TypeRef(widen_type(body_arg(cs[c]).type)), ct))
         end
         push!(rev_init, init_c)
         push!(rev_bargs, next_barg!(rev_b, ct))
@@ -4767,9 +4781,9 @@ function _diff_for_rev!(
         am_body.adj[v] = Operand(rev_bargs[n_ac + m])
     end
     for (pos_c, c) in enumerate(active_c)
-        cv = Operand(cont_term.values[c])
+        cv = Operand(term_value(cs[c], cont_term))
         accum_adj!(rev_b, rev_body, am_body, cv, Operand(rev_bargs[pos_c]),
-            TypeRef(widen_type(op.body.args[c].type)))
+            TypeRef(widen_type(body_arg(cs[c]).type)))
     end
 
     _differentiate_block_rev!(ctx, rev_b, am_body, op.body, rev_body, outer_needed)
@@ -4782,7 +4796,7 @@ function _diff_for_rev!(
     else
         cont_vals = Operand[]
         for (pos_c, c) in enumerate(active_c)
-            ba = op.body.args[c]
+            ba = body_arg(cs[c])
             v_adj = get_adj(am_body, Operand(ba))
             if _raw(v_adj) === nothing
                 v_adj = Operand(_materialize_zero_val!(
@@ -4805,7 +4819,7 @@ function _diff_for_rev!(
                 rev_b, rev_block, Operand(rev_for), n_ac + m, outer_types[m]))
         end
         for (pos_c, c) in enumerate(active_c)
-            iv_init = Operand(op.init_values[c])
+            iv_init = Operand(init_value(cs[c]))
             if _orig_activity(iv_init, ctx.analysis) != ACT_CONST
                 gc = emit_getfield!(
                     rev_b, rev_block, Operand(rev_for), pos_c, carried_types[pos_c])
@@ -4845,14 +4859,15 @@ function _emit_revolve_for_rev!(
     sched_len = emit!(
         rev_b, rev_block, Expr(:call, GlobalRef(Base, :length), sched), TypeRef(Int))
 
-    n_carried = length(op.init_values)
+    cs = carries(op)
+    n_carried = length(cs)
     primal_types = _map_types(ba -> widen_type(ba.type), op.body.args)
     state_t = TypeRef(Tuple{_raw_types(primal_types)...})
     init_state_vals = Operand[_raw(v) isa Undef ?
                               Operand(emit!(rev_b, rev_block,
                                   Expr(:call, GlobalRef(IRDiff, :_arbitrary_value), T.type), T)) :
                               resolve_val(am_rev, v)
-                              for (v, T) in zip(_operands(op.init_values), primal_types)]
+                              for (v, T) in zip(_carry_inits(cs), primal_types)]
     init_state = emit!(
         rev_b, rev_block, Expr(:call, Core.tuple, _raws(init_state_vals)...), state_t)
 
@@ -4922,7 +4937,7 @@ function _emit_revolve_for_rev!(
         TypeRef(Int))
     am_adv.val_map[op.iv_arg] = Operand(adv_orig_iv)
     for c in 1:n_carried
-        am_adv.val_map[op.body.args[c]] = Operand(adv_bargs[c])
+        am_adv.val_map[body_arg(cs[c])] = Operand(adv_bargs[c])
     end
     _differentiate_block_fwd!(
         ctx, rev_b, am_adv, op.body, adv_body, Set{Int}(); record_tbr = false)
@@ -4951,7 +4966,7 @@ function _emit_revolve_for_rev!(
     am_step_fwd.val_map[op.iv_arg] = Operand(step_iv)
     for c in 1:n_carried
         c_val = emit_getfield!(rev_b, b_rev_else, Operand(cur_state), c, primal_types[c])
-        am_step_fwd.val_map[op.body.args[c]] = Operand(c_val)
+        am_step_fwd.val_map[body_arg(cs[c])] = Operand(c_val)
     end
     _differentiate_block_fwd!(
         ctx, rev_b, am_step_fwd, op.body, b_rev_else, body_extra_tbr; record_tbr = true)
@@ -4966,7 +4981,7 @@ function _emit_revolve_for_rev!(
         am_step_rev.adj[v] = Operand(sched_bargs[1 + n_ac + m])
     end
     for (pos_c, c) in enumerate(active_c)
-        accum_adj!(rev_b, b_rev_else, am_step_rev, Operand(cont_term.values[c]),
+        accum_adj!(rev_b, b_rev_else, am_step_rev, Operand(term_value(cs[c], cont_term)),
             Operand(sched_bargs[1 + pos_c]), primal_types[c])
     end
     _differentiate_block_rev!(
@@ -4976,7 +4991,7 @@ function _emit_revolve_for_rev!(
 
     rev_out_vals = Operand[Operand(cur_state)]
     for (pos_c, c) in enumerate(active_c)
-        ba = op.body.args[c]
+        ba = body_arg(cs[c])
         va = get_adj(am_step_rev, Operand(ba))
         push!(rev_out_vals,
             _raw(va) === nothing ?
@@ -5017,7 +5032,7 @@ function _emit_revolve_for_rev!(
             rev_b, rev_block, Operand(sched_for), 1 + n_ac + m, outer_types[m]))
     end
     for (pos_c, c) in enumerate(active_c)
-        iv_init = Operand(op.init_values[c])
+        iv_init = Operand(init_value(cs[c]))
         if _orig_activity(iv_init, ctx.analysis) != ACT_CONST
             gc = emit_getfield!(
                 rev_b, rev_block, Operand(sched_for), 1 + pos_c, carried_types[pos_c])
@@ -5053,6 +5068,7 @@ function _diff_while_rev!(
     cont_op = terminator(op.after)
     cont_vals_orig = cont_op isa YieldOp ? _operands(cont_op.values) :
                      _operands((cont_op::ContinueOp).values)
+    cs = carries(op)
     n_out = length(cond_op.args)
     out_adjs = _cf_output_adjs(am_rev, idx, n_out, cf_getfields)
 
@@ -5074,15 +5090,15 @@ function _diff_while_rev!(
 
     # Then reverse `k_iters` iterations of `(rev_after, rev_before)`
     active_b = Int[i
-                   for i in 1:length(op.before.args)
-                   if _orig_activity(Operand(op.before.args[i]), ctx.analysis) != ACT_CONST]
+                   for i in 1:length(cs)
+                   if _orig_activity(Operand(body_arg(cs[i])), ctx.analysis) != ACT_CONST]
     outer_active = _outer_active_values(ctx.analysis, op.before, op.after)
 
     rev_init = Operand[]
     rev_bargs = BlockArgument[]
     b_types = TypeList()
     for i in active_b
-        ba = op.before.args[i]
+        ba = body_arg(cs[i])
         ct = TypeRef(cotangent_type(widen_type(ba.type)))
         push!(b_types, ct.type)
         cur = get_adj(am_rev, Operand(ba))
@@ -5113,7 +5129,7 @@ function _diff_while_rev!(
     _pop_block_args!(ctx, rev_b, rev_body, am_loop, op.after.args)
     for (pos_b, i) in enumerate(active_b)
         accum_adj!(rev_b, rev_body, am_loop, cont_vals_orig[i],
-            Operand(rev_bargs[pos_b]), TypeRef(widen_type(op.before.args[i].type)))
+            Operand(rev_bargs[pos_b]), TypeRef(widen_type(body_arg(cs[i]).type)))
     end
     _differentiate_block_rev!(ctx, rev_b, am_loop, op.after, rev_body, outer_needed)
 
@@ -5138,7 +5154,7 @@ function _diff_while_rev!(
     else
         cont_vals = Operand[]
         for (pos_b, i) in enumerate(active_b)
-            ba = op.before.args[i]
+            ba = body_arg(cs[i])
             va = get_adj(am_loop, Operand(ba))
             push!(cont_vals,
                 _raw(va) === nothing ?
@@ -5161,7 +5177,7 @@ function _diff_while_rev!(
                 rev_b, rev_block, Operand(rev_for), n_ab + m, outer_types[m]))
         end
         for (pos_b, i) in enumerate(active_b)
-            iv_init = Operand(op.init_values[i])
+            iv_init = Operand(init_value(cs[i]))
             if _orig_activity(iv_init, ctx.analysis) != ACT_CONST
                 gb = emit_getfield!(
                     rev_b, rev_block, Operand(rev_for), pos_b, b_types[pos_b])
@@ -5186,12 +5202,12 @@ function _diff_loop_rev!(
     cnt_slot, tag_slot = ctx.loop_slots[idx]
     n_iters = emit_pop!(rev_b, rev_block, cnt_slot, TypeRef(Int))
 
-    n_carried = length(op.init_values)
-    out_adjs = _cf_output_adjs(am_rev, idx, n_carried, cf_getfields)
+    cs = carries(op)
+    n_carried = length(cs)
+    out_adjs = _cf_output_adjs(am_rev, idx, length(_output_types(typ)), cf_getfields)
     active_c = Int[c
                    for c in 1:n_carried
-                   if _orig_activity(Operand(op.body.args[c]), ctx.analysis) != ACT_CONST ||
-                      _raw(out_adjs[c]) !== nothing]
+                   if _orig_activity(Operand(body_arg(cs[c])), ctx.analysis) != ACT_CONST]
 
     outer_active = _outer_active_values(ctx.analysis, op.body)
 
@@ -5199,15 +5215,12 @@ function _diff_loop_rev!(
     rev_bargs = BlockArgument[]
     c_types = TypeList()
     for c in active_c
-        ba = op.body.args[c]
+        ba = body_arg(cs[c])
         ct = TypeRef(cotangent_type(widen_type(ba.type)))
         push!(c_types, ct.type)
-        init_c = out_adjs[c]
         push!(rev_init,
-            _raw(init_c) === nothing ?
             Operand(_materialize_zero_val!(
-                rev_b, rev_block, TypeRef(widen_type(ba.type)), ct)) :
-            init_c)
+                rev_b, rev_block, TypeRef(widen_type(ba.type)), ct)))
         push!(rev_bargs, next_barg!(rev_b, ct))
     end
     outer_types = TypeList()
@@ -5226,22 +5239,18 @@ function _diff_loop_rev!(
     _tag = emit_pop!(rev_b, rev_body, tag_slot, TypeRef(UInt8))
     _pop_block_args!(ctx, rev_b, rev_body, am_body, op.body.args)
 
-    carry_adjs = _LoopCarry[_LoopCarry(c, rev_bargs[pos_c],
-                                TypeRef(widen_type(op.body.args[c].type)))
-                            for (pos_c, c) in enumerate(active_c)]
+    backedge = _absent(n_carried)
+    for (pos, c) in enumerate(active_c)
+        backedge[c] = Operand(rev_bargs[pos])
+    end
+    carry_adjs = _LoopAdjoints(backedge, out_adjs)
     n_ac = length(active_c)
     for (m, v) in enumerate(outer_active)
         am_body.adj[v] = Operand(rev_bargs[n_ac + m])
     end
     term = terminator(op.body)
     if term isa ContinueOp || term isa BreakOp
-        for (; index, adj, type) in carry_adjs
-            c, c_adj, c_typ = index, adj, type
-            if c <= length(term.values) && !(term.values[c] isa Undef)
-                accum_adj!(rev_b, rev_body, am_body,
-                    Operand(term.values[c]), Operand(c_adj), c_typ)
-            end
-        end
+        _seed_loop_edge!(ctx, rev_b, rev_body, am_body, term, carry_adjs)
     end
 
     _differentiate_block_rev!(
@@ -5255,7 +5264,7 @@ function _diff_loop_rev!(
     else
         cont_vals = Operand[]
         for (pos_c, c) in enumerate(active_c)
-            ba = op.body.args[c]
+            ba = body_arg(cs[c])
             va = get_adj(am_body, Operand(ba))
             push!(cont_vals,
                 _raw(va) === nothing ?
@@ -5278,7 +5287,7 @@ function _diff_loop_rev!(
                 rev_b, rev_block, Operand(rev_for), n_ac + m, outer_types[m]))
         end
         for (pos_c, c) in enumerate(active_c)
-            iv_init = Operand(op.init_values[c])
+            iv_init = Operand(init_value(cs[c]))
             if _orig_activity(iv_init, ctx.analysis) != ACT_CONST
                 gc = emit_getfield!(
                     rev_b, rev_block, Operand(rev_for), pos_c, c_types[pos_c])

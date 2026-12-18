@@ -470,43 +470,31 @@ function _propagate_maybe_undef!(
             changed |= _propagate_maybe_undef!(
                 stmt.else_region, mu, cf_out,
                 _UndefTargets(to; yield_op = idx, n_yield = n_out, yield_args = _NO_ARGS))
-        elseif stmt isa ForOp
-            args = _operands(stmt.body.args)
-            for k in eachindex(args)
-                if _is_maybe_undef(Operand(stmt.init_values[k]), mu)
-                    changed |= _add_mu!(mu, _raw(args[k])::IRRef)
+        elseif stmt isa Union{ForOp,WhileOp,LoopOp}
+            for (k, c) in enumerate(carries(stmt))
+                arg = body_arg(c)
+                if _is_maybe_undef(Operand(init_value(c)), mu)
+                    changed |= _add_mu!(mu, arg)
                 end
-                if _ir_key(args[k]) in mu
+                if stmt isa ForOp && _ir_key(arg) in mu
                     changed |= _add_cf_mu!(cf_out, idx, k)
                 end
             end
-            changed |= _propagate_maybe_undef!(
-                stmt.body, mu, cf_out, _UndefTargets(; cont_args = stmt.body.args))
-        elseif stmt isa LoopOp
-            args = _operands(stmt.body.args)
-            n_out = length(_output_types(_result_type(inst)))
-            for k in eachindex(args)
-                if _is_maybe_undef(Operand(stmt.init_values[k]), mu)
-                    changed |= _add_mu!(mu, _raw(args[k])::IRRef)
-                end
+            if stmt isa WhileOp
+                changed |= _propagate_maybe_undef!(
+                    stmt.before, mu, cf_out,
+                    _UndefTargets(; cond_op = idx, cond_args = stmt.after.args))
+                changed |= _propagate_maybe_undef!(
+                    stmt.after, mu,
+                    cf_out,
+                    _UndefTargets(;
+                        yield_args = stmt.before.args, cont_args = stmt.before.args))
+            else
+                targets = stmt isa ForOp ? _UndefTargets(; cont_args = stmt.body.args) :
+                          _UndefTargets(; cont_args = stmt.body.args, break_op = idx,
+                    n_break = length(_output_types(_result_type(inst))))
+                changed |= _propagate_maybe_undef!(stmt.body, mu, cf_out, targets)
             end
-            changed |= _propagate_maybe_undef!(
-                stmt.body, mu, cf_out,
-                _UndefTargets(;
-                    cont_args = stmt.body.args, break_op = idx, n_break = n_out))
-        elseif stmt isa WhileOp
-            bargs = stmt.before.args
-            for k in eachindex(bargs)
-                if _is_maybe_undef(Operand(stmt.init_values[k]), mu)
-                    changed |= _add_mu!(mu, bargs[k])
-                end
-            end
-            changed |= _propagate_maybe_undef!(
-                stmt.before, mu, cf_out,
-                _UndefTargets(; cond_op = idx, cond_args = stmt.after.args))
-            changed |= _propagate_maybe_undef!(
-                stmt.after, mu, cf_out, _UndefTargets(;
-                    yield_args = bargs, cont_args = bargs))
         elseif stmt isa PiNode
             if _is_maybe_undef(Operand(stmt.val), mu)
                 changed |= _add_mu!(mu, SSAValue(idx))
@@ -762,7 +750,8 @@ function _forward_for!(
     args = op.body.args
     types = _arg_types(args)
     def_tracked = Int[k for k in eachindex(args) if _ir_key(args[k]) in b.maybe_undef]
-    active = _init_active(e, _operands(op.init_values), args)
+    inits = _carry_inits(carries(op))
+    active = _init_active(e, inits, args)
     while true
         be = copy(e)
         iv = _new_barg!(b, TypeRef(op.iv_arg.type))
@@ -773,7 +762,7 @@ function _forward_for!(
         _grow_active!(active, loop.continues, types) && continue
         foreach(p -> _finish_term!(b, p, active, def_tracked, types), loop.continues)
         init = _loop_inits!(
-            b, e, block, _operands(op.init_values), args, active, def_tracked)
+            b, e, block, inits, args, active, def_tracked)
         new = ForOp(_raw(_val(e, Operand(op.lower))), _raw(_val(e, Operand(op.upper))),
             _raw(_val(e, Operand(op.step))), iv, body, _raws(init))
         return _emit_cf!(b, e, idx, block, new, typ, active, def_tracked, types)
@@ -786,7 +775,8 @@ function _forward_loop!(
     types = _arg_types(args)
     out_types = _output_types(typ)
     carry_def = Int[k for k in eachindex(args) if _ir_key(args[k]) in b.maybe_undef]
-    active = _init_active(e, _operands(op.init_values), args)
+    inits = _carry_inits(carries(op))
+    active = _init_active(e, inits, args)
     while true
         be = copy(e)
         body = _child_block(_bind_region_args!(b, be, args, active, carry_def), block)
@@ -799,7 +789,7 @@ function _forward_loop!(
                   if _is_active_output(loop.breaks, k, out_types[k])]
         out_def = Int[k for k in eachindex(out_types) if _needs_def_flag(loop.breaks, k)]
         foreach(p -> _finish_term!(b, p, out, out_def, out_types), loop.breaks)
-        init = _loop_inits!(b, e, block, _operands(op.init_values), args, active, carry_def)
+        init = _loop_inits!(b, e, block, inits, args, active, carry_def)
         return _emit_cf!(
             b, e, idx, block, LoopOp(body, _raws(init)), typ, out, out_def, out_types)
     end
@@ -811,7 +801,8 @@ function _forward_while!(
     types = _arg_types(args)
     after_types = _arg_types(op.after.args)
     before_def = Int[k for k in eachindex(args) if _ir_key(args[k]) in b.maybe_undef]
-    active = _init_active(e, _operands(op.init_values), args)
+    inits = _carry_inits(carries(op))
+    active = _init_active(e, inits, args)
     while true
         be = copy(e)
         before = _child_block(_bind_region_args!(b, be, args, active, before_def), block)
@@ -828,7 +819,7 @@ function _forward_while!(
         foreach(t -> _finish_term!(b, t, active, before_def, types), loop.continues)
         _finish_term!(b, cond, out, out_def, after_types)
         init = _loop_inits!(
-            b, e, block, _operands(op.init_values), args, active, before_def)
+            b, e, block, inits, args, active, before_def)
         return _emit_cf!(
             b, e, idx, block, WhileOp(before, after, _raws(init)),
             typ, out, out_def, after_types)
