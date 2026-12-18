@@ -840,6 +840,20 @@ _audit_unstable(x) = (r = Ref{Any}(x[1]); r[] * x[2])
     @test split(sin, Real) === nothing
     # A signature without method is an error only if it is met
     @test split(sin, Union{Nothing,Float64}) === nothing
+    # The reverse pass for a Dict passes the union itself to _union_cotangent.
+    U = Union{Nothing,Float64}
+    sig = Val(Tuple{typeof(IRDiff._union_cotangent),Type{U},Float64})
+    @test IRDiff._split_matches((IRDiff._union_cotangent, U, 1.0), sig)
+    @test !IRDiff._split_matches((IRDiff._union_cotangent, Union{Nothing,Int}, 1.0), sig)
+
+    # A second forward pass through the mixed tuple access used by hvcat.
+    cfg = IRDiff._with_width(IRDiff.IRDiffConfig(AutoIRDiffForward()), 2)
+    T = Tuple{Float64,Int,Int,Float64,Float64,Int}
+    tt = Tuple{typeof(IRDiff.tangent_getfield_batch),Val{2},
+        Float64,IRDiff.TangentBatch{2,T},Int,Bool}
+    plan = IRDiff.get_or_compile_forward_plan(
+        tt, (false, false, true, true, false, false), cfg)
+    @test isempty(filter(!startswith("Any value"), IRDiff.strict_report(plan.closure.oc)))
     FF = DI.SecondOrder(AutoIRDiffForward(), AutoIRDiffForward())
     in_union(x) = (v = Union{Float64,Int}[x[1], 2, x[2]]; sum(y * x[1] for y in v))
     @test DI.hessian(in_union, FF, [0.3, 0.7]) ≈ [2.0 1.0; 1.0 0.0]

@@ -733,6 +733,15 @@ end
 function _extract_call(@nospecialize(stmt::Statement))::CallParts
     if stmt isa Expr
         if stmt.head === :call && !isempty(stmt.args)
+            # These explicit invocations only guide inference in the generated
+            # forward code. Differentiate the selected function on the next pass.
+            if stmt.args[1] === invoke && length(stmt.args) >= 3 &&
+               ((stmt.args[2] === to_tangent_batch &&
+                 stmt.args[3] === Tuple{Val,Tuple,Tuple}) ||
+                (stmt.args[2] === forward_split && stmt.args[3] === _SPLIT_ARGS))
+                return CallParts(FuncRef(stmt.args[2]), Operand(stmt.args[2]),
+                    _operands(stmt.args[4:end]), false, nothing)
+            end
             return CallParts(_resolve_fn_obj(stmt.args[1]), Operand(stmt.args[1]),
                 _operands(stmt.args[2:end]), false, nothing)
         elseif stmt.head === :invoke && length(stmt.args) >= 2
@@ -2075,6 +2084,13 @@ function _check_result_type(
     (!_may_be_active(typ) || is_enzyme_inactive(fn, argtypes)) && return nothing
     throw(ArgumentError("IRDiff reverse mode needs type-stable code: the call of `$(fn.f)` with arguments \
         $(argtypes.type) returns a value of type `$(typ.type)`. `@code_warntype` shows where the types are lost."))
+end
+
+# The reverse call can itself be differentiated. Keep the concrete annotations
+# available to that pass, without assuming that Const{AbstractType} is the
+# annotation constructed from a value of an abstract type.
+function _annotation_type(@nospecialize(A), t::TypeRef)::TypeRef
+    return Base.isdispatchelem(t.type) ? TypeRef(A{t.type}) : TypeRef(Any)
 end
 
 # A call that only modifies its arguments is active, but the `nothing` that it returns is not
@@ -3830,17 +3846,17 @@ function _differentiate_block_rev!(
                         for (k, a) in enumerate(args)
                             ra = resolve_val(am_rev, a)
                             a_act = _orig_activity(a, ctx.analysis)
+                            at = TypeRef(widen_type(_orig_type(
+                                a, ctx.arg_types, ctx.ssa_types).type))
                             sh_a = get_shadow(am_rev, a)
                             if a_act == ACT_DUPLICATED && _raw(sh_a) !== nothing
-                                sh_a = _full_shadow!(rev_b, rev_block, ra, sh_a,
-                                    _orig_type(a, ctx.arg_types, ctx.ssa_types))
+                                sh_a = _full_shadow!(rev_b, rev_block, ra, sh_a, at)
                                 push!(rev_args,
                                     Operand(emit!(rev_b, rev_block,
                                         Expr(:call, EnzymeCore.Duplicated,
-                                            _raw(ra), _raw(sh_a)), TypeRef(Any))))
+                                            _raw(ra), _raw(sh_a)), _annotation_type(
+                                            EnzymeCore.Duplicated, at))))
                             elseif a_act == ACT_MIXED && _raw(sh_a) !== nothing
-                                at = TypeRef(widen_type(_orig_type(
-                                    a, ctx.arg_types, ctx.ssa_types).type))
                                 ref_sh = emit!(rev_b, rev_block,
                                     Expr(
                                         :call, GlobalRef(IRDiff, :_to_mixed_ref),
@@ -3850,22 +3866,25 @@ function _differentiate_block_rev!(
                                 push!(rev_args,
                                     Operand(emit!(rev_b, rev_block,
                                         Expr(:call, EnzymeCore.MixedDuplicated,
-                                            _raw(ra), ref_sh), TypeRef(Any))))
+                                            _raw(ra), ref_sh), _annotation_type(
+                                            EnzymeCore.MixedDuplicated, at))))
                             elseif a_act == ACT_ACTIVE
                                 push!(rev_args,
                                     Operand(emit!(rev_b, rev_block,
-                                        Expr(:call, EnzymeCore.Active, _raw(ra)), TypeRef(Any))))
+                                        Expr(:call, EnzymeCore.Active, _raw(ra)), _annotation_type(
+                                            EnzymeCore.Active, at))))
                             else
                                 push!(rev_args,
                                     Operand(emit!(rev_b, rev_block,
-                                        Expr(:call, EnzymeCore.Const, _raw(ra)), TypeRef(Any))))
+                                        Expr(:call, EnzymeCore.Const, _raw(ra)), _annotation_type(
+                                            EnzymeCore.Const, at))))
                             end
                         end
                         ret_ann = TypeRef(_return_annotation(ctx, act, fn, args, typ))
                         f_ann = emit!(rev_b, rev_block,
                             Expr(
                                 :call, EnzymeCore.Const, _raw(resolve_val(am_rev, fn_raw))),
-                            TypeRef(Any))
+                            _annotation_type(EnzymeCore.Const, TypeRef(Core.Typeof(fn.f))))
                         er_res = emit!(
                             rev_b,
                             rev_block,

@@ -131,7 +131,9 @@ end
 Base.@constprop :aggressive @inline function tangent_getfield_batch(
         ::Val{B}, y::Y, dx::TangentBatch{B}, f, rest...) where {B,Y}
     _is_fwd_inactive(Y) && return nothing
-    return TangentBatch(map(d -> getfield(d, f, rest...), dx.vals))
+    # A run-time index into a mixed tuple loses the field type. Each materialized
+    # direction has the same field type as the primal.
+    return TangentBatch(map(d -> getfield(d, f, rest...)::Y, dx.vals))
 end
 @inline tangent_getfield_batch(
 ::Val{B}, y, dx::StructTangent{T}, f::Int, rest...) where {B,T} = getfield(
@@ -587,14 +589,19 @@ Base.@propagate_inbounds function jvp_batch(
         ::Val{B}, ::typeof(getindex), xs::Tuple{AbstractArray,Vararg}, dxs::Tuple) where {B}
     idx = Base.tail(xs)
     y = getindex(xs[1], idx...)
-    return (y, _tangent_getindex_batch(Val(B), y, dxs[1], idx...))
+    return _index_pair(Val(B), y, dxs[1], idx...)
+end
+# Specialize on the element read from an array of unions so inference
+# keeps the pair (value, tangent) for each element type.
+@inline function _index_pair(w, y::Y, d, idx...) where {Y}
+    return (y, _tangent_getindex_batch(w, y, d, idx...))
 end
 @inline _tangent_getindex_batch(::Val{B}, y, ::Nothing, idx...) where {B} = nothing
 @inline function _tangent_getindex_batch(
         ::Val{B}, y::Y, dA::TangentBatch{B}, idx...) where {B,Y}
     _is_fwd_inactive(Y) && return nothing
     return TangentBatch(ntuple(
-        b -> @inbounds(getindex(@inbounds(dA.vals[b]), idx...)), Val(B)))
+        b -> @inbounds(getindex(@inbounds(dA.vals[b]), idx...))::Y, Val(B)))
 end
 
 Base.@propagate_inbounds function jvp_batch(::Val{B}, ::typeof(setindex!),
@@ -3228,7 +3235,7 @@ end
     if ds === nothing
         dv === nothing || _throw_const_write()
     else
-        ntuple(Val(B)) do b
+        for b in 1:B
             push_tape!(@inbounds(ds.vals[b]), to_component(xs[2], _lane(dv, b)))
         end
     end
@@ -3266,7 +3273,7 @@ end
     if dv === nothing
         dx === nothing || _throw_const_write()
     else
-        ntuple(Val(B)) do b
+        for b in 1:B
             _store_entry!(@inbounds(dv.vals[b]), xs[2], xs[3], xs[4], xs[5],
                 to_component(xs[6], _lane(dx, b)))
         end

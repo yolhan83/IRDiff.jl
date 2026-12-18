@@ -217,6 +217,13 @@ end
 @inline _width_val(b::FwdBuilder)::Operand = Operand(_construct(Val, b.config.width))
 
 function _to_tangent_expr(b::FwdBuilder, val::Operand, d::Operand)::Expr
+    # Reinference can widen tuple fields to unions even when their original
+    # types are concrete. Select the lazy tuple method before that happens.
+    if _is_batched(b) && _emitted_type(b, val).type <: Tuple &&
+       _emitted_type(b, d).type <: Tuple
+        return Expr(:call, invoke, to_tangent_batch, Tuple{Val,Tuple,Tuple},
+            _raw(_width_val(b)), _raw(val), _raw(d))
+    end
     _is_batched(b) ?
     Expr(:call, to_tangent_batch, _raw(_width_val(b)), _raw(val), _raw(d)) :
     Expr(:call, to_tangent, _raw(val), _raw(d))
@@ -859,9 +866,14 @@ function _forward_stmt!(
             throw(ArgumentError("IRDiff forward mode does not support `try`/`catch`"))
         end
     elseif stmt isa PiNode
-        e.vals[ssa] = Operand(_emit!(
-            b, block, PiNode(_raw(_val(e, Operand(stmt.val))), stmt.typ), typ))
+        # Reinference strips PiNodes. Preserve the scalar type selected from a
+        # mixed tuple, without asserting a type on possibly undefined values.
         isdef = _is_defined(e, Operand(stmt.val))
+        val = _val(e, Operand(stmt.val))
+        refined = isdef === true && typ.type <: Number ?
+                  Expr(:call, Core.typeassert, _raw(val), typ.type) :
+                  PiNode(_raw(val), stmt.typ)
+        e.vals[ssa] = Operand(_emit!(b, block, refined, typ))
         isdef === true || (e.defined[ssa] = isdef)
         d = _tangent(e, Operand(stmt.val))
         ct = TypeRef(forward_tangent_type(typ.type, b.config.width))
@@ -1313,6 +1325,11 @@ function _forward_builtin!(
                     _emit_helper!(
             b, block, to_tangent_batch, Operand[_width_val(b), y, ds[1]]) :
                     _emit_helper!(b, block, to_tangent, Operand[y, ds[1]]))
+        # Narrow the materialized tangent as well as the primal.
+        if _is_batched(b) && Base.isconcretetype(ct.type)
+            d = Operand(_emit!(
+                b, block, Expr(:call, Core.typeassert, _raw(d), ct.type), ct))
+        end
         _mark_materialized!(b, _raw(d))
         set!(_raw(d))
     elseif fn.f === Core.ifelse
@@ -1389,8 +1406,7 @@ function _unpack_result!(
     y = _emit!(b, block, Expr(:call, Core.getfield, r, 1), typ)
     e.vals[ssa] = Operand(y)
     ct.type === Nothing && return nothing
-    dt = rt.type isa DataType && rt.type <: Tuple && length(_params(rt.type)) == 2 ?
-         TypeRef(widen_type(_params(rt.type)[2])) : TypeRef(Any)
+    dt = TypeRef(_tuple_element_type(rt, 2))
     dt.type === Nothing && return nothing
     d = _emit!(b, block, Expr(:call, Core.getfield, r, 2), dt)
     if !Base.isconcretetype(dt.type)
@@ -1539,8 +1555,11 @@ function _forward_function!(
                     (_raw(df) !== nothing, (_raw(d) !== nothing for d in ds)...))))
         end
         plans = Operand(_construct(_split_plans, sigs, active, closures))
-        _emit_rule!(b, e, idx, forward_split,
-            Operand[plans, _width_val(b), fval, df], fargs, ds, typ, block)
+        # The two tuples can contain more combinations of unions than Julia
+        # splits. Select the dispatcher explicitly before it checks each signature.
+        _emit_rule!(b, e, idx, invoke,
+            Operand[Operand(forward_split), Operand(_SPLIT_ARGS),
+                plans, _width_val(b), fval, df], fargs, ds, typ, block)
     else
         # Argument types are not concrete: resolve the rule at run time
         _emit_rule!(b, e, idx, forward_call,
@@ -1749,6 +1768,8 @@ struct _SplitPlans{S<:Tuple,M<:Tuple,C<:Tuple}
     closures::C
 end
 
+const _SPLIT_ARGS = Tuple{_SplitPlans,Val,Any,Any,Tuple,Tuple}
+
 function _split_plans(
         sigs::Vector{TypeRef}, active::Vector{Bool}, closures::Vector{Operand})
     return _SplitPlans(Tuple(Val(s.type) for s in sigs), Tuple(Val(a) for a in active),
@@ -1762,9 +1783,11 @@ end
 @inline _split_tangent(::Val{true}, ::Val{1}, x, d) = to_tangent(x, d)
 @inline _split_tangent(::Val{true}, w::Val, x, d) = to_tangent_batch(w, x, d)
 
-@inline _split_type(::Val{S}) where {S} = S
+# Tuple construction widens type objects. T isa Type{T} holds even when
+# (T,) isa Tuple{Type{T}} does not, so check and narrow each argument.
+@inline _split_matches(t, ::Val{S}) where {S} = all(map(isa, t, fieldtypes(S)))
 @inline function _split_call(c, ::Val{S}, mask, w, t, dt) where {S}
-    u = t::S
+    u = map(Core.typeassert, t, fieldtypes(S))
     return c(u..., map((m, x, dx) -> _split_tangent(m, w, x, dx), mask, u, dt)...)
 end
 # Without recursion, which the types of the closures would make too deep for inference (at most 4 signatures)
@@ -1772,10 +1795,10 @@ end
     t, dt = (f, xs...), (df, dxs...)
     s, c = p.sigs, p.closures
     n = length(s)
-    t isa _split_type(s[1]) && return _split_call(c[1], s[1], p.mask, w, t, dt)
-    n >= 2 && t isa _split_type(s[2]) && return _split_call(c[2], s[2], p.mask, w, t, dt)
-    n >= 3 && t isa _split_type(s[3]) && return _split_call(c[3], s[3], p.mask, w, t, dt)
-    n >= 4 && t isa _split_type(s[4]) && return _split_call(c[4], s[4], p.mask, w, t, dt)
+    _split_matches(t, s[1]) && return _split_call(c[1], s[1], p.mask, w, t, dt)
+    n >= 2 && _split_matches(t, s[2]) && return _split_call(c[2], s[2], p.mask, w, t, dt)
+    n >= 3 && _split_matches(t, s[3]) && return _split_call(c[3], s[3], p.mask, w, t, dt)
+    n >= 4 && _split_matches(t, s[4]) && return _split_call(c[4], s[4], p.mask, w, t, dt)
     return _throw_split()
 end
 
@@ -2263,6 +2286,17 @@ function _forward_closure_source(@nospecialize(tt), config::IRDiffConfig, world:
     sci = copy(closure_source(_opaque_closure(plan)))
     sci.argtypes[1] = C.type
     resize!(sci.argtypes, 2n + 1)   # without the trailing argument of `_ForwardClosure`
+    # In a second forward pass, keep each possible result paired with its
+    # own materialized tangent. A tuple of independent unions loses that
+    # information, e.g. for a reduction with an inactive initial value.
+    if config.forward && plan.ret_type.type isa Union
+        result = TypeRef(Union{})
+        for m in _union_members(plan.ret_type)
+            result = TypeRef(Union{
+                result.type,Tuple{m.type,forward_tangent_type(m.type, inner_width)}})
+        end
+        return sci, result
+    end
     return sci, TypeRef(_closure_result_type(C))
 end
 _opaque_closure(plan::ForwardADPlan) = getfield(plan.closure, 1)::Core.OpaqueClosure
