@@ -37,6 +37,6 @@ Pkg.add(url = "https://github.com/yolhan83/IRDiff.jl")
 
 ## Benchmarks
 
-The comparisons with Enzyme and Mooncake are in the [documentation](https://yolhan83.github.io/IRDiff.jl/dev/), and
-their scripts in `benchmark/`. Each pull request is benchmarked against `main` with
+[Explore the performance tables](https://yolhan83.github.io/IRDiff.jl/dev/performance/) for IRDiff, Enzyme,
+Mooncake and ForwardDiff. See [the benchmark guide](benchmark/README.md) to reproduce them. Each pull request is benchmarked against `main` with
 [AirspeedVelocity](https://github.com/MilesCranmer/AirspeedVelocity.jl) (`benchmark/suite.jl`).

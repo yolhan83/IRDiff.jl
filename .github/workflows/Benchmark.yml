@@ -9,7 +9,7 @@ on:
     paths:
       - "src/**"
       - "ext/**"
-      - "benchmark/suite.jl"
+      - "benchmark/**"
       - "Project.toml"
       - ".github/workflows/Benchmark.yml"
 
@@ -28,4 +28,8 @@ jobs:
           julia-version: "1.13"
           script: benchmark/suite.jl
           extra-pkgs: DifferentiationInterface,LinearAlgebra
+          mode: "time,memory"
+          tune: "true"
           job-summary: "true"
+      - name: Check analytic benchmark references
+        run: julia --startup-file=no benchmark/check.jl
