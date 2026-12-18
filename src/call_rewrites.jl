@@ -304,7 +304,7 @@ function _has_struct_elements(T::TypeRef, numbers::TypeRef)::Bool
     R.type isa DataType && R.type <: AbstractArray || return false
     E = TypeRef(_eltype(R.type))
     return Base.isconcretetype(E.type) && _activity(E.type) != ACT_CONST &&
-           !(E.type <: Union{AbstractFloat,Complex{<:AbstractFloat},numbers.type})
+           !_is_number(E, numbers)
 end
 
 function _is_array_broadcast(T::TypeRef)
@@ -455,7 +455,8 @@ function _rewrite_number_calls!(
         T = types[k]
         R = _result_type(inst)
         new = if R.type === T.type && k == length(args) &&
-                 (f.f === convert || f.f === float || f.f === real || f.f === T.type)
+                 (f.f === convert || f.f === float || f.f === real || f.f === T.type ||
+                  (f.f === copy && k == 1 && isbitstype(T.type)))
             args[k]
         elseif f.f === Base.literal_pow && length(args) == 3 && types[3].type <: Val
             Expr(:call, ^, _raw(args[2]), _params(types[3].type)[1])

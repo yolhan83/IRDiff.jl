@@ -445,8 +445,12 @@ for f in (+, -, conj, real, imag, complex, float)
 end
 @inline jvp(::Type{T}, xs::Tuple{Number}, dxs::Tuple) where {T<:Union{AbstractFloat,Complex}} = (
     T(xs[1]), T(dxs[1]))
-@inline jvp(::typeof(convert), xs::Tuple{Type{T},Number}, dxs::Tuple) where {T<:Number} = (
-    convert(T, xs[2]), _is_fwd_inactive(T) ? nothing : convert(T, dxs[2]))
+# Tuples store the target type as DataType at run time.
+@inline function jvp(::typeof(convert), xs::Tuple{Type,Number}, dxs::Tuple)
+    T = xs[1]
+    return (convert(T, xs[2]),
+        _is_fwd_inactive(T) || dxs[2] === nothing ? nothing : convert(T, dxs[2]))
+end
 
 # Second derivatives read a stack for every recorded value, whose type holds those of all the others: a rule saves
 # the compilation of one closure per read
@@ -2249,7 +2253,8 @@ function resolve_forward_rule(
         f::FuncRef, @nospecialize(argtypes), config::IRDiffConfig)::Symbol
     (f in _INACTIVE_CALLS || is_enzyme_inactive(f, TypeRef(argtypes))) && return :inactive
     _kw_enzyme_rule(f, TypeRef(argtypes), config, true) && return :enzyme
-    hasmethod(jvp, Tuple{Core.Typeof(f.f),Tuple{argtypes.parameters...},Tuple}) &&
+    (f.f !== convert || argtypes <: Tuple{Type{<:Number},Number}) &&
+        hasmethod(jvp, Tuple{Core.Typeof(f.f),Tuple{argtypes.parameters...},Tuple}) &&
         return :jvp
     ignores_rules(f, TypeRef(argtypes)) && return :recurse
     # A rule named with `@import_chainrule` comes before those of `EnzymeRules`

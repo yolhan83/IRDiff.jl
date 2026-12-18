@@ -684,7 +684,7 @@ function _holds_structs(T::TypeRef, numbers::TypeRef)::Bool
 end
 function _is_number(T::TypeRef, numbers::TypeRef)
     T.type <:
-    Union{AbstractFloat,Complex{<:AbstractFloat},numbers.type}
+    Union{AbstractFloat,Complex{<:AbstractFloat},numbers.type,Complex{<:numbers.type}}
 end
 
 function _is_immutable_array_call(f::FuncRef, argtypes::TypeRef)::Bool

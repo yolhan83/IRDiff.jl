@@ -1133,4 +1133,26 @@ end
         check(f, [0.0im], [0.3 - 0.7im], [1.0 + 0im])
     end
     @test DI.gradient(z -> abs2(sum(z .^ 3)), R, ComplexF32.(z)) isa Vector{ComplexF32}
+
+    @testset "Real Hessians with complex intermediates" begin
+        x = [0.3, 0.7]
+        function loop_cubes(x)
+            s = 0.0im
+            for i in eachindex(x)
+                s += complex(x[i], 1.0)^3
+            end
+            return abs2(s)
+        end
+        for f in (x -> abs2(sum(complex.(x, 1.0) .^ 3)),
+            x -> abs2(sum(exp.(im .* x))),
+            x -> abs2(sum(map(t -> complex(t, 1.0)^3, x))), loop_cubes)
+            H = ForwardDiff.hessian(f, x)
+            for (outer, backend) in ((F, R), (F, F), (DI.AutoForwardDiff(), R),
+                (AutoIRDiffForward(chunksize = 1), R))
+                @test DI.hessian(f, DI.SecondOrder(outer, backend), x) ≈ H
+            end
+        end
+        d = IRDiff._ScalarDual(0.3, 1.0)
+        @test_throws ArgumentError IRDiff._bwd_eval_arg(abs2, 1.0, Val(1), complex(d, d))
+    end
 end

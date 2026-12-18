@@ -264,7 +264,11 @@ end
 function _is_number_call(
         numbers::TypeRef, def::Union{Method,Module}, f::FuncRef, arg_params::TypeList)::Bool
     types = _map_types(_unwrap_type, arg_params)
-    any(T -> T.type isa DataType && T.type <: numbers.type, types) || return false
+    # Keep complex arithmetic on dual components intact for the scalar pullbacks.
+    if !any(T -> T.type isa DataType && T.type <: numbers.type, types)
+        return any(T -> T.type isa DataType && T.type <: Complex{<:numbers.type}, types) &&
+               has_primitive_rule(f, types)
+    end
     _among(f.f, (convert, float, Base.literal_pow)) && return true
     has_primitive_rule(f, types) && return true
     def isa Method || return false

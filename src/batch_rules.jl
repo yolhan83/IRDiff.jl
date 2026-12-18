@@ -304,8 +304,8 @@ end
     return (y, TangentBatch(ntuple(i -> T(@inbounds(dx.vals[i])), Val(B))))
 end
 @inline function jvp_batch(
-        ::Val{B}, ::typeof(convert), xs::Tuple{Type{T},Number}, dxs::Tuple) where {
-        B,T<:Number}
+        ::Val{B}, ::typeof(convert), xs::Tuple{Type,Number}, dxs::Tuple) where {B}
+    T = xs[1]
     y = convert(T, xs[2])
     (_is_fwd_inactive(T) || dxs[2] === nothing) && return (y, nothing)
     dx = dxs[2]
@@ -1537,7 +1537,7 @@ end
             T = typeof(float(a))
             res = b.f(_seed_real(Val(I), Val(1), args...)...)
             d = _extract_deriv(res, T)
-            return dy_el * d
+            return dy_el * real(d)
         end
     end
     return _bwd_eval_arg(b.f, dy_el, Val(I), args...)

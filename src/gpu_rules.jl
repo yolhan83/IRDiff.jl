@@ -490,9 +490,11 @@ end
                                                             _ScalarDual(
     convert(P, a), seeded ? one(P) : zero(P))
 
-@inline _has_complex_dual(args...) = any(a -> a isa Complex, args) &&
-                                     any(
-    a -> a isa Union{_ScalarDual,Complex{<:_ScalarDual}}, args)
+# A complex output cotangent is valid when the inputs being seeded are real.
+@inline function _has_complex_dual(dy, args...)
+    return any(a -> a isa Complex, args) &&
+           any(a -> a isa Union{_ScalarDual,Complex{<:_ScalarDual}}, (dy, args...))
+end
 @noinline _throw_nested_complex() = throw(ArgumentError("nested dual numbers do not support complex arguments"))
 
 # Compile-time tuple seeding helpers (zero Any, 100% type-stable)
@@ -540,12 +542,12 @@ end
         P = _dual_base(args...)
         if !(P <: AbstractFloat)
             xs = _nest_mask(P, UInt64(1) << (I - 1), args)
-            return dy_el * _extract_deriv(f(xs...), P)
+            return real(conj(dy_el) * _extract_deriv(f(xs...), P))
         end
         T = typeof(float(a))
         res = f(_seed_real(Val(I), Val(1), args...)...)
         d = _extract_deriv(res, T)
-        dy_el isa _ScalarDual && return dy_el * d
+        dy_el isa _ScalarDual && return dy_el * real(d)
         if dy_el isa Complex || d isa Complex
             return convert(T, real(conj(dy_el) * d))
         else
