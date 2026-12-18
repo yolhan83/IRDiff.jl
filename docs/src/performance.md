@@ -1,7 +1,12 @@
 # Performance
 
 Compare prepared derivatives on the same inputs. **Lower is better** for every metric.
-Choose an operation or search for a workload. Select a column heading to sort.
+Choose a mode or an operation, or search for a workload. Select a column heading to sort.
+
+**The label of each row gives the mode, which is the same for IRDiff, Enzyme and Mooncake**: *reverse*, *forward*,
+or *forward over reverse* for second derivatives. ForwardDiff only has a forward mode: its second derivatives are
+*forward over forward*, written in the cell.
+
 The highlight marks the lowest measured value in the row, including ties.
 
 [Download the measurements as CSV](assets/performance.csv) · [Benchmark source](https://github.com/yolhan83/IRDiff.jl/tree/main/benchmark)
@@ -25,7 +30,8 @@ The published CSV covers every operation and workload below: 118 cases and 463 c
 all measured in one run. 452 have a timing and 11 raised an exception: Enzyme on the JVP of the
 dense solve and on the second order of the tanh network, Mooncake on the second order of the
 logistic regression and of the tanh network, and ForwardDiff over IRDiff on the second order of
-the diffusion energy.
+the diffusion energy. That last one was an error of IRDiff on a division by a constant in a loop, fixed
+after this run.
 
 Compared with an earlier run on the same machine, the 403 common timings differ by 1% at the median, and 8 by more
 than 10%. Two HVPs of IRDiff changed by a factor of two: the loop with N = 1024 (45 and 20 μs)
@@ -36,21 +42,20 @@ use a different protocol.
 
 ## What is timed
 
-| Operation | DifferentiationInterface call | Output |
-| :--- | :--- | :--- |
-| Derivative | `derivative` | One scalar derivative |
-| Gradient | `gradient!` | Reverse gradient in a reusable buffer |
-| JVP and batched JVP | `pushforward` | One directional derivative per seed |
-| Pullback | `pullback!` | One vector-Jacobian product through a mutating map |
-| In-place JVP | `pushforward!` | One Jacobian-vector product through that map |
-| Jacobian | `jacobian!` | Dense matrix with a reusable output |
-| HVP | `hvp!` | Hessian times one direction |
-| Hessian | `hessian!` | Full dense matrix |
+| Operation | Mode | DifferentiationInterface call | Output |
+| :--- | :--- | :--- | :--- |
+| Derivative | Forward | `derivative` | One scalar derivative |
+| Gradient | Reverse | `gradient!` | Reverse gradient in a reusable buffer |
+| JVP and batched JVP | Forward | `pushforward` | One directional derivative per seed |
+| Pullback | Reverse | `pullback!` | One vector-Jacobian product through a mutating map |
+| In-place JVP | Forward | `pushforward!` | One Jacobian-vector product through that map |
+| Jacobian | Forward | `jacobian!` | Dense matrix with a reusable output |
+| HVP | Forward over reverse | `hvp!` | Hessian times one direction |
+| Hessian | Forward over reverse | `hessian!` | Full dense matrix |
 
 For second order, IRDiff, Enzyme and Mooncake each use their own forward mode over
-reverse mode. ForwardDiff uses forward over forward. **FD over IRDiff** differentiates
-an IRDiff reverse gradient with ForwardDiff. The first-order columns use each backend's
-native mode for the selected operation.
+reverse mode. ForwardDiff uses forward over forward. **ForwardDiff over IRDiff** differentiates
+an IRDiff reverse gradient with ForwardDiff.
 
 ## Workloads
 

@@ -1,3 +1,10 @@
+/* The cells that stay in place when scrolling need the background of the page, which Documenter has in no variable */
+.perf { --page: #fff; }
+.theme--documenter-dark .perf { --page: #1f2424; }
+.theme--catppuccin-latte .perf { --page: #eff1f5; }
+.theme--catppuccin-frappe .perf { --page: #303446; }
+.theme--catppuccin-macchiato .perf { --page: #24273a; }
+.theme--catppuccin-mocha .perf { --page: #1e1e2e; }
 .perf {
   --line: color-mix(in srgb, currentColor 19%, transparent);
   --accent: color-mix(in srgb, #00a67d 15%, transparent);
@@ -31,8 +38,8 @@
 #documenter .perf th:first-child { text-align: left; }
 #documenter .perf th {
   position: sticky;
-  background: var(--docs-background-color, Canvas);
-  color: var(--docs-text-color, CanvasText);
+  background: var(--page);
+  color: inherit;
   z-index: 1;
 }
 #documenter .perf th:first-child { left: 0; }
@@ -42,6 +49,25 @@
 #documenter .perf-preview small, #perf-preview small { display: none; }
 #documenter .perf tr:hover td { box-shadow: inset 0 0 0 100px var(--accent); }
 #documenter .perf .perf-best { font-weight: bold; background: var(--accent); }
+/* Mixed with the color of the text, to be readable in the light and dark themes */
+#documenter .perf .perf-mode {
+  display: inline-block;
+  margin-left: .3rem;
+  padding: 0 .4rem;
+  border: 1px solid;
+  border-radius: 1rem;
+  font-size: .95em;
+}
+#documenter .perf tr[data-mode="Reverse"] .perf-mode { color: color-mix(in srgb, #0080e0 45%, currentColor); }
+#documenter .perf tr[data-mode="Forward"] .perf-mode { color: color-mix(in srgb, #e06c00 45%, currentColor); }
+#documenter .perf tr[data-mode="Second order"] .perf-mode { color: color-mix(in srgb, #9040e0 45%, currentColor); }
+#documenter .perf td[data-own]::after {
+  content: attr(data-own);
+  display: block;
+  font-size: .8em;
+  font-weight: normal;
+  opacity: .7;
+}
 .perf-na { opacity: .5; }
 .perf-error { text-decoration: underline dotted; cursor: help; }
 .perf-controls {

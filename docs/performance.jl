@@ -3,6 +3,16 @@ module Performance
 using Printf
 
 const BACKENDS = ("IRDiff", "Enzyme", "Mooncake", "ForwardDiff", "FD over IRDiff")
+# The operation decides the mode of IRDiff, Enzyme and Mooncake (`REVERSE`, `FORWARD` and `SECOND` of
+# `benchmark/compare.jl`): filter of the page and label of the row
+const MODES = Dict(
+    "Gradient" => ("Reverse", "Reverse"), "Pullback" => ("Reverse", "Reverse"),
+    "Derivative" => ("Forward", "Forward"), "JVP" => ("Forward", "Forward"),
+    "Batched JVP" => ("Forward", "Forward"), "In-place JVP" => ("Forward", "Forward"),
+    "Jacobian" => ("Forward", "Forward"),
+    "HVP" => ("Second order", "Forward over reverse"),
+    "Hessian" => ("Second order", "Forward over reverse"))
+const TITLES = Dict("FD over IRDiff" => "ForwardDiff over IRDiff")
 const HEADER = "operation,workload,n,precision,directions,backend,primal_ns,median_ns,min_ns,bytes,allocations,samples,evals,status"
 
 function read_results(path)
@@ -60,7 +70,7 @@ function table(; preview = false)
         io, """<div id="$id" class="perf" data-perf><div class="perf-scroll" tabindex="0">
       <table aria-label="Prepared derivative benchmarks"><thead><tr>""")
     for title in ("Workload", "N", "Primal", backends...)
-        print(io, "<th scope='col'>$title</th>")
+        print(io, "<th scope='col'>$(get(TITLES, title, title))</th>")
     end
     print(io, "</tr></thead><tbody>")
     for ((op, name, n, precision, k), group) in RESULTS
@@ -70,10 +80,12 @@ function table(; preview = false)
                 continue
         end
         primal = group["IRDiff"][7]
+        mode, mode_label = MODES[op]
         label = precision == "Float32" ? " · F32" : k == "1" ? "" : " · $k directions"
         print(
-            io, """<tr data-op="$op" data-name="$name" data-n="$n" data-type="$precision">
-          <th scope="row">$name$label<small>$op</small></th><td>$n</td>
+            io, """<tr data-op="$op" data-name="$name" data-n="$n" data-type="$precision"
+          data-mode="$mode">
+          <th scope="row">$name$label<small>$op <span class="perf-mode">$mode_label</span></small></th><td>$n</td>
           <td data-time="$primal">$(duration(parse(Float64, primal)))</td>""")
         for backend in backends
             if !haskey(group, backend)
@@ -81,13 +93,16 @@ function table(; preview = false)
                 continue
             end
             v = group[backend]
+            # ForwardDiff has no reverse mode: the only column whose mode is not that of the row
+            own = backend == "ForwardDiff" && mode == "Second order" ?
+                  " data-own='Forward over forward'" : ""
             if v[end] != "ok"
                 msg = v[end] == "mismatch" ? "Mismatch" : "Error"
-                print(io, "<td class='perf-error' title='$(v[end])'>$msg</td>")
+                print(io, "<td class='perf-error'$own title='$(v[end])'>$msg</td>")
                 continue
             end
             print(io,
-                """<td data-time="$(v[8])" data-min="$(v[9])" data-bytes="$(v[10])"
+                """<td$own data-time="$(v[8])" data-min="$(v[9])" data-bytes="$(v[10])"
           data-allocs="$(v[11])" title="$(v[10]) B · $(v[11]) allocations · $(v[12]) samples">
           $(duration(parse(Float64, v[8])))</td>""")
         end
