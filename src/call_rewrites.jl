@@ -423,13 +423,19 @@ function _rewrite_splats!(
 end
 
 function rewrite_calls!(
-        sci::StructuredIRCode, arg_types::TypeList, numbers::TypeRef)
+        sci::StructuredIRCode, arg_types::TypeList, numbers::TypeRef, verify::Bool = true)
+    # Reverse over forward reuses the already differentiated structured body.
+    differentiated = !isempty(arg_types) && arg_types[1].type <: _ForwardClosure
     _rewrite_splats!(sci, arg_types)
+    verify && _verify_structured_ir(sci, differentiated)
     ssa_types = TypeMap()
     _collect_ssa_types!(ssa_types, sci.entry)
-    numbers.type === Union{} ||
+    if numbers.type !== Union{}
         _rewrite_number_calls!(sci.entry, arg_types, ssa_types, numbers)
+        verify && _verify_structured_ir(sci, differentiated)
+    end
     _rewrite_calls!(sci.entry, arg_types, ssa_types, numbers)
+    verify && _verify_structured_ir(sci, differentiated)
     return sci
 end
 

@@ -48,71 +48,27 @@ function _count_uses(block::Block, key::IRKey)::Int
 end
 # Number of times that `block` uses the value `key`, replaced by `new` when `replace`
 function _count_uses!(block::Block, key::IRKey, new::Operand, replace::Bool)::Int
-    n = 0
-    for idx in block.body.ssa_idxes
-        st = _statement(block.body[idx].stmt)
-        if st isa Expr
-            for i in _places(_operands(st.args), key)
-                n += 1
-                replace && (st.args[i] = _raw(new))
-            end
-        elseif st isa PiNode
-            if _ir_key(Operand(st.val)) === key
-                n += 1
-                replace && _replace_statement!(block, idx, PiNode(_raw(new), st.typ))
-            end
-        elseif st isa IfOp
-            if _ir_key(Operand(st.condition)) === key
-                n += 1
-                replace && setfield!(st, :condition, _raw(new))
-            end
-        elseif st isa ControlFlowOp
-            if st isa ForOp
-                for name in (:lower, :upper, :step)
-                    _ir_key(Operand(getfield(st, name))) === key || continue
-                    n += 1
-                    replace && setfield!(st, name, _raw(new))
-                end
-            end
-            for i in _places(_operands(st.init_values), key)
-                n += 1
-                replace && (st.init_values[i] = _raw(new))
-            end
-        elseif _ir_key(st) === key
-            n += 1
-            replace && _replace_statement!(block, idx, new)
-        end
-        if st isa ControlFlowOp
-            for b in _child_blocks(st)
-                n += _count_uses!(b, key, new, replace)
+    replace = replace && _ir_key(new) !== key
+    n = Ref(0)
+    # In 0.8.1 walk_uses! exposes the immutable ConditionOp.condition as a
+    # mutable field. Rebuild that terminator first, keeping its argument slots.
+    if replace
+        for b in IRStructurizer.eachblock(block)
+            t = terminator(b)
+            if t isa ConditionOp && _ir_key(Operand(t.condition)) === key
+                b.terminator = ConditionOp(_raw(new), t.args)
+                n[] += 1
             end
         end
     end
-    t = terminator(block)
-    if t isa ReturnNode
-        if isdefined(t, :val) && _ir_key(Operand(t.val)) === key
-            n += 1
-            replace && (block.terminator = ReturnNode(_raw(new)))
+    IRStructurizer.walk_uses!(block) do use
+        if _ir_key(Operand(use[])) === key
+            n[] += 1
+            replace && (use[] = _raw(new))
         end
-    elseif t isa ConditionOp
-        if _ir_key(Operand(t.condition)) === key
-            n += 1
-            replace && setfield!(t, :condition, _raw(new))
-        end
-        for i in _places(_operands(t.args), key)
-            n += 1
-            replace && (t.args[i] = _raw(new))
-        end
-    elseif t isa Union{YieldOp,ContinueOp,BreakOp}
-        for i in _places(_operands(t.values), key)
-            n += 1
-            replace && (t.values[i] = _raw(new))
-        end
+        return nothing
     end
-    return n
-end
-function _places(values::Vector{Operand}, key::IRKey)::Vector{Int}
-    return Int[i for i in eachindex(values) if _ir_key(values[i]) === key]
+    return n[]
 end
 
 # IRStructurizer adds reads of fields without their flags
@@ -408,8 +364,8 @@ end
 
 Turn the loops over the entries of an array into counted loops (see the top of `array_loops.jl`).
 """
-function _count_array_loops!(sci::StructuredIRCode)::StructuredIRCode
-    _count_array_loops!(sci, sci.entry) && IRStructurizer.validate_terminators(sci)
+function _count_array_loops!(sci::StructuredIRCode, verify::Bool = true)::StructuredIRCode
+    _count_array_loops!(sci, sci.entry) && verify && _verify_structured_ir(sci)
     return sci
 end
 function _count_array_loops!(sci::StructuredIRCode, block::Block)::Bool

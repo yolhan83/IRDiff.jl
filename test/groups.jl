@@ -7,7 +7,7 @@
 #     julia --project=test test/runtests.jl main             `modules` alone
 #     julia --project=test test/runtests.jl juliac           the `juliac` binaries (`juliac.jl`, slow)
 const GROUPS = [
-    ["modules", "static.jl", "aqua.jl", "silent.jl"],
+    ["modules", "regions.jl", "static.jl", "aqua.jl", "silent.jl"],
     ["containers.jl"],
     ["matrix.jl", "closure_stability.jl", "static_prep.jl"],
     ["structured.jl", "sparse.jl", "reverse.jl"],

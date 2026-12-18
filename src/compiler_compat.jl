@@ -248,14 +248,65 @@ function extract_callee_and_argtypes(@nospecialize(specTypes))
     return (f_val, argtypes_tuple)
 end
 
+# AD appends different tangents to a loop's carries and results. The 0.8.1
+# validator assumes that every break has the same arity as a continue.
+function _verify_ad_terminators(sci::StructuredIRCode)
+    IRStructurizer.walk(sci) do inst, _
+        op = _statement(inst)
+        op isa ControlFlowOp || return
+        idx = inst.ssa_idx
+        results = length(_output_types(_result_type(inst)))
+        if op isa IfOp
+            for b in (op.then_region, op.else_region)
+                t = terminator(b)
+                t isa Union{YieldOp,ReturnNode,ContinueOp,BreakOp} ||
+                    error("Invalid IfOp exit at %$idx")
+                t isa YieldOp && length(t.values) != results &&
+                    error("IfOp at %$idx expects $results yielded values")
+            end
+        elseif op isa Union{LoopOp,ForOp,WhileOp}
+            n = length(op.init_values)
+            if op isa WhileOp
+                length(op.before.args) == n || error("Invalid WhileOp arguments at %$idx")
+                terminator(op.before) isa ConditionOp ||
+                    error("Invalid WhileOp condition at %$idx")
+                t = terminator(op.after)
+                t isa YieldOp && length(t.values) == n ||
+                    error("Invalid WhileOp yield at %$idx")
+            else
+                length(op.body.args) == n || error("Invalid loop arguments at %$idx")
+                if op isa ForOp
+                    terminator(op.body) isa ContinueOp ||
+                        error("Invalid ForOp exit at %$idx")
+                end
+                for t in IRStructurizer.reachable_terminators(op.body)
+                    t isa ContinueOp && length(t.values) != n &&
+                        error("Invalid continue at %$idx")
+                    t isa BreakOp && (op isa ForOp || length(t.values) != results) &&
+                        error("Invalid break at %$idx")
+                end
+            end
+        end
+        return nothing
+    end
+end
+
+function _verify_structured_ir(sci::StructuredIRCode, differentiated::Bool = false)
+    IRStructurizer.validate_ssa_uniqueness(sci)
+    IRStructurizer.validate_ssa_defs(sci)
+    differentiated ? _verify_ad_terminators(sci) : IRStructurizer.validate_terminators(sci)
+    return nothing
+end
+
 """
-    lower_to_ir(sci::StructuredIRCode)
+    lower_to_ir(sci::StructuredIRCode, verify::Bool = true)
 
 The `IRCode` of `sci`. IRStructurizer identifies the arguments of the two regions of a `WhileOp` with each other,
 whatever its condition forwards: a condition that forwards them in another order would exchange them silently, so it is
 an error.
 """
-function lower_to_ir(sci::StructuredIRCode)
+function lower_to_ir(sci::StructuredIRCode, verify::Bool = true)
+    verify && _verify_structured_ir(sci, true)
     _check_while_loops(sci.entry)
     return CC.IRCode(sci)
 end

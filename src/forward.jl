@@ -1924,11 +1924,14 @@ function _is_fwd_rewritable_dict(
            (!_is_dict(R) || _is_inactive_key_dict(R))
 end
 
-function _rewrite_forward_calls!(sci::StructuredIRCode, arg_types::TypeList)
+function _rewrite_forward_calls!(
+        sci::StructuredIRCode, arg_types::TypeList, verify::Bool = true)
     _rewrite_splats!(sci, arg_types)
+    verify && _verify_structured_ir(sci)
     ssa_types = TypeMap()
     _collect_ssa_types!(ssa_types, sci.entry)
     _rewrite_forward_block!(sci.entry, arg_types, ssa_types)
+    verify && _verify_structured_ir(sci)
     return sci
 end
 
@@ -2003,7 +2006,7 @@ function _capture_forward(tt::TypeRef, config::IRDiffConfig, world::UInt)
         return sci, nothing, R
     end
     mi, sci, R = capture_structured_ir_by_type(tt.type, config; world = world)
-    _rewrite_forward_calls!(sci, _map_types(widen_type, sci.argtypes))
+    _rewrite_forward_calls!(sci, _map_types(widen_type, sci.argtypes), config.verify_ir)
     return sci, mi, R
 end
 
@@ -2096,7 +2099,8 @@ function _compile_forward_plan(
 
     sci_fwd = StructuredIRCode(Any[_raw_types(b.arg_types)...], Any[], entry, b.next_ssa)
     mc = make_misty_closure(
-        lower_to_ir(sci_fwd); verify = config.verify_ir, rettype = Tuple{R.type,D.type})
+        lower_to_ir(sci_fwd, config.verify_ir); verify = config.verify_ir, rettype = Tuple{
+            R.type,D.type})
     register_closure_source!(mc.oc, sci_fwd)
     _check_strict(mc, "forward plan", tt)
     closure = _construct(C.type, mc.oc)::_ForwardClosure

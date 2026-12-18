@@ -118,7 +118,8 @@ function compile_ad_plan_by_type(
         sci.entry.terminator = ReturnNode(nothing)
         ret_type = TypeRef(Nothing)
     end
-    rewrite_calls!(sci, _map_types(widen_type, sci.argtypes), TypeRef(config.numbers.type))
+    rewrite_calls!(sci, _map_types(widen_type, sci.argtypes),
+        TypeRef(config.numbers.type), config.verify_ir)
     analysis = analyze_structured_ir(
         sci, ActivityKind[a for a in full_acts],
         _active_numbers(
@@ -143,8 +144,8 @@ function compile_ad_plan_by_type(
         world = world
     )
 
-    ir_fwd = lower_to_ir(sci_fwd)
-    ir_rev = lower_to_ir(sci_rev)
+    ir_fwd = lower_to_ir(sci_fwd, config.verify_ir)
+    ir_rev = lower_to_ir(sci_rev, config.verify_ir)
     fwds_mc = make_misty_closure(ir_fwd; verify = config.verify_ir)
     rev_mc = make_misty_closure(ir_rev; verify = config.verify_ir)
     _check_strict(fwds_mc, "reverse plan (forward pass)", TypeRef(tt))

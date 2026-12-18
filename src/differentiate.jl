@@ -868,14 +868,10 @@ function _is_mutating_builtin(fn::FuncRef)::Bool
 end
 
 function _collect_ssa_types!(ssa_types::TypeMap, block::Block)
-    for inst in instructions(block)
-        idx = inst.ssa_idx
-        stmt = _statement(inst)
-        typ = TypeRef(inst[:type])
-        ssa_types[idx] = typ.type
-        stmt isa ControlFlowOp &&
-            _walk_child_blocks(b -> _collect_ssa_types!(ssa_types, b), stmt)
+    IRStructurizer.walk(block) do inst, _
+        ssa_types[inst.ssa_idx] = TypeRef(inst[:type]).type
     end
+    return nothing
 end
 
 function _collect_cf_getfields(block::Block)::Dict{Int,Vector{Tuple{Int,Int}}}

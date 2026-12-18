@@ -171,7 +171,8 @@ end
 Rewrite the returns of `sci` from inside an `if` that other code follows (see the top of `early_returns.jl`). `RT` is
 the type of the returned value.
 """
-function _lift_nested_returns!(sci::StructuredIRCode, @nospecialize(RT))::StructuredIRCode
+function _lift_nested_returns!(
+        sci::StructuredIRCode, @nospecialize(RT), verify::Bool = true)::StructuredIRCode
     _needs_return_lift(sci) || return sci
     entry = sci.entry
     # The body yields what the function returns, and returns it at the end
@@ -199,6 +200,6 @@ function _lift_nested_returns!(sci::StructuredIRCode, @nospecialize(RT))::Struct
             ReturnNode(t.values[1])
         end
     end
-    IRStructurizer.validate_terminators(sci)
+    verify && _verify_structured_ir(sci)
     return sci
 end

@@ -135,7 +135,7 @@ function _call_params(tt::TypeRef, config::IRDiffConfig, world::UInt)::_CallPara
     params = try
         _, sci, ret_type = capture_structured_ir_by_type(tt.type, config; world)
         arg_types = _map_types(widen_type, sci.argtypes)
-        rewrite_calls!(sci, arg_types, TypeRef(config.numbers.type))
+        rewrite_calls!(sci, arg_types, TypeRef(config.numbers.type), config.verify_ir)
         defs, ssa_types = Dict{Int,Statement}(), TypeMap()
         _collect_defs!(defs, sci.entry)
         _collect_ssa_types!(ssa_types, sci.entry)

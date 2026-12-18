@@ -127,25 +127,17 @@ Walk all blocks in `sci` recursively and return every `ForOp`.
 """
 function find_for_ops(sci::StructuredIRCode)::Vector{ForOp}
     ops = ForOp[]
-    _collect_for_ops!(ops, sci.entry)
-    return ops
-end
-
-function _collect_for_ops!(ops::Vector{ForOp}, block::Block)
-    for inst in instructions(block)
+    IRStructurizer.walk(sci) do inst, _
         stmt = _statement(inst)
         stmt isa ForOp && push!(ops, stmt)
-        stmt isa ControlFlowOp && _walk_child_blocks(b -> _collect_for_ops!(ops, b), stmt)
     end
     return ops
 end
 
 function _collect_for_iv_args!(iv_ids::Set{Int}, block::Block)
-    for inst in instructions(block)
+    IRStructurizer.walk(block) do inst, _
         stmt = _statement(inst)
         stmt isa ForOp && push!(iv_ids, stmt.iv_arg.id)
-        stmt isa ControlFlowOp &&
-            _walk_child_blocks(b -> _collect_for_iv_args!(iv_ids, b), stmt)
     end
     return iv_ids
 end
@@ -155,18 +147,9 @@ function _collect_loop_terminators!(
         breaks::Vector{BreakOp},
         block::Block
 )
-    term = block.terminator
-    if term isa ContinueOp
-        push!(continues, term)
-    elseif term isa BreakOp
-        push!(breaks, term)
-    end
-    for inst in instructions(block)
-        stmt = _statement(inst)
-        if stmt isa IfOp
-            _collect_loop_terminators!(continues, breaks, stmt.then_region)
-            _collect_loop_terminators!(continues, breaks, stmt.else_region)
-        end
+    for term in IRStructurizer.reachable_terminators(block)
+        term isa ContinueOp && push!(continues, term)
+        term isa BreakOp && push!(breaks, term)
     end
     return nothing
 end
