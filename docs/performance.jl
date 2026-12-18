@@ -6,7 +6,8 @@ const BACKENDS = ("IRDiff", "Enzyme", "Mooncake", "ForwardDiff", "FD over IRDiff
 # The operation decides the mode of IRDiff, Enzyme and Mooncake (`REVERSE`, `FORWARD` and `SECOND` of
 # `benchmark/compare.jl`): filter of the page and label of the row
 const MODES = Dict(
-    "Gradient" => ("Reverse", "Reverse"), "Pullback" => ("Reverse", "Reverse"),
+    "Gradient" => ("Reverse", "Reverse"), "VJP" => ("Reverse", "Reverse"),
+    "Batched VJP" => ("Reverse", "Reverse"), "In-place VJP" => ("Reverse", "Reverse"),
     "Derivative" => ("Forward", "Forward"), "JVP" => ("Forward", "Forward"),
     "Batched JVP" => ("Forward", "Forward"), "In-place JVP" => ("Forward", "Forward"),
     "Jacobian" => ("Forward", "Forward"),
@@ -46,8 +47,8 @@ function read_results(path)
         group[backend] = fields
     end
     for (key, group) in rows
-        expected = key[1] in ("Gradient", "Pullback") ? 3 :
-                   key[1] in ("HVP", "Hessian") ? 5 : 4
+        expected = MODES[key[1]][1] == "Reverse" ? 3 :
+                   MODES[key[1]][1] == "Second order" ? 5 : 4
         Set(keys(group)) == Set(BACKENDS[1:expected]) || error("Incomplete group $key")
         length(unique(v[7] for v in values(group))) == 1 ||
             error("Inconsistent primal $key")
@@ -81,7 +82,9 @@ function table(; preview = false)
         end
         primal = group["IRDiff"][7]
         mode, mode_label = MODES[op]
-        label = precision == "Float32" ? " · F32" : k == "1" ? "" : " · $k directions"
+        label = precision == "Float32" ? " · F32" :
+                k == "1" ? "" :
+                " · $k " * (op == "Batched VJP" ? "cotangents" : "directions")
         print(
             io, """<tr data-op="$op" data-name="$name" data-n="$n" data-type="$precision"
           data-mode="$mode">

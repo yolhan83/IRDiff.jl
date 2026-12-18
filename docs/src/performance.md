@@ -17,7 +17,7 @@ Main.Performance.table() # hide
 
 ## Reading the numbers
 
-- **N** counts input values. Rows use Float64 unless marked F32. For a batched JVP the time covers all indicated directions together.
+- **N** counts input values. Rows use Float64 unless marked F32. For a batched JVP or VJP the time covers all indicated directions or cotangents together.
 - **Primal** is the median time for the original function. **Time / primal** compares a derivative with that function. **Time / IRDiff** divides each backend's median by IRDiff's median. A value of 2× means the backend took twice as long as IRDiff on that row.
 - **Allocated memory** and **allocations** describe Julia heap traffic per evaluation. They exclude preparation and preallocated output buffers. The CSV includes raw nanoseconds, bytes, allocation counts, sample counts and evaluations per sample.
 - **—** means a combination was outside the comparison. **Error** means the call raised an exception. **Mismatch** means it failed a numerical check. The CSV records each status. Neither failure contributes a timing or a highlight.
@@ -26,13 +26,13 @@ Small differences can change between runs. Compare rows with the same operation,
 
 ## Coverage
 
-The published CSV covers every operation and workload below: 118 cases and 463 comparisons.
-456 have a timing and 7 raised an exception: Enzyme on the JVP of the dense solve and on the
+The published CSV covers every operation and workload below: 135 cases and 514 comparisons.
+507 have a timing and 7 raised an exception: Enzyme on the JVP of the dense solve and on the
 second order of the tanh network, Mooncake on the second order of the logistic regression and
 of the tanh network.
 
-All were measured in one run, except ForwardDiff over IRDiff on the second order of the diffusion
-energy. These 4 cases needed a fix of IRDiff and were measured after it, at `4d26af5`. The other backends, measured
+The VJPs and batched VJPs were measured in a second run on the same day, at `16e9d80`. All the others come from one
+run, except ForwardDiff over IRDiff on the second order of the diffusion energy. These 4 cases needed a fix of IRDiff and were measured after it, at `4d26af5`. The other backends, measured
 again with them, were within 22% of their published timings.
 
 Compared with an earlier run on the same machine, the 403 common timings differ by 1% at the median, and 8 by more
@@ -48,8 +48,9 @@ use a different protocol.
 | :--- | :--- | :--- | :--- |
 | Derivative | Forward | `derivative` | One scalar derivative |
 | Gradient | Reverse | `gradient!` | Reverse gradient in a reusable buffer |
+| VJP and batched VJP | Reverse | `pullback!` | One vector-Jacobian product per cotangent |
 | JVP and batched JVP | Forward | `pushforward` | One directional derivative per seed |
-| Pullback | Reverse | `pullback!` | One vector-Jacobian product through a mutating map |
+| In-place VJP | Reverse | `pullback!` | One vector-Jacobian product through a mutating map |
 | In-place JVP | Forward | `pushforward!` | One Jacobian-vector product through that map |
 | Jacobian | Forward | `jacobian!` | Dense matrix with a reusable output |
 | HVP | Forward over reverse | `hvp!` | Hessian times one direction |
@@ -68,7 +69,7 @@ an IRDiff reverse gradient with ForwardDiff.
 | Mutation and indexing | A buffer written twice, a strided view and an in-place map of each input to its product with its sine |
 | Time and space | A recurrent state driven by a sequence, a three-point diffusion stencil with fixed endpoints and its squared norm |
 | Linear algebra | A 64 × 64 linear solve with an active right-hand side and the squared Frobenius norm of a 64 × 64 Gram matrix |
-| Statistical models | Logistic loss with 256 observations and 64 weights, softmax and a dense 64 → 128 → 16 network with tanh activation |
+| Statistical models | Logistic loss with 256 observations and 64 weights, softmax, a dense 64 → 128 layer and a dense 64 → 128 → 16 network with tanh activation |
 
 ## Measurement protocol
 

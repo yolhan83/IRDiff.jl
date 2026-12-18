@@ -14,7 +14,7 @@ The last command overwrites its output file. For a shorter run, pass one or more
 julia --threads=1 --project=benchmark benchmark/compare.jl quick.csv Gradient "Batched JVP"
 ```
 
-Other operations are `Derivative`, `JVP`, `Pullback`, `In-place JVP`, `Jacobian`, `HVP` and `Hessian`.
+Other operations are `VJP`, `Batched VJP`, `In-place VJP`, `JVP`, `In-place JVP`, `Jacobian`, `HVP`, `Hessian` and `Derivative`.
 Set `BENCH_SECONDS` to change the default 0.35 seconds per trial. Compilation can take several minutes.
 Run on an idle machine when collecting numbers for publication. Keep the printed package versions with the results.
 

@@ -92,10 +92,21 @@ function diffusion_grad(x)
     end
     return g
 end
+function diffusion_vjp(x, v)
+    g = zero(x)
+    g[1], g[end] = v[1], v[end]
+    for i in 2:(length(x) - 1)
+        g[i - 1] += v[i] / 4
+        g[i] += v[i] / 2
+        g[i + 1] += v[i] / 4
+    end
+    return g
+end
 energy(x) = sum(abs2, diffusion(x))
 
 softmax(x) = exp.(x) ./ sum(exp.(x))
 softmax_jac(x) = (p = softmax(x); Diagonal(p) - p * p')
+softmax_vjp(x, v) = (p = softmax(x); p .* (v .- dot(p, v)))
 function inplace!(y, x)
     for i in eachindex(x)
         y[i] = sin(x[i]) * x[i]
@@ -141,6 +152,8 @@ function strided_grad(x)
 end
 const HIDDEN = randn(Xoshiro(45), 128, 64) ./ 8
 const READOUT = randn(Xoshiro(46), 16, 128) ./ 12
+layer(x) = tanh.(HIDDEN * x)
+layer_vjp(x, v) = HIDDEN' * ((1 .- layer(x) .^ 2) .* v)
 network(x) = sum(abs2, READOUT * tanh.(HIDDEN * x))
 function network_grad(x)
     h = tanh.(HIDDEN * x)
@@ -163,5 +176,11 @@ const LOSSES = [
     ("Gram matrix", gram, gram_grad, (4096,)),
     ("Strided view", strided, strided_grad, (128, 1024, 16384)),
     ("Tanh network", network, network_grad, (64,))
+]
+# Maps from a vector to a vector, with their vector-Jacobian product
+const MAPS = [
+    ("Diffusion", diffusion, diffusion_vjp, (128, 1024, 16384)),
+    ("Softmax", softmax, softmax_vjp, (128, 1024, 16384)),
+    ("Tanh layer", layer, layer_vjp, (64,))
 ]
 end

@@ -13,8 +13,8 @@ const FORWARD = ("IRDiff" => IRF, "Enzyme" => EF, "Mooncake" => MF, "ForwardDiff
 const SECOND = ("IRDiff" => DI.SecondOrder(IRF, IRR), "Enzyme" => DI.SecondOrder(EF, ER),
     "Mooncake" => DI.SecondOrder(MF, MR), "FD over IRDiff" => DI.SecondOrder(FD, IRR),
     "ForwardDiff" => DI.SecondOrder(FD, FD))
-const OPERATIONS = ("Gradient", "JVP", "Batched JVP", "Pullback", "In-place JVP",
-    "Jacobian", "HVP", "Hessian", "Derivative")
+const OPERATIONS = ("Gradient", "VJP", "Batched VJP", "In-place VJP", "JVP",
+    "Batched JVP", "In-place JVP", "Jacobian", "HVP", "Hessian", "Derivative")
 const SECONDS = parse(Float64, get(ENV, "BENCH_SECONDS", "0.35"))
 
 function prepare(op, f, b, x, v)
@@ -25,6 +25,10 @@ function prepare(op, f, b, x, v)
         p = DI.prepare_gradient(f, b, x)
         g = similar(x)
         return () -> DI.gradient!(f, g, p, b, x)
+    elseif op in ("VJP", "Batched VJP")
+        pr = DI.prepare_pullback(f, b, x, v)
+        tx = map(_ -> similar(x), v)
+        return () -> DI.pullback!(f, tx, pr, b, x, v)
     elseif op in ("JVP", "Batched JVP")
         pf = DI.prepare_pushforward(f, b, x, v)
         return () -> DI.pushforward(f, pf, b, x, v)
@@ -42,7 +46,7 @@ function prepare(op, f, b, x, v)
         return () -> DI.hessian!(f, H, ph, b, x)
     else
         y, t = similar(x), (similar(x),)
-        if op == "Pullback"
+        if op == "In-place VJP"
             pb = DI.prepare_pullback(f, y, b, x, v)
             return () -> DI.pullback!(f, y, t, pb, b, x, v)[1]
         end
@@ -65,13 +69,14 @@ function matches(a::Tuple, r::Tuple, tol)
 end
 
 function compare(io, op, name, f, x, ref; width = 1)
-    backends = op in ("Gradient", "Pullback") ? REVERSE :
+    backends = op in ("Gradient", "VJP", "Batched VJP", "In-place VJP") ? REVERSE :
                op in ("HVP", "Hessian") ? SECOND : FORWARD
     y = similar(x)
     primal = op == "Derivative" ? () -> f(x[]) :
-             op in ("Pullback", "In-place JVP") ? () -> f(y, x) : () -> f(x)
+             op in ("In-place VJP", "In-place JVP") ? () -> f(y, x) : () -> f(x)
     baseline = first(measure(primal))
-    v = ntuple(i -> W.direction(length(x), i, eltype(x)), width)
+    m = op in ("VJP", "Batched VJP") ? length(f(x)) : length(x)
+    v = ntuple(i -> W.direction(m, i, eltype(x)), width)
     tol = eltype(x) == Float32 ? 3e-4 : 1e-6
     for (backend, b) in backends
         println(stderr, op, " / ", name, " / ", length(x), " / ", backend)
@@ -117,7 +122,19 @@ function run_group(io, op)
                 end
             end
         end
-    elseif op in ("Pullback", "In-place JVP")
+    elseif op in ("VJP", "Batched VJP")
+        for (name, f, vjp, sizes) in W.MAPS, n in sizes, T in (Float64, Float32)
+            f === W.layer && (op == "Batched VJP" || T == Float32) && continue
+            T == Float32 && n != 1024 && continue
+            op == "Batched VJP" && !(n == 1024 && T == Float64) && continue
+            x = W.input(n, T)
+            m = length(f(x))
+            for k in (op == "Batched VJP" ? (2, 4, 8, 16) : (1,))
+                compare(io, op, name, f, x,
+                    ntuple(i -> vjp(x, W.direction(m, i, T)), k); width = k)
+            end
+        end
+    elseif op in ("In-place VJP", "In-place JVP")
         for n in (32, 1024, 16384)
             x = W.input(n)
             compare(io, op, "In-place map", W.inplace!, x,
