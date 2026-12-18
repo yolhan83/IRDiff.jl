@@ -462,7 +462,7 @@ function DI.prepare_gradient_nokwarg(
     return IRDiffGradientPrep(_sig, adprep)
 end
 
-function DI.value_and_gradient(
+@inline function DI.value_and_gradient(
         f::F,
         prep::IRDiffGradientPrep,
         backend::IRDiff.AutoIRDiff,
@@ -476,7 +476,7 @@ function DI.value_and_gradient(
     return (y, dx)
 end
 
-function DI.value_and_gradient!(
+@inline function DI.value_and_gradient!(
         f::F,
         grad,
         prep::IRDiffGradientPrep,

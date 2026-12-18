@@ -80,6 +80,7 @@ const _InProgress = Dict{_Key,_RecursiveClosure}
 =============================================================================#
 
 mutable struct FwdBuilder
+    source::Block
     next_ssa::Int
     next_barg::Int
     ssa_types::TypeMap          # types of the emitted statements
@@ -1143,7 +1144,12 @@ function _forward_call!(
                    fn.f === Base.getindex || fn.f === Core.memoryrefget ||
                    fn.f === Core.typeassert ||
                    fn.f === Core.ifelse || fn.f === Core.setfield! ||
-                   fn.f === Core.memoryrefset!
+                   fn.f === Core.memoryrefset! ||
+                   _among(fn.f,
+                       (_getindex_inbounds, get_stack, _return_shadow,
+                           pop_tape!, peek_tape, _tape_data, _load_entry,
+                           _acquire_shadow!, _buffered_broadcast, zero_shadow!,
+                           _BCShadow))
         is_write = _has_known_targets(fn)
         if ct.type !== Nothing && !isbitstype(typ.type) && !is_alias && !is_write &&
            !(idx in b.read_only)
@@ -1616,8 +1622,10 @@ function _forward_opaque!(
     if fn.f === nothing
         _is_nothing(precision) ||
             _throw_unsupported_forward("`setprecision` of a function only known when it runs")
+        discard = typ.type <: Base.IEEEFloat && _count_uses(b.source, _ssa_key(idx)) == 0
+        cfg = _with_discarded_result(b.config, discard)
         r = _emit_helper!(b, block, _call_opaque,
-            Operand[Operand(b.config), Operand(Val(mask)), _width_val(b),
+            Operand[Operand(cfg), Operand(Val(mask)), _width_val(b),
                 fval, fargs..., Operand(nothing), ds...])
     else
         callee = get(
@@ -1645,12 +1653,21 @@ function _opaque_plan(@nospecialize(oc::Core.OpaqueClosure),
     cached === nothing || return cached::ForwardADPlan
     ps = _params(typeof(oc))
     A, R = TypeRef(ps[1]), TypeRef(ps[2])
+    sci = closure_source(oc)
+    # A gradient may only use the tape of the forward pass. Keep the calling
+    # convention but let the compiler remove dead scalar reductions.
+    if config.discard_result && R.type <: Base.IEEEFloat &&
+       sci.entry.terminator isa ReturnNode
+        sci = copy(sci)
+        sci.entry.terminator = ReturnNode(R.type === Float64 ? 0.0 :
+                                          R.type === Float32 ? 0.0f0 : Float16(0))
+    end
     cis = Core.CodeInstance[]
     plan = @_collect_cis cis begin
         _compile_forward_plan(
             _Key((oc.source, mask)), TypeRef(Tuple{
                 typeof(oc),_raw_types(_params_from(A.type, 1))...}), mask,
-            closure_source(oc), nothing, R, config, world, in_progress)
+            sci, nothing, R, _with_discarded_result(config, false), world, in_progress)
     end
     _store_plan!(_OPAQUE_PLAN_CACHE, key, plan, world, cis)
     _propagate_cis!(cis)
@@ -2047,7 +2064,7 @@ function _compile_forward_plan(
                        for i in 1:length(sci.argtypes)]
     sci_types = _map_types(widen_type, sci.argtypes)
     lost = _lost_derivatives(sci, active_args, (), dead, sci_types, orig_ssa_types)
-    b = FwdBuilder(0, 0, TypeMap(), closure_types, orig_ssa_types,
+    b = FwdBuilder(sci.entry, 0, 0, TypeMap(), closure_types, orig_ssa_types,
         sci_types, dead, _read_only_allocations(sci), lost,
         _maybe_undef_values(sci), Set{IRKey}(), R, config, world, in_progress)
     entry = Block()

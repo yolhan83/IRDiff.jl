@@ -452,11 +452,69 @@ end
         _is_fwd_inactive(T) || dxs[2] === nothing ? nothing : convert(T, dxs[2]))
 end
 
+@inline function jvp(::typeof(similar), xs::Tuple{Array{<:Base.IEEEFloat}}, dxs::Tuple)
+    y = similar(xs[1])
+    return (y, zero_tangent(y))
+end
+
+# The pullback of a scalar array read adds to one entry. Differentiate that
+# linear update directly so the enclosing reverse loop can inline it.
+const _FloatScalar = Union{AbstractFloat,Complex{<:AbstractFloat}}
+const _ScalarIndexUpdate = Tuple{Array{T},T,Vararg{Int}} where {T<:_FloatScalar}
+@inline function _add_index_tangent!(dA, dv, idx...)
+    dv === nothing && return nothing
+    dA === nothing && return _check_const_write(dv)
+    return prim_getindex_rev!(dA, dv, idx...)
+end
+@inline function jvp(::typeof(prim_getindex_rev!), xs::_ScalarIndexUpdate, dxs::Tuple)
+    prim_getindex_rev!(xs...)
+    _add_index_tangent!(dxs[1], dxs[2], Base.tail(Base.tail(xs))...)
+    return (nothing, nothing)
+end
+
+# An unrecorded write only consumes the indexed cotangent and clears its slot.
+const _ScalarIndexTake = Tuple{Array,Array{<:_FloatScalar},Nothing,Val{false},Vararg{Int}}
+@inline function _take_index_tangent(xs, dA)
+    dA === nothing && return nothing
+    return prim_setindex_rev!(xs[1], dA, Base.tail(Base.tail(xs))...)
+end
+@inline function jvp(::typeof(prim_setindex_rev!), xs::_ScalarIndexTake, dxs::Tuple)
+    return (prim_setindex_rev!(xs...), _take_index_tangent(xs, dxs[2]))
+end
+
+const _ScalarSumUpdate = Tuple{Array{T},Any,T} where {T<:_FloatScalar}
+@inline function _add_sum_tangent!(dx, dv)
+    dv === nothing && return nothing
+    dx === nothing && return _check_const_write(dv)
+    return prim_sum_rev!(dx, nothing, dv)
+end
+@inline function jvp(::typeof(prim_sum_rev!), xs::_ScalarSumUpdate, dxs::Tuple)
+    prim_sum_rev!(xs...)
+    _add_sum_tangent!(dxs[1], dxs[3])
+    return (nothing, nothing)
+end
+
+@inline function jvp(::typeof(_acquire_shadow!), xs::Tuple{Stack,_ScratchArray}, dxs::Tuple)
+    y = _acquire_shadow!(xs...)
+    return (y, dxs[1] === nothing ? nothing : _acquire_shadow!(dxs[1], xs[2]))
+end
+
 # Second derivatives read a stack for every recorded value, whose type holds those of all the others: a rule saves
 # the compilation of one closure per read
-@inline function jvp(::typeof(get_stack), xs::Tuple{Tape,Val}, dxs::Tuple{Tape,Nothing})
-    s = get_stack(xs...)
-    return s, to_tangent(s, get_stack(dxs[1], xs[2]))
+for read in (get_stack, _return_shadow)
+    @eval @inline function jvp(::typeof($read), xs::Tuple{Tape,Val}, dxs::Tuple)
+        y = $read(xs...)
+        return y, dxs[1] === nothing ? nothing : to_tangent(y, $read(dxs[1], xs[2]))
+    end
+end
+
+@inline function jvp(::Type{_BCShadow}, xs::Tuple{Tuple}, dxs::Tuple)
+    y = _BCShadow(xs[1])
+    return y, dxs[1] === nothing ? nothing : _BCShadow(to_component(xs[1], dxs[1]))
+end
+
+@inline function jvp(::typeof(zero_shadow!), xs::Tuple{_ScratchArray}, dxs::Tuple)
+    return (zero_shadow!(xs[1]), dxs[1] === nothing ? nothing : zero_shadow!(dxs[1]))
 end
 @inline jvp(::typeof(abs), xs::Tuple{Real}, dxs::Tuple) = (abs(xs[1]), sign(xs[1]) * dxs[1])
 @inline function jvp(::typeof(abs), xs::Tuple{Complex}, dxs::Tuple)
@@ -1037,6 +1095,22 @@ end
 @inline jvp(::typeof(Base.Broadcast.materialize), xs::Tuple{Any}, dxs::Tuple) = (
     xs[1], dxs[1])
 @inline jvp(::typeof(copy), xs::Tuple{_BC}, dxs::Tuple) = _jvp_materialize(xs[1], dxs[1])
+
+@inline function jvp(::typeof(_buffered_broadcast), xs::Tuple{Stack,_BC}, dxs::Tuple)
+    s, bc = xs
+    ds, d = dxs
+    kbc = Base.Broadcast.instantiate(_kernel_broadcast(bc, d))
+    y = _broadcast_buffer(s, kbc)
+    if ds === nothing
+        dy = similar(kbc, eltype(y))
+        _broadcast_loop!(y, dy, kbc)
+        _check_const_write(dy)
+        return ((y, nothing), (nothing, nothing))
+    end
+    dy = _broadcast_buffer(ds, kbc)
+    _broadcast_loop!(y, dy, kbc)
+    return ((y, nothing), (dy, nothing))
+end
 
 @inline function _jvp_materialize(bc::_BC, d)
     R = Base.Broadcast.combine_eltypes(bc.f, bc.args)

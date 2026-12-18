@@ -1824,6 +1824,20 @@ end
 end
 
 # Unified forward dispatcher: returns (primal_result, tape_for_rev)
+# The usual push records this result after the broadcast completes.
+@inline function _broadcast_buffer(s::Stack{A}, bc) where {A<:Array}
+    i = s.ptr + 1
+    if i <= length(s.data) && isassigned(s.data, i)
+        y = @inbounds s.data[i]
+        axes(y) == axes(bc) && return y
+    end
+    return similar(bc, eltype(A))
+end
+@inline function _buffered_broadcast(s, bc)
+    ibc = Base.Broadcast.instantiate(bc)
+    return (copyto!(_broadcast_buffer(s, ibc), ibc), nothing)
+end
+
 @inline function gpu_fwd(
         ::typeof(Base.Broadcast.materialize), bc::Base.Broadcast.Broadcasted)
     return (Base.Broadcast.materialize(bc), nothing)

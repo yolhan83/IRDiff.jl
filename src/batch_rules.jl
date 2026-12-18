@@ -1835,6 +1835,35 @@ end
     return (y, TangentBatch(dys))
 end
 
+@inline function _buffered_broadcast_const(w::Val{B}, y, ibc) where {B}
+    T = eltype(y)
+    dys = ntuple(_ -> similar(ibc, T), w)
+    _broadcast_loop_batch!(w, y, dys, ibc)
+    _check_const_write(dys...)
+    return ((y, nothing), (nothing, nothing))
+end
+
+@inline function jvp_batch(w::Val{B}, ::typeof(_buffered_broadcast),
+        xs::Tuple{Stack,_BC}, dxs::Tuple) where {B}
+    s, bc = xs
+    ds, d = dxs
+    kbc = _try_batch_dual_bc(w, bc, d)
+    if kbc === nothing
+        y, dy = _jvp_materialize_batch(w, bc, d)
+        if ds === nothing
+            dy === nothing || _check_const_write(dy.vals...)
+            return ((y, nothing), (nothing, nothing))
+        end
+        return ((y, nothing), (dy, nothing))
+    end
+    ibc = Base.Broadcast.instantiate(kbc)
+    yb = _broadcast_buffer(s, ibc)
+    ds === nothing && return _buffered_broadcast_const(w, yb, ibc)
+    dys = ntuple(b -> _broadcast_buffer(_lane(ds, b), ibc), Val(B))
+    _broadcast_loop_batch!(w, yb, dys, ibc)
+    return ((yb, nothing), (TangentBatch(dys), nothing))
+end
+
 @inline function _jvp_materialize_batch(
         ::Val{B}, bc::_BC{Base.Broadcast.Style{Tuple}}, d) where {B}
     d === nothing && return (Base.Broadcast.materialize(bc), nothing)
@@ -3281,15 +3310,68 @@ end
         end))
 end
 
-# Stack & Tape operations (SecondOrder: AutoIRDiffForward over AutoIRDiff!)
 @inline function jvp_batch(
-        ::Val{B}, ::typeof(get_stack), xs::Tuple{Tape,Val}, dxs::Tuple) where {B}
-    s = get_stack(xs...)
-    dxs[1] === nothing && return (s, nothing)
-    return (s,
-        TangentBatch(ntuple(
-            b -> to_tangent(s, get_stack(_lane(dxs[1], b), xs[2])), Val(B))))
+        w::Val, ::typeof(similar), xs::Tuple{Array{<:Base.IEEEFloat}}, dxs::Tuple)
+    y = similar(xs[1])
+    return (y, zero_tangent_batch(w, y))
 end
+
+@inline function jvp_batch(::Val{B}, ::typeof(prim_getindex_rev!),
+        xs::_ScalarIndexUpdate, dxs::Tuple) where {B}
+    prim_getindex_rev!(xs...)
+    idx = Base.tail(Base.tail(xs))
+    ntuple(b -> _add_index_tangent!(_lane(dxs[1], b), _lane(dxs[2], b), idx...), Val(B))
+    return (nothing, nothing)
+end
+
+@inline function jvp_batch(::Val{B}, ::typeof(prim_setindex_rev!),
+        xs::_ScalarIndexTake, dxs::Tuple) where {B}
+    y = prim_setindex_rev!(xs...)
+    dxs[2] === nothing && return (y, nothing)
+    return (y, TangentBatch(ntuple(b -> _take_index_tangent(xs, _lane(dxs[2], b)), Val(B))))
+end
+
+@inline function jvp_batch(::Val{B}, ::typeof(prim_sum_rev!),
+        xs::_ScalarSumUpdate, dxs::Tuple) where {B}
+    prim_sum_rev!(xs...)
+    ntuple(b -> _add_sum_tangent!(_lane(dxs[1], b), _lane(dxs[3], b)), Val(B))
+    return (nothing, nothing)
+end
+
+@inline function jvp_batch(::Val{B}, ::typeof(_acquire_shadow!),
+        xs::Tuple{Stack,_ScratchArray}, dxs::Tuple) where {B}
+    y = _acquire_shadow!(xs...)
+    dxs[1] === nothing && return (y, nothing)
+    return (y, TangentBatch(ntuple(b -> _acquire_shadow!(_lane(dxs[1], b), xs[2]), Val(B))))
+end
+
+# Stack & Tape operations (SecondOrder: AutoIRDiffForward over AutoIRDiff!)
+for read in (get_stack, _return_shadow)
+    @eval @inline function jvp_batch(
+            ::Val{B}, ::typeof($read), xs::Tuple{Tape,Val}, dxs::Tuple) where {B}
+        y = $read(xs...)
+        dxs[1] === nothing && return (y, nothing)
+        return (y,
+            TangentBatch(ntuple(
+                b -> to_tangent(y, $read(_lane(dxs[1], b), xs[2])), Val(B))))
+    end
+end
+
+@inline function jvp_batch(
+        w::Val{B}, ::Type{_BCShadow}, xs::Tuple{Tuple}, dxs::Tuple) where {B}
+    y = _BCShadow(xs[1])
+    dxs[1] === nothing && return (y, nothing)
+    d = to_tangent_batch(w, xs[1], dxs[1])
+    return (y, d === nothing ? nothing : TangentBatch(map(_BCShadow, d.vals)))
+end
+
+@inline function jvp_batch(
+        ::Val{B}, ::typeof(zero_shadow!), xs::Tuple{_ScratchArray}, dxs::Tuple) where {B}
+    y = zero_shadow!(xs[1])
+    dxs[1] === nothing || ntuple(b -> zero_shadow!(_lane(dxs[1], b)), Val(B))
+    return (y, dxs[1])
+end
+
 @inline function jvp_batch(
         ::Val{B}, ::typeof(push_tape!), xs::Tuple{Stack,Any}, dxs::Tuple) where {B}
     push_tape!(xs[1], xs[2])

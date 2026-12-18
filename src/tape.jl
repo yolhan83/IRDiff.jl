@@ -11,6 +11,23 @@
     return nothing
 end
 
+# Only slots for freshly created shadows use this path. Each live iteration
+# owns a separate entry. A previous run may have stopped before cleanup.
+const _ScratchArray = Union{Array{<:Base.IEEEFloat},Memory{<:Base.IEEEFloat}}
+@inline function _acquire_shadow!(s::Stack{A}, x::A) where {A<:_ScratchArray}
+    i = s.ptr + 1
+    if i <= length(s.data) && isassigned(s.data, i)
+        a = @inbounds s.data[i]
+        if size(a) == size(x)
+            s.ptr = i
+            return fill!(a, zero(eltype(A)))
+        end
+    end
+    a = make_shadow(x)
+    push_tape!(s, a)
+    return a
+end
+
 @inline function pop_tape!(s::Stack{T})::T where {T}
     ptr = s.ptr
     @inbounds x = s.data[ptr]

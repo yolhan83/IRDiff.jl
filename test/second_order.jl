@@ -96,6 +96,68 @@ end
         @test out[1] ≈ ForwardDiff.hessian(f, 2X) * V
     end
 
+    @testset "Accumulation across adjacent indices" begin
+        function loss(x)
+            y = similar(x, length(x) - 1)
+            for i in eachindex(y)
+                y[i] = x[i] * x[i + 1] + x[i]^2
+            end
+            return sum(y)^2
+        end
+        b = SecondOrder(F, R)
+        directions = (V, reverse(V))
+        p = DI.prepare_hvp(loss, b, X, directions)
+        for x in (X, 2X)
+            H = ForwardDiff.hessian(loss, x)
+            @test DI.hvp(loss, b, x, (V,))[1] ≈ H * V
+            hv = DI.hvp(loss, p, b, x, directions)
+            @test hv[1] ≈ H * V
+            @test hv[2] ≈ H * reverse(V)
+            @test DI.hessian(loss, b, x) ≈ H
+        end
+    end
+
+    @testset "Reusing intermediate arrays" begin
+        function varying(x)
+            n = x[1] > 0 ? length(x) : length(x) - 1
+            y = similar(x)
+            for i in eachindex(x)
+                y[i] = x[i]^2
+            end
+            z = y[1:n]
+            return sum(sin.(z) .* cos.(z) .+ z)
+        end
+        b = SecondOrder(F, R)
+        p = DI.prepare_hessian(varying, b, X)
+        for x in (X, -X, 2X)
+            H = ForwardDiff.hessian(varying, x)
+            @test DI.hessian(varying, p, b, x) ≈ H
+            y, g, h = DI.value_gradient_and_hessian(varying, p, b, x)
+            @test y ≈ varying(x)
+            @test g ≈ ForwardDiff.gradient(varying, x)
+            @test h ≈ H
+        end
+
+        # A broadcast returned to the caller must keep its own storage.
+        output(x) = sin.(x) .* x
+        pp = DI.prepare_pullback(output, R, X, (V,))
+        first_y, _ = DI.value_and_pullback(output, pp, R, X, (V,))
+        next_y, _ = DI.value_and_pullback(output, pp, R, 2X, (V,))
+        @test first_y ≈ output(X)
+        @test next_y ≈ output(2X)
+        @test !Base.mightalias(first_y, next_y)
+
+        # A captured preparation is constant memory in single and batched forward mode.
+        for f_cap in (varying, x -> sum(sin.(x) .* x .+ 1.0))
+            P = IRDiff.prepare_gradient(f_cap, X)
+            h_cap = x -> IRDiff.value_and_gradient(P, f_cap, x)[2]
+            @test_throws "declared constant" IRDiff.value_and_pushforward(
+                IRDiff.prepare_pushforward(h_cap, X), h_cap, X, V)
+            @test_throws "declared constant" IRDiff.value_and_pushforward_batch(
+                IRDiff.prepare_pushforward(h_cap, X; width = 2), h_cap, X, (V, reverse(V)))
+        end
+    end
+
     @testset "Derivative inside a loss" begin
         ref = ForwardDiff.gradient(w -> residual(w, ForwardDiff.derivative), X)
         for (outer, inner) in ((R, F), (F, R), (F, F))

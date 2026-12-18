@@ -41,6 +41,7 @@ function has_primitive_rule(f::FuncRef, @nospecialize(argtypes))::Bool
                 return true
             end
         end
+        f.f === similar && t1.type <: Array{<:Base.IEEEFloat} && return true
         if (f.f === sum || f.f === copy || f.f === Base.maximum || f.f === Base.minimum) &&
            _is_array_type(t1)
             return true

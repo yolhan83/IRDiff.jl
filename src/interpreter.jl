@@ -314,6 +314,12 @@ function should_block_inlining(interp::IRDiffInterpreter, mi::MethodInstance)::B
      _is_dict_call(f_val, F, arg_params)) && return true
     _is_qr_call(f_val, F, arg_params) && return true
 
+    # Keep dense workspace allocation as one operation, including its shadow.
+    if !interp.config.forward && f_val.f === similar && length(arg_params) == 1 &&
+       _unwrap_type(arg_params[1]).type <: Array{<:Base.IEEEFloat}
+        return true
+    end
+
     # Always allow small pure-Julia iteration/index helpers to inline so ForOp is clean
     if _is_always_inline_helper(f_val, F)
         return false

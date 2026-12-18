@@ -1811,6 +1811,35 @@ function _ensure_shadow_tbr_slot!(ctx::DiffContext, fwd_b::SCIBuilder, ssa_idx::
     return entry
 end
 
+# Only reuse a broadcast destination if the array cannot escape to the caller.
+function _reduced_broadcast(block::Block, idx::Int, tt::TypeRef, typ::TypeRef)::Bool
+    typ.type <: Array{<:Base.IEEEFloat} && Base.isconcretetype(typ.type) || return false
+    tt.type <: Tuple{Base.Broadcast.Broadcasted{<:Base.Broadcast.DefaultArrayStyle}} ||
+        return false
+    key = _ssa_key(idx)
+    for inst in instructions(block)
+        call = _extract_call(_statement(inst))
+        call.fn.f === sum && length(call.args) == 1 && _ir_key(call.args[1]) === key ||
+            continue
+        return _count_uses(block, key) == 1
+    end
+    return false
+end
+
+function _emit_alloc_shadow!(ctx::DiffContext, b::SCIBuilder, block::Block,
+        idx::Int, x::SSAValue, typ::TypeRef, sh_t::TypeRef, act::ActivityKind, record::Bool)
+    slot = record ? _ensure_shadow_tbr_slot!(ctx, b, idx, sh_t).index : 0
+    if record && act == ACT_DUPLICATED && typ.type === sh_t.type &&
+       Base.isconcretetype(sh_t.type) && sh_t.type <: _ScratchArray
+        stk = emit_get_stack!(b, block, slot, sh_t)
+        return emit!(b, block, Expr(:call, _acquire_shadow!, stk, x), sh_t)
+    end
+    f = act == ACT_DUPLICATED ? make_shadow : extract_fshadow
+    sh = emit!(b, block, Expr(:call, f, x), sh_t)
+    record && emit_push!(b, block, slot, sh_t, Operand(sh))
+    return sh
+end
+
 function _ensure_barg_tbr_slot!(
         ctx::DiffContext, fwd_b::SCIBuilder, barg_id::Int, eltype::TypeRef)
     eltype = TypeRef(widen_type(eltype.type))
@@ -1961,6 +1990,11 @@ function _compute_block_primal_needs(
                 elseif fn.f === Core.tuple || fn.f === Core.getfield
                     fn.f === Core.getfield && _record_need!(args[2])
                     for a in args
+                        # The outer broadcast already carries its nested trees and their shadows.
+                        idx in ctx.bc_arg_tuples &&
+                            _orig_type(a, ctx.arg_types, ctx.ssa_types).type <:
+                            Base.Broadcast.Broadcasted &&
+                            continue
                         aa = _orig_activity(a, ctx.analysis)
                         if aa == ACT_DUPLICATED || aa == ACT_MIXED
                             _record_need!(a)
@@ -2733,7 +2767,16 @@ function _differentiate_block_fwd!(
                 end
             end
         elseif rule_kind === :gpu
-            if fn.f === Base.Broadcast.materialize! && length(args) == 2
+            if record_tbr && fn.f === Base.Broadcast.materialize &&
+               _needs_tbr_push(ctx, idx, typ, extra_tbr) &&
+               _reduced_broadcast(orig_block, idx, call_argtypes, typ)
+                slot, et = _ensure_tbr_slot!(ctx, fwd_b, idx, typ)
+                stk = emit_get_stack!(fwd_b, fwd_block, slot, et)
+                gtape_t = TypeRef(Nothing)
+                gpu_res = emit!(fwd_b, fwd_block,
+                    Expr(:call, _buffered_broadcast, stk, _raw(fargs[1])),
+                    TypeRef(Tuple{typ.type,Nothing}))
+            elseif fn.f === Base.Broadcast.materialize! && length(args) == 2
                 force_save = idx in ctx.analysis.overwritten_stmts
                 gpu_tt = TypeRef(Tuple{Val{force_save},_params(call_argtypes.type)...})
                 inferred_res = TypeRef(infer_return_type(
@@ -2771,13 +2814,9 @@ function _differentiate_block_fwd!(
                !(fn.f === Base.Broadcast.materialize! || fn.f === LinearAlgebra.mul! ||
                  fn.f === Base.copyto! || fn.f === Base.fill! || fn.f === Base.setindex!)
                 sh_t = TypeRef(shadow_type_for_arg(typ, act))
-                sh_res = emit!(fwd_b, fwd_block, Expr(:call, make_shadow, fwd_res), sh_t)
+                sh_res = _emit_alloc_shadow!(
+                    ctx, fwd_b, fwd_block, idx, fwd_res, typ, sh_t, act, record_tbr)
                 am_fwd.shadows[orig_ssa] = Operand(sh_res)
-                if record_tbr
-                    sh_slot, _ = _ensure_shadow_tbr_slot!(
-                        ctx, fwd_b, idx, sh_t; kind = :shadow_alloc)
-                    emit_push!(fwd_b, fwd_block, sh_slot, sh_t, Operand(sh_res))
-                end
             elseif (fn.f === Base.Broadcast.materialize! || fn.f === LinearAlgebra.mul! ||
                     fn.f === Base.copyto! || fn.f === Base.fill! ||
                     fn.f === Base.setindex!) &&
@@ -2930,14 +2969,9 @@ function _differentiate_block_fwd!(
                     rule_kind === :inactive) &&
                    (act == ACT_DUPLICATED || act == ACT_MIXED)
                 sh_t = TypeRef(shadow_type_for_arg(typ, act))
-                sh_fn = act == ACT_DUPLICATED ? make_shadow : extract_fshadow
-                sh_res = emit!(fwd_b, fwd_block, Expr(:call, sh_fn, fwd_res), sh_t)
+                sh_res = _emit_alloc_shadow!(
+                    ctx, fwd_b, fwd_block, idx, fwd_res, typ, sh_t, act, record_tbr)
                 am_fwd.shadows[orig_ssa] = Operand(sh_res)
-                if record_tbr
-                    sh_slot, _ = _ensure_shadow_tbr_slot!(
-                        ctx, fwd_b, idx, sh_t; kind = :shadow_alloc)
-                    emit_push!(fwd_b, fwd_block, sh_slot, sh_t, Operand(sh_res))
-                end
             end
         end
 
