@@ -26,12 +26,14 @@ Small differences can change between runs. Compare rows with the same operation,
 
 ## Coverage
 
-The published CSV covers every operation and workload below: 118 cases and 463 comparisons,
-all measured in one run. 452 have a timing and 11 raised an exception: Enzyme on the JVP of the
-dense solve and on the second order of the tanh network, Mooncake on the second order of the
-logistic regression and of the tanh network, and ForwardDiff over IRDiff on the second order of
-the diffusion energy. That last one was an error of IRDiff on a division by a constant in a loop, fixed
-after this run.
+The published CSV covers every operation and workload below: 118 cases and 463 comparisons.
+456 have a timing and 7 raised an exception: Enzyme on the JVP of the dense solve and on the
+second order of the tanh network, Mooncake on the second order of the logistic regression and
+of the tanh network.
+
+All were measured in one run, except ForwardDiff over IRDiff on the second order of the diffusion
+energy. These 4 cases needed a fix of IRDiff and were measured after it, at `4d26af5`. The other backends, measured
+again with them, were within 22% of their published timings.
 
 Compared with an earlier run on the same machine, the 403 common timings differ by 1% at the median, and 8 by more
 than 10%. Two HVPs of IRDiff changed by a factor of two: the loop with N = 1024 (45 and 20 μs)
