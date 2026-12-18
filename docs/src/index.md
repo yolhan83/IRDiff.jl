@@ -29,7 +29,7 @@ Main.Performance.table(preview = true) # hide
 ```
 
 [Explore all measurements and download the CSV](performance.md). Compare gradients,
-directional derivatives, pullbacks and Jacobians by input size,
+directional derivatives, pullbacks, Jacobians, Hessian-vector products and Hessians by input size,
 precision, runtime and memory allocation.
 
 ## First call

@@ -21,10 +21,17 @@ Small differences can change between runs. Compare rows with the same operation,
 
 ## Coverage
 
-The published CSV covers gradients, single and batched JVPs, pullbacks, in-place JVPs
-and Jacobians. The runner also supports scalar derivatives, HVPs, Hessians, the Gram matrix,
-strided views and the tanh network. Those additional runs are outside this snapshot.
-[Earlier second-order and JLArray results](https://github.com/yolhan83/IRDiff.jl/blob/5734e13/docs/src/index.md#benchmarks)
+The published CSV covers every operation and workload below: 118 cases and 463 comparisons,
+all measured in one run. 452 have a timing and 11 raised an exception: Enzyme on the JVP of the
+dense solve and on the second order of the tanh network, Mooncake on the second order of the
+logistic regression and of the tanh network, and ForwardDiff over IRDiff on the second order of
+the diffusion energy.
+
+Compared with an earlier run on the same machine, the 403 common timings differ by 1% at the median, and 8 by more
+than 10%. Two HVPs of IRDiff changed by a factor of two: the loop with N = 1024 (45 and 20 μs)
+and the recurrence with N = 128 (2.6 and 5.3 μs). Read these two rows with care.
+
+[Earlier JLArray results](https://github.com/yolhan83/IRDiff.jl/blob/5734e13/docs/src/index.md#benchmarks)
 use a different protocol.
 
 ## What is timed
@@ -58,7 +65,7 @@ native mode for the selected operation.
 
 ## Measurement protocol
 
-The snapshot uses IRDiff at `5734e13`, DifferentiationInterface 0.7.22, Enzyme 0.13.224,
+The snapshot of 18 December 2026 uses IRDiff at `c6dc770`, DifferentiationInterface 0.7.22, Enzyme 0.13.224,
 Mooncake 0.5.75, ForwardDiff 1.5.1 and BenchmarkTools 1.8.0 with Julia 1.13.5 on Apple Silicon (aarch64), with one Julia thread and one
 OpenBLAS thread. Inputs and directions come from fixed seeds. Each implementation uses
 a separate copy. Preparation, compilation, two numerical checks and BenchmarkTools tuning
