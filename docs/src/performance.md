@@ -31,13 +31,8 @@ The published CSV covers every operation and workload below: 135 cases and 514 c
 second order of the tanh network, Mooncake on the second order of the logistic regression and
 of the tanh network.
 
-The VJPs and batched VJPs were measured in a second run on the same day, at `16e9d80`. All the others come from one
-run, except ForwardDiff over IRDiff on the second order of the diffusion energy. These 4 cases needed a fix of IRDiff and were measured after it, at `4d26af5`. The other backends, measured
-again with them, were within 22% of their published timings.
-
-Compared with an earlier run on the same machine, the 403 common timings differ by 1% at the median, and 8 by more
-than 10%. Two HVPs of IRDiff changed by a factor of two: the loop with N = 1024 (45 and 20 μs)
-and the recurrence with N = 128 (2.6 and 5.3 μs). Read these two rows with care.
+All come from one run. Compared with the previous one on the same machine, 6 of the 344 common timings of Enzyme,
+Mooncake and ForwardDiff differ by more than 10%, the largest by 17%.
 
 [Earlier JLArray results](https://github.com/yolhan83/IRDiff.jl/blob/5734e13/docs/src/index.md#benchmarks)
 use a different protocol.
@@ -73,7 +68,7 @@ an IRDiff reverse gradient with ForwardDiff.
 
 ## Measurement protocol
 
-The snapshot of 18 December 2026 uses IRDiff at `c6dc770`, DifferentiationInterface 0.7.22, Enzyme 0.13.224,
+The snapshot of 18 December 2026 uses IRDiff at `5c8cb70`, DifferentiationInterface 0.7.22, Enzyme 0.13.224,
 Mooncake 0.5.75, ForwardDiff 1.5.1 and BenchmarkTools 1.8.0 with Julia 1.13.5 on Apple Silicon (aarch64), with one Julia thread and one
 OpenBLAS thread. Inputs and directions come from fixed seeds. Each implementation uses
 a separate copy. Preparation, compilation, two numerical checks and BenchmarkTools tuning

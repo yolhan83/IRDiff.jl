@@ -17,6 +17,10 @@
 Structured control flow is what makes the reverse of a loop a loop: the number of iterations and the branches taken are
 recorded, rather than the list of the blocks that were visited.
 
+In reverse mode, `for v in x` over an array becomes a loop on the indices of `x`: the reverse pass then needs neither
+the elements nor the test of the end. The loop is kept as it is when it has a `break`, or when its body calls a function
+that may change the size of `x`.
+
 ## Numbers and memory
 
 A number has a *cotangent*, returned by the reverse pass. An array has a *shadow*, an array of the same size in which
