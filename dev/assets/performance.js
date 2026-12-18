@@ -13,6 +13,7 @@
     const controls = document.createElement("div");
     controls.className = "perf-controls";
     controls.innerHTML = `
+      <label>Mode<select name="mode"><option value="">All modes</option></select></label>
       <label>Operation<select name="op"><option value="">All operations</option></select></label>
       <label>Metric<select name="metric">
         <option value="time">Median time</option><option value="min">Minimum time</option>
@@ -24,10 +25,20 @@
       <label>Search<input type="search" placeholder="Workload or size"></label>
       <button type="button" class="perf-reset">Reset</button>
       <output aria-live="polite"></output>`;
-    const [op, metric, precision] = controls.querySelectorAll("select");
+    const [way, op, metric, precision] = controls.querySelectorAll("select");
     const search = controls.querySelector("input");
     const count = controls.querySelector("output");
-    for (const name of new Set(rows.map(r => r.dataset.op))) op.add(new Option(name));
+    for (const name of new Set(rows.map(r => r.dataset.mode))) way.add(new Option(name));
+    // Only the operations of the selected mode
+    function operations() {
+      const selected = op.value;
+      op.length = 1;
+      const names = rows.filter(r => !way.value || r.dataset.mode === way.value).map(r => r.dataset.op);
+      for (const name of new Set(names)) op.add(new Option(name));
+      op.value = names.includes(selected) ? selected : "";
+    }
+    operations();
+    way.addEventListener("input", operations);
     if (!preview) root.prepend(controls);
     let col = -1, direction = 1;
 
@@ -37,7 +48,7 @@
       const query = search.value.trim().toLowerCase();
       for (const row of rows) {
         const d = row.dataset;
-        row.hidden = (op.value && op.value !== d.op) || (precision.value && precision.value !== d.type) ||
+        row.hidden = (way.value && way.value !== d.mode) || (op.value && op.value !== d.op) || (precision.value && precision.value !== d.type) ||
           ![row.cells[0].textContent, d.n, d.op].join(" ").toLowerCase().includes(query);
         if (row.hidden) continue;
         shown.push(row);
@@ -93,7 +104,8 @@
       });
       controls.addEventListener("input", update);
       controls.querySelector("button").onclick = () => {
-        op.value = precision.value = search.value = "";
+        way.value = op.value = precision.value = search.value = "";
+        operations();
         metric.value = "time";
         col = -1;
         update();
