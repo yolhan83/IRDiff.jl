@@ -42,6 +42,7 @@ include("cache.jl")
 include("compiler_compat.jl")
 include("interpreter.jl")
 include("early_returns.jl")
+include("array_loops.jl")
 include("analysis.jl")
 
 # 4. Task 3a: Primitives & Rules Engine (Module 5)

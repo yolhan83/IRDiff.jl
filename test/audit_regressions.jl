@@ -934,3 +934,156 @@ end
     end
     @test_throws BoundsError DI.gradient(x -> up(x, 0, 1), AutoIRDiff(), x)
 end
+
+# `for v in x` over an array becomes a loop on the indices (`src/array_loops.jl`), unless the body may change the size
+@testset "Loops over the entries of an array" begin
+    simple(x) = (s = zero(eltype(x));
+    for v in x
+        s += v^3
+    end;
+    s)
+    branch(x) = (s = zero(eltype(x));
+    for v in x
+        s += abs(v) < 0.5 ? v^2 : 3 * v
+    end;
+    s)
+    stop(x) = (s = zero(eltype(x));
+    for v in x
+        v > 0.8 && break
+        s += v^2
+    end;
+    s)
+    skip(x) = (s = zero(eltype(x));
+    for v in x
+        v < 0 && continue
+        s += v^2
+    end;
+    s)
+    early(x) = (s = zero(eltype(x));
+    for v in x
+        v > 0.8 && return 2 * s
+        s += v^2
+    end;
+    s)
+    kept(x) = (l = x[1];
+    s = zero(eltype(x));
+    for v in x
+        s += l * v
+        l = v
+    end;
+    s * l)
+    squares(x) = (s = zero(eltype(x));
+    for v in x
+        for w in x
+            s += sin(v * w)
+        end
+        s *= v
+    end;
+    s)
+    again(x) = (s = zero(eltype(x));
+    for k in 1:3
+        for v in x
+            s = sin(s) + k * v
+        end
+    end;
+    s)
+    two(x) = (s = simple(x);
+    for v in x
+        s *= cos(v)
+    end;
+    s)
+    ahead(x) = (y = copy(x);
+    i = 1;
+    s = zero(eltype(x));
+    for v in y
+        i < length(y) && (y[i + 1] *= v)
+        i += 1
+        s += v^2
+    end;
+    s)
+    first_written(x) = (y = copy(x);
+    s = zero(eltype(x));
+    for v in y
+        y[1] = v * s
+        s += v^2
+    end;
+    s + y[1])
+    grows(x) = (y = copy(x);
+    s = zero(eltype(x));
+    for v in y
+        length(y) < 10 && push!(y, 2 * v)
+        s += v^2
+    end;
+    s)
+    shrinks(x) = (y = copy(x);
+    s = zero(eltype(x));
+    for v in y
+        length(y) > 4 && pop!(y)
+        s += v^2
+    end;
+    s)
+    shrinks_in_call(x) = (y = copy(x);
+    h = @noinline (y, n) -> (length(y) > n && pop!(y); nothing);
+    s = zero(eltype(x));
+    for v in y
+        h(y, 4)
+        s += v^2
+    end;
+    s)
+    numbered(x) = (s = zero(eltype(x));
+    for (i, v) in enumerate(x)
+        s += i * v^2
+    end;
+    s)
+    paired(x) = (s = zero(eltype(x));
+    for (v, w) in zip(x, 2 .* x)
+        s += v * w
+    end;
+    s)
+    weights(x) = (s = zero(eltype(x));
+    i = 0;
+    for c in [1, 2, 3]
+        i += 1
+        s += c * x[i]^2
+    end;
+    s)
+    nested_arrays(x) = (s = zero(eltype(x));
+    for a in [x, 2 .* x]
+        for v in a
+            s += v^2
+        end
+    end;
+    s)
+    reduced(x) = foldl((a, b) -> a * 0.5 + b^2, x)
+    x = [0.3, -0.7, 0.2, 0.9, -0.4, 0.6]
+    for f in (simple, branch, stop, skip, early, kept, squares,
+        again, two, ahead, first_written, grows, shrinks,
+        shrinks_in_call, numbered, paired, weights, nested_arrays, reduced)
+        g = ForwardDiff.gradient(f, x)
+        @test DI.gradient(f, AutoIRDiff(), x) ≈ g
+        @test DI.gradient(f, AutoIRDiff(checkpointing = Revolve(2)), x) ≈ g
+        @test DI.hessian(f, AutoIRDiff(), x) ≈ ForwardDiff.hessian(f, x)
+    end
+    for f in (simple, branch, kept, squares, two)
+        g = ForwardDiff.gradient(f, x)
+        @test DI.gradient(f, AutoIRDiff(), reshape(x, 2, 3)) ≈ reshape(g, 2, 3)
+        @test DI.gradient(f, AutoIRDiff(), reshape(x, 1, 2, 3)) ≈ reshape(g, 1, 2, 3)
+        @test DI.gradient(f, AutoIRDiff(), view([x; x], 1:6)) ≈ g
+        @test DI.gradient(f, AutoIRDiff(), Float32.(x))≈g rtol=1e-4
+        @test DI.gradient(f, AutoIRDiff(), big.(x)) ≈ g
+        @test DI.gradient(f, AutoIRDiff(), x[1:1]) ≈ ForwardDiff.gradient(f, x[1:1])
+    end
+    @test DI.gradient(simple, AutoIRDiff(), Float64[]) == Float64[]
+    z = [1.0 + 2im, 0.5im]
+    @test DI.gradient(z -> abs2(simple(z)), AutoIRDiff(), z) ≈
+          2 .* simple(z) .* conj.(3 .* z .^ 2)
+    # One record per iteration at most, as with the indices
+    slots(f) = length(IRDiff.prepare_gradient(f, x).plan.tape_layout.slots)
+    @test slots(simple) < slots(shrinks)
+    by_index(x) = (s = zero(eltype(x));
+    for i in eachindex(x)
+        s += x[i]^3
+    end;
+    s)
+    @test slots(simple) <= slots(by_index)
+end

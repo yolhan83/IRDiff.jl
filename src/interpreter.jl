@@ -629,6 +629,7 @@ function capture_structured_ir_by_type(
         throw(IRDiffStructurizationError(
             f.f, argtypes, _error_string(e), locs))
     end
+    config.forward || _count_array_loops!(sci)
     # Each return must end the code that runs (see `early_returns.jl`)
     _lift_nested_returns!(sci, inferred)
     return (mi, sci, TypeRef(inferred))
