@@ -1396,7 +1396,7 @@ end
 =============================================================================#
 
 const _LINEAR_OPS = let s = _functions([
-        Base.:+, Base.:-, Base.sum, Base.copy, Base.deepcopy,
+        Base.:+, Base.:-, Base.copy, Base.deepcopy,
         Base.transpose, LinearAlgebra.transpose,
         Base.adjoint, LinearAlgebra.adjoint,
         Base.view, Base.maybeview, Base.reshape, Base.vec,
@@ -1411,6 +1411,11 @@ const _LINEAR_OPS = let s = _functions([
     _add_if_defined!(s, Core.Intrinsics, :sub_float_fast)
     _add_if_defined!(s, Core.Intrinsics, :neg_float_fast)
     s
+end
+
+# sum(f, x) may need x again in reverse, e.g. when f is abs2.
+function _linear_call(f::FuncRef, args::Vector{Operand})
+    f in _LINEAR_OPS || (f.f === Base.sum && length(args) == 1)
 end
 
 const _BILINEAR_OPS = let s = _functions([
@@ -1508,7 +1513,7 @@ function _tbr_block!(
             stmt_act != ACT_CONST &&
                 _mark_tbr!(args[2], tbr_ssas, tbr_bas, for_iv_ids, dead_throw_ssas)
 
-        elseif callee in _LINEAR_OPS
+        elseif _linear_call(callee, args)
             # Linear ops do NOT require active value operands to be recorded
             continue
 
@@ -1704,11 +1709,28 @@ end
  Pass 4: Overwrite & Aliasing Analysis
 =============================================================================#
 
+# The traversal numbers the entire then region before the else region.
+# A write in else can skip that interval of reads. Share the chain across
+# all writes in a region, including those in nested control flow.
+mutable struct _ExcludedReads
+    const orders::UnitRange{Int}
+    const parent::Union{Nothing,_ExcludedReads}
+end
+
+function _excluded_read(path::Union{Nothing,_ExcludedReads}, order::Int)
+    while path !== nothing
+        order in path.orders && return true
+        path = path.parent
+    end
+    return false
+end
+
 struct _MutRecord
     idx::Int
     order::Int
     loop_ids::Vector{Int}
     roots::Vector{IRKey}
+    excluded::Union{Nothing,_ExcludedReads}
 end
 
 struct _ReadRecord
@@ -1734,7 +1756,7 @@ function _is_primal_needed_read(
     # A scalar load needs its primal if the loaded value itself is TBR
     _is_load(callee) && return idx in tbr_ssas
     # Linear array ops (sum, copy, view, reshape, transpose, adjoint) do not need primal array values
-    callee in _LINEAR_OPS && return false
+    _linear_call(callee, args) && return false
     callee in _ALIAS_CALLS && return false
     # Bilinear / division / nonlinear / mutating-source / general calls need primal
     return true
@@ -1748,11 +1770,17 @@ struct _ConstantRecords
     loads::Vector{_ReadRecord}      # of one element: its value is recorded, but a loop that is replayed reads it again
     targets::Dict{Int,Vector{Operand}}
     loops::Dict{Int,Vector{Int}}    # loops that contain each statement
+    local_storage::Set{Int}
     written::Set{IRKey}             # roots of all the memory written, active or not
 end
 function _ConstantRecords()
     _ConstantRecords(_MutRecord[], _ReadRecord[], _ReadRecord[],
-        Dict{Int,Vector{Operand}}(), Dict{Int,Vector{Int}}(), Set{IRKey}())
+        Dict{Int,Vector{Operand}}(), Dict{Int,Vector{Int}}(), Set{Int}(), Set{IRKey}())
+end
+
+function _all_local(
+        roots::Union{Vector{IRKey},Tuple{IRKey},Tuple{}}, records::_ConstantRecords)
+    return all(r -> _is_ssa_key(r) && r.id in records.local_storage, roots)
 end
 
 function _record_constant_reads!(
@@ -1786,7 +1814,8 @@ function _collect_reads_and_muts!(
         reads::Vector{_ReadRecord},
         mutated_roots::Set{IRKey},
         mutated_args::Dict{Int,Vector{Operand}},
-        constants::_ConstantRecords
+        constants::_ConstantRecords,
+        excluded::Union{Nothing,_ExcludedReads} = nothing
 )
     for inst in instructions(block)
         idx = inst.ssa_idx
@@ -1799,12 +1828,21 @@ function _collect_reads_and_muts!(
                 next_loop_id[] += 1
                 push!(loop_stack, next_loop_id[])
             end
-            _walk_child_blocks(
-                b -> _collect_reads_and_muts!(b, loop_stack, next_loop_id, order_ref,
+            start = order_ref[] + 1
+            for b in _child_blocks(stmt)
+                # Inside any loop the other arm can run on another iteration.
+                # Keep exclusions inherited from outside that loop.
+                path = if stmt isa IfOp && b === stmt.else_region &&
+                          isempty(loop_stack) && start <= order_ref[]
+                    _ExcludedReads(start:order_ref[], excluded)
+                else
+                    excluded
+                end
+                _collect_reads_and_muts!(b, loop_stack, next_loop_id, order_ref,
                     arg_acts, ssa_acts, ba_acts, ssa_roots, ba_roots, root_acts,
                     dead_throw_ssas, tbr_ssas, muts, reads, mutated_roots, mutated_args,
-                    constants),
-                stmt)
+                    constants, path)
+            end
             is_loop && pop!(loop_stack)
             continue
         end
@@ -1813,7 +1851,22 @@ function _collect_reads_and_muts!(
         ord = order_ref[]
         isempty(loop_stack) || (constants.loops[idx] = copy(loop_stack))
         callee, args = extract_call_target(stmt)
+        # Preserve restoration of caller-visible arguments and unknown
+        # origins. A lowered array allocation has both a :new wrapper and
+        # a memory root. Mark the wrapper only for known local storage.
+        if stmt isa Expr && stmt.head === :new && length(stmt.args) >= 2 &&
+           _result_type(inst).type <: Array
+            storage = _get_roots(Operand(stmt.args[2]), ssa_roots, ba_roots)
+            !isempty(storage) && _all_local(storage, constants) &&
+                push!(constants.local_storage, idx)
+        end
         callee.f === nothing && continue
+        if callee.f === Core.memorynew ||
+           ((callee.f === Base.copy || callee.f === Base.ones || callee.f === Base.zeros ||
+             callee.f === Base.similar || callee.f === Base.fill) &&
+            _result_type(inst).type <: Array)
+            push!(constants.local_storage, idx)
+        end
         is_inactive_call(stmt) && continue
 
         is_mut, mut_kind, targets, sources = _mutation(callee, args, idx, mutated_args)
@@ -1846,20 +1899,22 @@ function _collect_reads_and_muts!(
                     _val_activity(target, arg_acts, ssa_acts, ba_acts),
                     _any_root_active(target, ssa_roots, ba_roots, root_acts)
                 )
+                troots = _roots_vec(_get_roots(target, ssa_roots, ba_roots))
+                path = excluded !== nothing &&
+                       _all_local(troots, constants) ?
+                       excluded : nothing
                 if ta != ACT_CONST
-                    troots = _get_roots(target, ssa_roots, ba_roots)
                     for r in troots
                         push!(mutated_roots, r)
                     end
                     if !isempty(troots)
                         push!(muts,
-                            _MutRecord(idx, ord, copy(loop_stack), _roots_vec(troots)))
+                            _MutRecord(idx, ord, copy(loop_stack), troots, path))
                     end
                 else
-                    troots = _roots_vec(_get_roots(target, ssa_roots, ba_roots))
                     if !isempty(troots)
                         push!(constants.muts,
-                            _MutRecord(idx, ord, copy(loop_stack), troots))
+                            _MutRecord(idx, ord, copy(loop_stack), troots, path))
                         push!(get!(() -> Operand[], constants.targets, idx), target)
                     end
                 end
@@ -1985,6 +2040,7 @@ function _overwritten_before_reverse(
                 end
             end
             shares_root || continue
+            _excluded_read(m.excluded, rd.order) && continue
 
             # Case 1: read occurs before mutation (reverse runs read_rev after mut_rev)
             # Case 2: both read and mutation share an enclosing loop (iteration t writes, t+1 reads)

@@ -682,4 +682,99 @@ end
     q = D.prepare_pushforward(aliased_read, x)
     @test D.value_and_pushforward(q, aliased_read, x, x) == (aliased_read(x), sum(g .* x))
 end
+
+# A mapped reduction needs the original array, unlike plain sum.
+function exclusive_read(x)
+    a = copy(x)
+    v = view(a, 1:2)
+    if x[1] > 0
+        y = sum(v .* v)
+    else
+        a[1] = x[2]
+        y = sum(v)
+    end
+    return y
+end
+
+function alternating_read(x)
+    a = copy(x)
+    v = view(a, 1:2)
+    s = 0.0
+    for i in eachindex(x)
+        if x[i] > 0
+            s += sum(abs2, v)
+        else
+            a[1] = x[i]
+            s += sum(v)
+        end
+    end
+    return s
+end
+
+function constant_branch(x)
+    a = ones(length(x))
+    if x[1] > 0
+        y = sum(x .* a)
+    else
+        a[1] = 3.0
+        y = sum(x) + a[1]
+    end
+    return y
+end
+
+function outer_branch(x)
+    a = copy(x)
+    if x[1] > 0
+        y = sum(a .* a)
+    else
+        if x[2] > 0
+            y = sum(a .* a)
+        else
+            for i in eachindex(x)
+                a[i] = x[1]
+            end
+            y = sum(a)
+        end
+    end
+    return y
+end
+
+function read_before_branch(x)
+    a = copy(x)
+    y = sum(a .* a)
+    if x[1] > 0
+        y += sum(a .* a)
+    else
+        a[1] = x[2]
+        y += sum(a)
+    end
+    return y
+end
+
+function caller_storage(x)
+    if x[1] > 0
+        y = sum(x .* x)
+    else
+        x[1] = x[2]
+        y = sum(x)
+    end
+    return y
+end
+
+@testset "Exclusive memory paths and repeated branches" begin
+    x = [2.0, -3.0, 4.0, -5.0, 6.0]
+    for (f, saves) in ((exclusive_read, 0), (constant_branch, 0), (outer_branch, 0),
+        (alternating_read, 1), (read_before_branch, 1), (caller_storage, 1))
+        p = D.prepare_gradient(f, x)
+        @test count(s -> s.kind === :overwrite, p.plan.tape_layout.slots) == saves
+        for z in (x, -x, -abs.(x), reverse(x))
+            input = copy(z)
+            val, g = D.value_and_gradient(p, f, input)
+            @test input == z
+            @test val ≈ f(copy(z))
+            @test g ≈ ForwardDiff.gradient(f, copy(z))
+            @test all(s -> s.ptr == 0, p.tape.stacks)
+        end
+    end
+end
 end
