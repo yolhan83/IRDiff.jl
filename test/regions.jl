@@ -272,6 +272,112 @@ end
     @test isempty(D._maybe_undef_values(sci))
 end
 
+function delayed(x)
+    a, b, c, d, e, f, g, h = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    for i in eachindex(x)
+        a, b, c, d, e, f, g, h = b, c, d, e, f, g, h, x[i] + 0.5a
+    end
+    return a + 2b + 3c + 4d + 5 * e + 6 * f + 7g + 8h
+end
+
+function delayed_break(x)
+    a, b, c, d = 0.0, 0.0, 0.0, 0.0
+    for i in eachindex(x)
+        x[i] < -2 && break
+        a, b, c, d = b, c, d, x[i] + 0.5a
+    end
+    return a + 2b + 3c + 4d
+end
+
+function delayed_while(x)
+    a, b, c, d = 0.0, 0.0, 0.0, 0.0
+    i = 1
+    while i <= length(x)
+        a, b, c, d = b, c, d, x[i] + 0.5a
+        i += 1
+    end
+    return a + 2b + 3c + 4d
+end
+
+# A rule outside the transfer table must still discover the active carry.
+@noinline custom_square(x) = x * x
+function D.jvp(::typeof(custom_square), xs::Tuple{Float64}, ds::Tuple)
+    (custom_square(xs[1]), 2xs[1] * ds[1])
+end
+function delayed_rule(x)
+    a, b, c = 0.0, 0.0, 0.0
+    for i in eachindex(x)
+        a, b, c = b, c, custom_square(x[i])
+    end
+    return a + b + c
+end
+
+@testset "Forward carry activity before emission" begin
+    for f in (delayed, delayed_break, delayed_while, delayed_rule), width in (1, 2)
+        counts = IdDict{S.Block,Int}()
+        cfg = D.IRDiffConfig(forward = true, width = width)
+        p = D.compile_forward_plan(
+            Tuple{typeof(f),Vector{Float64}}, (false, true), cfg; emissions = counts)
+        @test !isempty(counts)
+        @test maximum(values(counts)) == (f === delayed_rule ? 2 : 1)
+        for x in (Float64[], [1.0], sin.(1.0:19.0), [1.0, 2.0, 3.0, 4.0, -3.0, 5.0])
+            dx, dy = cos.(eachindex(x)), ones(length(x))
+            d = width == 1 ? dx : D.TangentBatch((dx, dy))
+            y, j = p.closure(f, x, nothing, d)
+            @test y ≈ f(x)
+            ref(v) = ForwardDiff.derivative(t -> f(x .+ t .* v), 0.0)
+            @test (width == 1 ? j : j[1]) ≈ ref(dx)
+            width == 1 || @test j[2] ≈ ref(dy)
+        end
+    end
+end
+
+@testset "A counted loop transports a tangent across 80 carries in one emission" begin
+    n = 80
+    for width in (1, 2)
+        entry, body = S.Block(), S.Block()
+        tt = Tuple{typeof(identity),Float64}
+        sci = S.StructuredIRCode(Any[typeof(identity), Float64], Any[], entry, 0)
+        append!(body.args, [S.BlockArgument(i, Float64) for i in 1:n])
+        op = S.ForOp(1, n + 1, 1, S.BlockArgument(n + 1, Int), body, Any[zeros(n)...])
+        push!(entry, op, NTuple{n,Float64})
+        body.terminator = S.ContinueOp(Any[body.args[2:end]..., Core.Argument(2)])
+        push!(entry, Expr(:call, Core.getfield, Core.SSAValue(1), 1), Float64)
+        entry.terminator = Core.ReturnNode(Core.SSAValue(2))
+        counts = IdDict{S.Block,Int}()
+        mask = (false, true)
+        cfg = D.IRDiffConfig(forward = true, width = width)
+        p = D._compile_forward_plan(D._Key((tt, mask)), D.TypeRef(tt), mask, sci, nothing,
+            D.TypeRef(Float64), cfg, D.get_world_counter(), D._InProgress(), counts)
+        @test counts[body] == 1
+        dx = width == 1 ? 2.0 : D.TangentBatch((2.0, -3.0))
+        y, d = p.closure(identity, 4.0, nothing, dx)
+        @test y == 4.0
+        @test d == dx
+    end
+end
+
+function delayed_optional(x)
+    local y
+    a = 0.0
+    for v in x
+        if v > 0
+            y = a
+        end
+        a = v
+    end
+    return @isdefined(y) ? y : a
+end
+
+@testset "Definedness and zero tangents on different paths" begin
+    backend = AutoIRDiffForward()
+    for (x, r) in (([-2.0, -3.0], 2.0), ([1.0, -3.0], 0.0), ([-2.0, 3.0], 1.0))
+        dx = [1.0, 2.0]
+        @test DI.pushforward(delayed_optional, backend, x, (dx,)) == (r,)
+        @test DI.pushforward(delayed_optional, backend, x, (dx, -dx)) == (r, -r)
+    end
+end
+
 @testset "Zero iterations preserve the initial tangent and adjoint" begin
     function recurrence(x)
         s = x[1]

@@ -3,7 +3,7 @@
 # The generated closure computes values and tangents in a single pass, with the calling convention
 #     oc(f, x1, ..., xn, df, dx1, ..., dxn) -> (y, dy)
 # A value is active exactly when it has a tangent of static type other than `Nothing`; for values carried
-# by loops this is decided by re-emitting the loop until the set of active carries is stable.
+# by loops this is decided by propagating known tangent dependencies before emission, with retries for unknown rules.
 
 #=============================================================================
  Plans
@@ -79,7 +79,11 @@ const _InProgress = Dict{_Key,_RecursiveClosure}
  Emission context
 =============================================================================#
 
+# Optional diagnostics for one compilation, keyed by original region identity.
+const _EmissionCounts = Union{Nothing,IdDict{Block,Int}}
+
 mutable struct FwdBuilder
+    emissions::_EmissionCounts
     source::Block
     next_ssa::Int
     next_barg::Int
@@ -422,10 +426,12 @@ function _flow_edge!(flow::_ValueFlow, src::Operand, dst::_FlowKey)
     return nothing
 end
 
-function _loop_flow!(flow::_ValueFlow, op::Union{ForOp,WhileOp,LoopOp}, key::IRKey, n::Int)
+function _loop_flow!(flow::_ValueFlow, op::Union{ForOp,WhileOp,LoopOp},
+        key::IRKey, n::Int, tangent::Bool)
     cs = carries(op)
     for (k, c) in enumerate(cs)
         arg = body_arg(c)
+        tangent && forward_tangent_type(arg.type) === Nothing && continue
         _flow_edge!(flow, Operand(init_value(c)), _FlowKey(_barg_key(arg.id), 0))
         if op isa ForOp && k <= n
             _flow_edge!(flow, Operand(arg), _FlowKey(key, k))
@@ -434,12 +440,14 @@ function _loop_flow!(flow::_ValueFlow, op::Union{ForOp,WhileOp,LoopOp}, key::IRK
     for t in cs.terminators
         if t isa ContinueOp || (op isa WhileOp && t isa YieldOp)
             for k in 1:min(length(cs), length(t.values))
+                tangent && forward_tangent_type(body_arg(cs[k]).type) === Nothing &&
+                    continue
                 _flow_edge!(flow, Operand(term_value(cs[k], t)),
                     _FlowKey(_barg_key(body_arg(cs[k]).id), 0))
             end
         elseif op isa WhileOp && t isa ConditionOp
             for k in 1:min(length(op.after.args), length(t.args))
-                v = Operand(t.args[k])
+                v = tangent ? Operand(op.before.args[k]) : Operand(t.args[k])
                 _flow_edge!(flow, v, _FlowKey(_barg_key(op.after.args[k].id), 0))
                 k <= n && _flow_edge!(flow, v, _FlowKey(key, k))
             end
@@ -452,32 +460,40 @@ function _loop_flow!(flow::_ValueFlow, op::Union{ForOp,WhileOp,LoopOp}, key::IRK
     return nothing
 end
 
-# Only value transfers propagate undef. In particular a call using a possibly
-# undefined argument does not make the result itself an undefined binding.
-function _value_flow(sci::StructuredIRCode)
-    defs = IRStructurizer.defs(sci)
-    uses = IRStructurizer.uses(sci.entry)
+# Undef follows only value transfers. Tangent flow also follows known JVP rules,
+# and stops at values whose tangent type is Nothing.
+function _value_flow(block::Block, b::Union{Nothing,FwdBuilder} = nothing)
+    defs = IRStructurizer.defs(block)
+    uses = IRStructurizer.uses(block)
     flow = _ValueFlow(Dict{_FlowKey,Vector{_FlowKey}}(), _FlowKey[])
-    IRStructurizer.walk(sci) do inst, _
+    IRStructurizer.walk(block) do inst, _
         stmt = _statement(inst)
         key = _ssa_key(inst.ssa_idx)
         dst = _FlowKey(key, 0)
         if stmt isa Operand || stmt isa PiNode
+            b !== nothing && stmt isa PiNode &&
+                forward_tangent_type(_result_type(inst).type) === Nothing && return
             _flow_edge!(flow, stmt isa Operand ? stmt : Operand(stmt.val), dst)
         elseif stmt isa ControlFlowOp
-            n = haskey(uses, inst) ? length(_output_types(_result_type(inst))) : 0
+            types = _output_types(_result_type(inst))
+            n = haskey(uses, inst) ? length(types) : 0
             if stmt isa IfOp
                 for region in _child_blocks(stmt)
                     t = terminator(region)
                     t isa YieldOp || continue
                     for k in 1:min(n, length(t.values))
+                        b !== nothing && forward_tangent_type(types[k].type) === Nothing &&
+                            continue
                         _flow_edge!(flow, Operand(t.values[k]), _FlowKey(key, k))
                     end
                 end
             else
-                _loop_flow!(flow, stmt, key, n)
+                _loop_flow!(flow, stmt, key, n, b !== nothing)
             end
         elseif stmt isa Expr && (stmt.head === :call || stmt.head === :invoke)
+            b !== nothing &&
+                (inst.ssa_idx in b.dead ||
+                 forward_tangent_type(_result_type(inst).type) === Nothing) && return
             (; fn, args) = _extract_call(stmt)
             if fn.f === Core.getfield && length(args) >= 2 && _raw(args[1]) isa SSAValue &&
                _raw(args[2]) isa Int
@@ -488,6 +504,8 @@ function _value_flow(sci::StructuredIRCode)
                     push!(
                         get!(Vector{_FlowKey}, flow.users, _FlowKey(_ssa_key(id), k)), dst)
                 end
+            elseif b !== nothing && !is_inactive_call(stmt)
+                _tangent_call_edges!(flow, b, dst, fn, args, _result_type(inst))
             end
         end
     end
@@ -496,20 +514,23 @@ end
 
 """Original SSA values and block arguments that may receive an undef through control flow."""
 function _maybe_undef_values(sci::StructuredIRCode)::Set{IRKey}
-    mu = Set{IRKey}()
-    _has_any_undef(sci.entry) || return mu
-    flow = _value_flow(sci)
+    _has_any_undef(sci.entry) || return Set{IRKey}()
+    return _reachable_values!(_value_flow(sci.entry))
+end
+
+function _reachable_values!(flow::_ValueFlow)
+    reached = Set{IRKey}()
     pending = flow.seeds
     seen = Set{_FlowKey}()
     while !isempty(pending)
         src = pop!(pending)
         src in seen && continue
         push!(seen, src)
-        src.field == 0 && push!(mu, src.value)
+        src.field == 0 && push!(reached, src.value)
         users = get(flow.users, src, nothing)
         users === nothing || append!(pending, users)
     end
-    return mu
+    return reached
 end
 
 #=============================================================================
@@ -522,6 +543,8 @@ Emit `orig` into `block`. Returns the `PendingTerm` of a `YieldOp`/`ConditionOp`
 """
 function _forward_block!(b::FwdBuilder, e::FwdEnv, orig::Block, block::Block,
         loop::Union{Nothing,LoopTerms})::Union{Nothing,PendingTerm}
+    counts = b.emissions
+    counts === nothing || (counts[orig] = get(counts, orig, 0) + 1)
     for inst in instructions(orig)
         n = length(block.body)
         _forward_stmt!(
@@ -724,14 +747,85 @@ function _grow_active!(
     return length(active) > n
 end
 
+# Only add implications for rules known to produce a tangent. In particular,
+# an arbitrary frule may return Nothing even with active inputs. Its actual
+# emitted result remains authoritative in _grow_active!.
+function _tangent_call_edges!(flow::_ValueFlow, b::FwdBuilder, dst::_FlowKey,
+        fn::FuncRef, args::Vector{Operand}, typ::TypeRef)
+    typ.type <: Base.IEEEFloat || return nothing
+    if fn.f === Core.ifelse
+        _flow_edge!(flow, args[2], dst)
+        _flow_edge!(flow, args[3], dst)
+    elseif fn.f isa Core.IntrinsicFunction
+        rule = FuncRef(get(_INTRINSIC_RULES, fn.f, nothing))
+        if _among(rule.f, (+, -, *, /, sqrt, abs, fma, muladd)) ||
+           fn.f === Core.Intrinsics.fpext || fn.f === Core.Intrinsics.fptrunc
+            for v in args
+                _flow_edge!(flow, v, dst)
+            end
+        end
+    elseif (fn.f === getindex && !isempty(args) &&
+            _orig_type(b, args[1]).type <: Array{<:Base.IEEEFloat}) ||
+           (length(args) == 1 && _is_scalar_unary_func(fn.f) &&
+            _orig_type(b, args[1]).type <: Base.IEEEFloat)
+        types = _map_types(a -> _orig_type(b, a).type, args)
+        resolve_forward_rule(fn, _tuple_type(types), b.config) === :jvp &&
+            _flow_edge!(flow, args[1], dst)
+    end
+    return nothing
+end
+
+# Seed the same argument positions that _bind_region_args! will bind. Only
+# inactive, differentiable carries need a graph. A while loop passes these
+# positions unchanged to its after region, as required by _check_while_loops.
+function _carry_activity(b::FwdBuilder, e::FwdEnv, cs::IRStructurizer.LoopCarries,
+        active::Vector{Int}, types::TypeList)
+    any(k -> !(k in active) && forward_tangent_type(types[k].type) !== Nothing,
+        eachindex(types)) || return nothing
+    op = cs.op
+    body = op isa WhileOp ? op.after : op.body
+    flow = _value_flow(body, b)
+    for t in cs.terminators
+        (t isa ContinueOp || (op isa WhileOp && t isa YieldOp)) || continue
+        for k in 1:min(length(types), length(t.values))
+            forward_tangent_type(types[k].type) === Nothing && continue
+            _flow_edge!(flow, Operand(term_value(cs[k], t)),
+                _FlowKey(_barg_key(body.args[k].id), 0))
+        end
+    end
+    # Undef is a definedness fact, never evidence of a tangent.
+    empty!(flow.seeds)
+    for key in keys(e.tangents.dict)
+        src = _FlowKey(key, 0)
+        haskey(flow.users, src) && push!(flow.seeds, src)
+    end
+    return flow
+end
+
+function _close_activity!(
+        active::Vector{Int}, flow::Union{Nothing,_ValueFlow}, args::Vector{BlockArgument})
+    flow === nothing && return nothing
+    for k in active
+        push!(flow.seeds, _FlowKey(_barg_key(args[k].id), 0))
+    end
+    reached = _reachable_values!(flow)
+    for k in eachindex(args)
+        _barg_key(args[k].id) in reached && !(k in active) && push!(active, k)
+    end
+    return nothing
+end
+
 function _forward_for!(
         b::FwdBuilder, e::FwdEnv, idx::Int, op::ForOp, typ::TypeRef, block::Block)
     args = op.body.args
     types = _arg_types(args)
     def_tracked = Int[k for k in eachindex(args) if _ir_key(args[k]) in b.maybe_undef]
-    inits = _carry_inits(carries(op))
+    cs = carries(op)
+    inits = _carry_inits(cs)
     active = _init_active(e, inits, args)
+    flow = _carry_activity(b, e, cs, active, types)
     while true
+        _close_activity!(active, flow, args)
         be = copy(e)
         iv = _new_barg!(b, TypeRef(op.iv_arg.type))
         be.vals[op.iv_arg] = Operand(iv)
@@ -754,9 +848,12 @@ function _forward_loop!(
     types = _arg_types(args)
     out_types = _output_types(typ)
     carry_def = Int[k for k in eachindex(args) if _ir_key(args[k]) in b.maybe_undef]
-    inits = _carry_inits(carries(op))
+    cs = carries(op)
+    inits = _carry_inits(cs)
     active = _init_active(e, inits, args)
+    flow = _carry_activity(b, e, cs, active, types)
     while true
+        _close_activity!(active, flow, args)
         be = copy(e)
         body = _child_block(_bind_region_args!(b, be, args, active, carry_def), block)
         loop = LoopTerms()
@@ -780,9 +877,12 @@ function _forward_while!(
     types = _arg_types(args)
     after_types = _arg_types(op.after.args)
     before_def = Int[k for k in eachindex(args) if _ir_key(args[k]) in b.maybe_undef]
-    inits = _carry_inits(carries(op))
+    cs = carries(op)
+    inits = _carry_inits(cs)
     active = _init_active(e, inits, args)
+    flow = _carry_activity(b, e, cs, active, types)
     while true
+        _close_activity!(active, flow, op.after.args)
         be = copy(e)
         before = _child_block(_bind_region_args!(b, be, args, active, before_def), block)
         cond = _forward_block!(b, be, op.before, before, nothing)::PendingTerm
@@ -1988,13 +2088,13 @@ respect to the arguments selected by `mask` and compile the result.
 """
 function compile_forward_plan(
         @nospecialize(tt::Type{<:Tuple}), @nospecialize(mask::_Mask), config::IRDiffConfig;
-        world::UInt = get_world_counter(), in_progress::_InProgress = _InProgress())
+        world::UInt = get_world_counter(), in_progress::_InProgress = _InProgress(), emissions::_EmissionCounts = nothing)
     n = length(_params(tt))
     length(mask) == n ||
         throw(ArgumentError("expected $n activity flags for $tt, got $(length(mask))"))
     sci, mi, R = _capture_forward(TypeRef(tt), config, world)
     return _compile_forward_plan(
-        _Key((tt, mask)), TypeRef(tt), mask, sci, mi, R, config, world, in_progress)
+        _Key((tt, mask)), TypeRef(tt), mask, sci, mi, R, config, world, in_progress, emissions)
 end
 
 # `Tuple{Type{T}, ...}` never matches a runtime tuple `(T, ...)` because `typeof(T)` is `DataType`/`UnionAll`/etc.
@@ -2012,7 +2112,8 @@ end
 # `key` identifies the plan among those being compiled
 function _compile_forward_plan(
         key::_Key, tt::TypeRef, @nospecialize(mask::_Mask), sci::StructuredIRCode,
-        mi::Union{Nothing,MethodInstance}, R::TypeRef, config::IRDiffConfig, world::UInt, in_progress::_InProgress)
+        mi::Union{Nothing,MethodInstance}, R::TypeRef, config::IRDiffConfig, world::UInt,
+        in_progress::_InProgress, emissions::_EmissionCounts = nothing)
     types = _params_from(tt.type, 1)
     n = length(types)
     R.type === Union{} && (R = TypeRef(Any))
@@ -2037,7 +2138,7 @@ function _compile_forward_plan(
                        for i in 1:length(sci.argtypes)]
     sci_types = _map_types(widen_type, sci.argtypes)
     lost = _lost_derivatives(sci, active_args, (), dead, sci_types, orig_ssa_types)
-    b = FwdBuilder(sci.entry, 0, 0, TypeMap(), closure_types, orig_ssa_types,
+    b = FwdBuilder(emissions, sci.entry, 0, 0, TypeMap(), closure_types, orig_ssa_types,
         sci_types, dead, _read_only_allocations(sci), lost,
         _maybe_undef_values(sci), Set{IRKey}(), R, config, world, in_progress)
     entry = Block()
