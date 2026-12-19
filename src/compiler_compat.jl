@@ -325,3 +325,9 @@ function _check_while_loops(block::Block)
     end
     return nothing
 end
+
+# Speculation also requires a separate proof of memory independence.
+function _pure_terminating(inst::Instruction)
+    required = CC.IR_FLAG_EFFECT_FREE | CC.IR_FLAG_NOTHROW | CC.IR_FLAG_TERMINATES
+    return (inst[:flag]::UInt32 & required) == required
+end

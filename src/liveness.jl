@@ -35,8 +35,7 @@ function _discardable_ad!(d::_ADLive, inst::Instruction, @nospecialize(stmt::Sta
         !isempty(stmt.args) || return false
     # Inferred flags must prove termination as well as absence of effects
     # and exceptions. Synthesized statements normally have no such proof.
-    removable = CC.IR_FLAG_EFFECT_FREE | CC.IR_FLAG_NOTHROW | CC.IR_FLAG_TERMINATES
-    proven = (inst[:flag]::UInt32 & removable) == removable
+    proven = _pure_terminating(inst)
     stmt.head === :invoke && return proven
     f = Operand(stmt.args[1])
     if _raw(f) === Core.tuple

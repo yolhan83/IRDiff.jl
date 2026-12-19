@@ -2077,6 +2077,7 @@ function _capture_forward(tt::TypeRef, config::IRDiffConfig, world::UInt)
     end
     mi, sci, R = capture_structured_ir_by_type(tt.type, config; world = world)
     _rewrite_forward_calls!(sci, _map_types(widen_type, sci.argtypes), config.verify_ir)
+    _hoist_invariants!(sci, config.verify_ir, false)
     return sci, mi, R
 end
 

@@ -255,3 +255,36 @@ function _collect_origins!(
     end
     return nothing
 end
+
+# Only total arithmetic on primitive values. An effect-free load can still
+# observe writes through an alias. In reverse, a speculative product with
+# an arbitrary factor could also turn a zero adjoint into 0 * Inf.
+function _invariant_arithmetic(inst::Instruction, reverse::Bool)
+    _pure_terminating(inst) || return false
+    st = _statement(inst)
+    st isa Expr && st.head === :call && length(st.args) in (2, 3) || return false
+    callee = Operand(st.args[1])
+    if _raw(callee) isa GlobalRef
+        isconst(_global_mod(callee), _global_name(callee)) || return false
+    end
+    f = _resolve_fn_obj(_raw(callee))
+    T = _result_type(inst)
+    if T.type === Float64 || T.type === Float32 || T.type === Float16
+        f.f === Core.Intrinsics.neg_float && return length(st.args) == 2
+        length(st.args) == 3 || return false
+        (f.f === Core.Intrinsics.add_float || f.f === Core.Intrinsics.sub_float) &&
+            return true
+        f.f === Core.Intrinsics.mul_float || return false
+        return !reverse ||
+               any(_finite_literal, _operands(st.args[2:end]))
+    end
+    return (T.type === Int || T.type === UInt || T.type === Int32 || T.type === UInt32) &&
+           length(st.args) == 3 &&
+           (f.f === Core.Intrinsics.add_int ||
+            f.f === Core.Intrinsics.sub_int || f.f === Core.Intrinsics.mul_int)
+end
+
+function _finite_literal(v::Operand)
+    return _raw(v) isa Union{Float16,Float32,Float64} &&
+           isfinite(_raw(v)::Union{Float16,Float32,Float64})
+end

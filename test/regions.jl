@@ -586,4 +586,100 @@ end
         end
     end
 end
+
+@testset "Only total scalar invariants leave a loop" begin
+    flags = D.CC.IR_FLAG_EFFECT_FREE | D.CC.IR_FLAG_TERMINATES | D.CC.IR_FLAG_NOTHROW
+    for rev in (true, false), kind in (:for, :while, :loop)
+        entry, body = S.Block(), S.Block()
+        sci = S.StructuredIRCode(Any[Float64, Vector{Float64}], Any[], entry, 10)
+        x = Core.Argument(1)
+        arg = S.BlockArgument(1, Float64)
+        push!(body.args, arg)
+        if kind === :for
+            op = S.ForOp(1, 0, 1, S.BlockArgument(2, Int), body, Any[x])
+            body.terminator = S.ContinueOp(Any[arg])
+        elseif kind === :while
+            after = S.Block()
+            push!(after.args, S.BlockArgument(2, Float64))
+            op = S.WhileOp(body, after, Any[x])
+            body.terminator = S.ConditionOp(false, Any[arg])
+            after.terminator = S.YieldOp(Any[after.args[1]])
+        else
+            op = S.LoopOp(body, Any[x])
+            body.terminator = S.BreakOp(Any[arg])
+        end
+        push!(entry, 10, op, Tuple{Float64}, UInt32(0))
+        entry.terminator = Core.ReturnNode(x)
+        add = Core.Intrinsics.add_float
+        push!(body, 1, Expr(:call, add, x, x), Float64, flags)
+        push!(body, 2, Expr(:call, add, Core.SSAValue(1), x), Float64, flags)
+        push!(body, 3, Expr(:call, add, arg, x), Float64, flags)
+        push!(body, 4, Expr(:call, add, Core.SSAValue(3), x), Float64, flags)
+        push!(body, 5, Expr(:call, getindex, Core.Argument(2), 1), Float64, flags)
+        push!(body, 6, Expr(:call, add, x, x), Float64, UInt32(0))
+        push!(body, 7, Expr(:call, Core.Intrinsics.mul_float, x, x), Float64, flags)
+        push!(body, 8, Expr(:call, Core.Intrinsics.mul_float, x, 2.0), Float64, flags)
+        push!(body, 9, Expr(:call, Core.Intrinsics.mul_float, x, Inf), Float64, flags)
+        @test D._hoist_invariants!(sci, true, rev) == (rev ? 3 : 5)
+        @test entry.body.ssa_idxes == (rev ? [1, 2, 8, 10] : [1, 2, 7, 8, 9, 10])
+        @test entry.body[1].flag == flags
+        @test D._hoist_invariants!(sci, true, rev) == 0
+    end
+end
+
+function invariant_chain(x)
+    a = x[1]
+    s = 0.0
+    for i in eachindex(x)
+        b = a + a
+        c = b + b
+        d = c + c
+        e = d + d
+        s += (e + e) * x[i]
+    end
+    return s
+end
+
+@testset "The reverse pass records a long invariant once" begin
+    x = sin.(1.0:256.0)
+    p = D.prepare_gradient(invariant_chain, x)
+    q = D.prepare_pushforward(invariant_chain, x)
+    for y in (x, -x)
+        val, g = D.value_and_gradient(p, invariant_chain, y)
+        @test val ≈ invariant_chain(y)
+        @test g ≈ ForwardDiff.gradient(invariant_chain, y)
+        @test all(s -> s.ptr == 0 && length(s.data) < length(y), p.tape.stacks)
+        @test last(D.value_and_pushforward(q, invariant_chain, y, y)) ≈ sum(g .* y)
+    end
+end
+function aliased_read(x)
+    a = copy(x)
+    v = view(a, 1:1)
+    s = 0.0
+    for i in eachindex(x)
+        s += v[1] * x[i]
+        a[1] += x[i]
+    end
+    s
+end
+function checked_read(x)
+    s = 0.0
+    for i in eachindex(x)
+        s += x[2] * x[i]
+    end
+    s
+end
+@testset "Loop guards preserve checked and aliased reads" begin
+    x = Float64[]
+    q = D.prepare_pushforward(checked_read, x)
+    @test D.value_and_pushforward(q, checked_read, x, x) == (0.0, 0.0)
+    @test isempty(D.gradient(checked_read, x))
+    @test_throws BoundsError D.value_and_pushforward(q, checked_read, [1.0], [1.0])
+    @test_throws BoundsError D.gradient(checked_read, [1.0])
+    x = [1.0, 2.0, 3.0]
+    g = ForwardDiff.gradient(aliased_read, x)
+    @test D.gradient(aliased_read, x) == g
+    q = D.prepare_pushforward(aliased_read, x)
+    @test D.value_and_pushforward(q, aliased_read, x, x) == (aliased_read(x), sum(g .* x))
+end
 end

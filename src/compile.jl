@@ -123,6 +123,7 @@ function compile_ad_plan_by_type(
     # Reverse over forward already has a differentiated carry layout.
     if isempty(arg_types) || !(arg_types[1].type <: _ForwardClosure)
         _capture_invariant_args!(sci, config.verify_ir)
+        _hoist_invariants!(sci, config.verify_ir, true)
     end
     index = _analysis_index(sci)
     analysis = analyze_structured_ir(

@@ -409,3 +409,39 @@ function _capture_invariant_args!(sci::StructuredIRCode, verify::Bool)
     changed[] && verify && _verify_structured_ir(sci)
     return nothing
 end
+
+# Work inside out. A direct operand of a well-scoped instruction outside
+# the whole loop dominates the loop. Never speculate across an IfOp or
+# between the two regions of a WhileOp. Moving in program order makes
+# earlier hoisted definitions available to later members of a chain.
+function _hoist_invariants!(sci::StructuredIRCode, verify::Bool, reverse::Bool)
+    loops = Instruction[]
+    IRStructurizer.walk(sci) do inst, _
+        _statement(inst) isa Union{ForOp,WhileOp,LoopOp} && push!(loops, inst)
+    end
+    isempty(loops) && return 0
+    unsafe = _maybe_undef_values(sci)
+    moved = 0
+    for target in Iterators.reverse(loops)
+        op = _statement(target)::Union{ForOp,WhileOp,LoopOp}
+        for block in blocks(op), inst in collect(instructions(block))
+            _invariant_arithmetic(inst, reverse) || continue
+            st = _statement(inst)::Expr
+            ok = true
+            for i in 2:length(st.args)
+                v = Operand(st.args[i])
+                _raw(v) isa Union{Int,UInt,Int32,UInt32,Float16,Float32,Float64} && continue
+                if !(_raw(v) isa IRRef) || _ir_key(v) in unsafe ||
+                   !IRStructurizer.is_defined_outside(_raw(v), op)
+                    ok = false
+                    break
+                end
+            end
+            ok || continue
+            IRStructurizer.move_before!(inst, target)
+            moved += 1
+        end
+    end
+    moved > 0 && verify && _verify_structured_ir(sci)
+    return moved
+end
