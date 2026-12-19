@@ -2169,6 +2169,7 @@ function _compile_forward_plan(
     delete!(in_progress, key)
 
     sci_fwd = StructuredIRCode(Any[_raw_types(b.arg_types)...], Any[], entry, b.next_ssa)
+    _prune_ad!(sci_fwd)
     mc = make_misty_closure(
         lower_to_ir(sci_fwd, config.verify_ir); verify = config.verify_ir, rettype = Tuple{
             R.type,D.type})

@@ -73,6 +73,7 @@ include("qr_rules.jl")
 include("dict_rules.jl")
 include("float_parts.jl")
 include("forward.jl")
+include("liveness.jl")
 include("static_closure.jl")
 include("strict.jl")
 

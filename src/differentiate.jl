@@ -5461,6 +5461,8 @@ function differentiate_structured_ir(
 
     sci_fwd = StructuredIRCode(fwd_argtypes, Any[], fwd_entry, fwd_b.next_ssa)
     sci_rev = StructuredIRCode(rev_argtypes, Any[], rev_entry, rev_b.next_ssa)
+    _prune_ad!(sci_fwd)
+    _prune_ad!(sci_rev)
 
     return (sci_fwd, sci_rev, tape_layout, fwd_b.has_overwrites)
 end

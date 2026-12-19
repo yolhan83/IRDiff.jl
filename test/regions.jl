@@ -413,6 +413,116 @@ end
     end
 end
 
+@testset "Prune unused loop fields and renumber live projections" begin
+    for kind in (:for_loop, :while_loop, :loop)
+        entry, body = S.Block(), S.Block()
+        sci = S.StructuredIRCode(Any[], Any[], entry, 0)
+        a, b = S.BlockArgument(1, Float64), S.BlockArgument(2, Float64)
+        append!(body.args, [a, b])
+        init = Any[1.0, 2.0]
+        if kind === :for_loop
+            op = S.ForOp(1, 3, 1, S.BlockArgument(3, Int), body, init)
+            body.terminator = S.ContinueOp(Any[a, b])
+        elseif kind === :while_loop
+            after = S.Block()
+            append!(after.args, [S.BlockArgument(3, Float64), S.BlockArgument(4, Float64)])
+            op = S.WhileOp(body, after, init)
+            body.terminator = S.ConditionOp(false, Any[a, b])
+            after.terminator = S.YieldOp(Any[after.args...])
+        else
+            op = S.LoopOp(body, init)
+        end
+        n = kind === :loop ? 3 : 2
+        push!(entry, op, NTuple{n,Float64})
+        push!(entry, Expr(:call, Core.getfield, Core.SSAValue(1), 1), Float64)
+        push!(entry, Expr(:call, Core.getfield, Core.SSAValue(1), n), Float64)
+        entry.terminator = Core.ReturnNode(Core.SSAValue(3))
+        if kind === :loop
+            yes, no = S.Block(), S.Block()
+            push!(body, S.IfOp(true, yes, no), Tuple{})
+            yes.terminator = S.ContinueOp(Any[a, b])
+            no.terminator = S.BreakOp(Any[a, 0.0, b])
+            body.terminator = S.BreakOp(Any[a, 0.0, b])
+        end
+        for _ in 1:2
+            D._prune_ad!(sci)
+            @test isnothing(D._verify_structured_ir(sci, true))
+            @test length(entry.body) == 2
+            @test entry.body[1].type === Tuple{Float64}
+            @test entry.body[3].stmt.args[3] == 1
+            @test op.init_values == [2.0]
+            @test body.args == [b]
+            if kind === :loop
+                @test yes.terminator.values == no.terminator.values ==
+                      body.terminator.values == [b]
+            elseif kind === :while_loop
+                @test body.terminator.args == [b]
+                @test after.terminator.values == after.args == [S.BlockArgument(4, Float64)]
+            end
+        end
+    end
+end
+
+@testset "Preserve effects and exceptions even when their results are dead" begin
+    entry, left, right = S.Block(), S.Block(), S.Block()
+    sci = S.StructuredIRCode(Any[Vector{Float64}, Bool], Any[], entry, 0)
+    push!(entry, S.IfOp(Core.Argument(2), left, right), NTuple{3,Float64})
+    left.terminator = S.YieldOp(Any[1.0, 2.0, 3.0])
+    right.terminator = S.YieldOp(Any[4.0, 5.0, 6.0])
+    for k in 1:3
+        push!(entry, Expr(:call, Core.getfield, Core.SSAValue(1), k), Float64)
+    end
+    push!(entry, Expr(:call, Core.tuple, Core.SSAValue(2)), Tuple{Float64})
+    push!(entry, Expr(:call, setindex!, Core.Argument(1), Core.SSAValue(3), 1),
+        Vector{Float64})
+    push!(entry, Expr(:call, getindex, Core.Argument(1), 2), Float64)
+    push!(entry, Expr(:call, identity, Core.SSAValue(4)), Float64)
+    entry.terminator = Core.ReturnNode(nothing)
+    D._prune_ad!(sci)
+    @test isnothing(D._verify_structured_ir(sci, true))
+    @test entry.body.ssa_idxes == [1, 3, 4, 6, 7, 8]
+    @test left.terminator.values == [2.0, 3.0]
+    @test right.terminator.values == [5.0, 6.0]
+    @test entry.body[3].stmt.args[3] == 1
+    @test entry.body[4].stmt.args[3] == 2
+end
+
+@testset "Reusable reverse tape and forward over reverse" begin
+    x = [0.2, 0.3, 1.0, 0.4]
+    function loss(v)
+        z = copy(v)
+        for i in eachindex(v)
+            v[i] < 0 && break
+            z[i] = v[i]^2
+        end
+        return sum(abs2, z)
+    end
+    prep = D.prepare_gradient(loss, x)
+    backend = DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff())
+    for y in (x, -x, [0.2, -0.3, 0.1, 0.7], copy(x))
+        value, grad = D.value_and_gradient(prep, loss, y)
+        @test value ≈ loss(y)
+        @test grad ≈ ForwardDiff.gradient(loss, y)
+        @test all(s -> s.ptr == 0, prep.tape.stacks)
+        @test DI.hessian(loss, backend, y) ≈ ForwardDiff.hessian(loss, y)
+    end
+end
+
+@testset "Only proven pure terminating calls may disappear" begin
+    entry = S.Block()
+    sci = S.StructuredIRCode(Any[Float64], Any[], entry, 0)
+    flags = D.CC.IR_FLAG_EFFECT_FREE | D.CC.IR_FLAG_TERMINATES
+    push!(entry, 1, Expr(:call, Core.Intrinsics.add_float, Core.Argument(1), 1.0),
+        Float64, flags | D.CC.IR_FLAG_NOTHROW)
+    push!(entry, 2, Expr(:call, sqrt, Core.Argument(1)), Float64, flags)
+    push!(entry, 3, Expr(:call, Core.tuple, Core.Argument(1)), Tuple{Float64}, UInt32(0))
+    push!(entry, 4, Expr(:call, Core.getfield, Core.SSAValue(3), 2), Union{}, UInt32(0))
+    entry.terminator = Core.ReturnNode()
+    D._prune_ad!(sci)
+    @test entry.body.ssa_idxes == [2, 3, 4]
+    @test entry.body[2].flag == flags
+end
+
 @testset "Only unchanged outer bindings without loop results are captured" begin
     for (swap, output) in ((false, false), (true, false), (false, true))
         entry, outer, inner = S.Block(), S.Block(), S.Block()
