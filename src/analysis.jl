@@ -134,14 +134,6 @@ function find_for_ops(sci::StructuredIRCode)::Vector{ForOp}
     return ops
 end
 
-function _collect_for_iv_args!(iv_ids::Set{Int}, block::Block)
-    IRStructurizer.walk(block) do inst, _
-        stmt = _statement(inst)
-        stmt isa ForOp && push!(iv_ids, stmt.iv_arg.id)
-    end
-    return iv_ids
-end
-
 _carry_inits(cs::IRStructurizer.LoopCarries) = Operand[Operand(init_value(c)) for c in cs]
 
 #=============================================================================
@@ -399,7 +391,7 @@ function _set_ssa_roots!(w::_AnalysisWork,
     isempty(roots) && return false
     cur = get!(Vector{IRKey}, ssa_roots, idx)
     _merge_roots!(cur, roots) || return false
-    _notify!(w, w.index.users, _ssa_key(idx))
+    _notify!(w, w.users, _ssa_key(idx))
     return true
 end
 
@@ -409,7 +401,7 @@ function _set_ba_roots!(w::_AnalysisWork,
     isempty(roots) && return false
     cur = get!(Vector{IRKey}, ba_roots, id)
     _merge_roots!(cur, roots) || return false
-    _notify!(w, w.index.users, _barg_key(id))
+    _notify!(w, w.users, _barg_key(id))
     return true
 end
 
@@ -465,26 +457,13 @@ function _build_root_map!(
             block isa Block && _build_root_map!(w,
                 stmt.else_region, dead_throw_ssas, ssa_roots, ba_roots,
                 cf_output_roots, memory_ssas, memory_args, returned_args)
-            then_yield = YieldOp[]
-            else_yield = YieldOp[]
-            _collect_yields!(then_yield, stmt.then_region)
-            _collect_yields!(else_yield, stmt.else_region)
-            n_out = max(
-                isempty(then_yield) ? 0 : length(then_yield[1].values),
-                isempty(else_yield) ? 0 : length(else_yield[1].values)
-            )
+            yields = w.index.yields[idx]
+            n_out = _yield_width(yields)
             outs = _outputs!(cf_output_roots, idx, n_out)
             while length(outs) < n_out
                 push!(outs, IRKey[])
             end
-            for y in then_yield
-                for k in 1:min(n_out, length(y.values))
-                    y.values[k] isa Undef && continue
-                    changed |= _merge_roots!(
-                        outs[k], _get_roots(Operand(y.values[k]), ssa_roots, ba_roots))
-                end
-            end
-            for y in else_yield
+            for y in yields
                 for k in 1:min(n_out, length(y.values))
                     y.values[k] isa Undef && continue
                     changed |= _merge_roots!(
@@ -492,7 +471,7 @@ function _build_root_map!(
                 end
             end
         elseif stmt isa Union{ForOp,WhileOp,LoopOp}
-            cs = carries(stmt)
+            cs = w.index.loops[idx]
             for c in cs
                 _set_ba_roots!(w, ba_roots, body_arg(c).id,
                     _get_roots(Operand(init_value(c)), ssa_roots, ba_roots))
@@ -639,60 +618,7 @@ function _build_root_map!(
                 end
             end
         end
-        changed && _notify!(w, w.index.users, _ssa_key(idx))
-    end
-    return nothing
-end
-
-function _collect_yields!(out::Vector{YieldOp}, block::Block)
-    term = block.terminator
-    if term isa YieldOp
-        push!(out, term)
-    end
-    return out
-end
-
-#=============================================================================
- Pass 1: Dead Throw Detection
-=============================================================================#
-
-function _mark_all_ssas_dead!(dead_ssas::Set{Int}, block::Block)
-    for inst in instructions(block)
-        idx = inst.ssa_idx
-        push!(dead_ssas, idx)
-        stmt = _statement(inst)
-        stmt isa ControlFlowOp &&
-            _walk_child_blocks(b -> _mark_all_ssas_dead!(dead_ssas, b), stmt)
-    end
-    return nothing
-end
-
-function _detect_dead_throws!(dead_ssas::Set{Int}, block::Block)
-    term = block.terminator
-    if term isa ReturnNode && !isdefined(term, :val)
-        _mark_all_ssas_dead!(dead_ssas, block)
-        return nothing
-    end
-    seen_throw = false
-    for inst in instructions(block)
-        idx = inst.ssa_idx
-        stmt = _statement(inst)
-        if seen_throw
-            push!(dead_ssas, idx)
-        end
-        if stmt isa ControlFlowOp
-            _walk_child_blocks(b -> _detect_dead_throws!(dead_ssas, b), stmt)
-        else
-            callee, _ = extract_call_target(stmt)
-            is_throw = (inst[:type] === Union{}) ||
-                       (callee.f !== nothing && _is_throw_callee(callee))
-            if is_throw
-                push!(dead_ssas, idx)
-                seen_throw = true
-            elseif stmt isa Expr && stmt.head === :throw_undef_if_not
-                push!(dead_ssas, idx)
-            end
-        end
+        changed && _notify!(w, w.users, _ssa_key(idx))
     end
     return nothing
 end
@@ -725,7 +651,7 @@ function _set_ba_act!(
     nxt = join_activity(old, act)
     if nxt != old
         ba_acts[id] = nxt
-        _notify!(w, w.index.users, _barg_key(id))
+        _notify!(w, w.users, _barg_key(id))
         return true
     elseif !haskey(ba_acts, id)
         ba_acts[id] = nxt
@@ -791,26 +717,13 @@ function _forward_block!(
             block isa Block && _forward_block!(w,
                 stmt.else_region, arg_acts, ssa_acts, ba_acts, root_acts,
                 cf_output_acts, ssa_roots, ba_roots, dead_throw_ssas, numbers, mutated_args)
-            then_yield = YieldOp[]
-            else_yield = YieldOp[]
-            _collect_yields!(then_yield, stmt.then_region)
-            _collect_yields!(else_yield, stmt.else_region)
-            n_out = max(
-                isempty(then_yield) ? 0 : length(then_yield[1].values),
-                isempty(else_yield) ? 0 : length(else_yield[1].values)
-            )
+            yields = w.index.yields[idx]
+            n_out = _yield_width(yields)
             outs = _outputs!(cf_output_acts, idx, n_out)
             while length(outs) < n_out
                 push!(outs, ACT_CONST)
             end
-            for y in then_yield
-                for k in 1:min(n_out, length(y.values))
-                    y.values[k] isa Undef && continue
-                    a = _val_activity(Operand(y.values[k]), arg_acts, ssa_acts, ba_acts)
-                    changed |= _join_output!(outs, k, a)
-                end
-            end
-            for y in else_yield
+            for y in yields
                 for k in 1:min(n_out, length(y.values))
                     y.values[k] isa Undef && continue
                     a = _val_activity(Operand(y.values[k]), arg_acts, ssa_acts, ba_acts)
@@ -821,7 +734,7 @@ function _forward_block!(
             changed |= _set_ssa_act!(ssa_acts, idx, _constrain_by_type(joined, type_act))
 
         elseif stmt isa Union{ForOp,WhileOp,LoopOp}
-            cs = carries(stmt)
+            cs = w.index.loops[idx]
             if stmt isa ForOp
                 _set_ba_act!(w, ba_acts, stmt.iv_arg.id, ACT_CONST)
             end
@@ -1061,7 +974,7 @@ function _forward_block!(
         else
             changed |= _set_ssa_act!(ssa_acts, idx, ACT_CONST)
         end
-        changed && _notify!(w, w.index.users, _ssa_key(idx))
+        changed && _notify!(w, w.users, _ssa_key(idx))
     end
     return nothing
 end
@@ -1167,10 +1080,7 @@ function _backward_block!(
             if_useful = idx in w.whole
             ufields = get(useful_cf_fields, idx, Set{Int}())
             if if_useful || !isempty(ufields)
-                yields = YieldOp[]
-                _collect_yields!(yields, stmt.then_region)
-                _collect_yields!(yields, stmt.else_region)
-                for y in yields
+                for y in w.index.yields[idx]
                     for k in 1:length(y.values)
                         if if_useful || k in ufields
                             y.values[k] isa Undef && continue
@@ -1191,7 +1101,7 @@ function _backward_block!(
                 dead_throw_ssas, mutated_args)
 
         elseif stmt isa Union{ForOp,WhileOp,LoopOp}
-            cs = carries(stmt)
+            cs = w.index.loops[idx]
             ufields = get(useful_cf_fields, idx, Set{Int}())
             all_fields = idx in w.whole
             if stmt isa ForOp
@@ -2091,17 +2001,14 @@ function analyze_structured_ir(
     end
 
     # Pass 1: Dead throw detection
-    dead_throw_ssas = Set{Int}()
-    _detect_dead_throws!(dead_throw_ssas, sci.entry)
+    _check_index(index, sci)
+    dead_throw_ssas = index.dead
 
     # Alias / root map fixpoint (resolves view/reshape/transpose/adjoint/:ref/memoryrefnew chains)
     ssa_roots = Dict{Int,Vector{IRKey}}()
     ba_roots = Dict{Int,Vector{IRKey}}()
     cf_output_roots = Dict{Int,Vector{Vector{IRKey}}}()
-    w = _AnalysisWork(index)
-    for effects in (returned_args, mutated_args), (id, values) in effects, v in values
-        _depend!(index.users, v, id)
-    end
+    w = _with_effect_users(index, returned_args, mutated_args)
     memory_ssas = _collect_memory_ssas(index.types)
     memory_args = _collect_memory_args(sci.argtypes)
     _solve!(_build_root_map!, w,
@@ -2109,7 +2016,7 @@ function analyze_structured_ir(
         cf_output_roots, memory_ssas, memory_args, returned_args)
 
     # Pass 2a: Forward activity fixpoint
-    _memory_dependencies!(w, sci, ssa_roots, ba_roots, mutated_args)
+    _memory_dependencies!(w, ssa_roots, ba_roots, mutated_args)
     ssa_acts = Dict{Int,ActivityKind}()
     ba_acts = Dict{Int,ActivityKind}()
     root_acts = Dict{IRKey,ActivityKind}()
@@ -2144,8 +2051,7 @@ function analyze_structured_ir(
         ssa_acts, ba_acts, ssa_roots, ba_roots, useful_ssas, useful_bas, useful_roots)
 
     # Pass 3: TBR (To-Be-Recorded) analysis
-    for_iv_ids = Set{Int}()
-    _collect_for_iv_args!(for_iv_ids, sci.entry)
+    for_iv_ids = index.ivs
     tbr_ssas = Set{Int}()
     tbr_bas = Set{Int}()
     _tbr_block!(

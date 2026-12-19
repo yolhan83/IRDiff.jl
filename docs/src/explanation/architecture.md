@@ -21,6 +21,23 @@ In reverse mode, `for v in x` over an array becomes a loop on the indices of `x`
 the elements nor the test of the end. The loop is kept as it is when it has a `break`, or when its body calls a function
 that may change the size of `x`.
 
+## Shared analysis of structured IR
+
+Both modes build an `_AnalysisIndex` from the IR after their capture and rewrite passes. Each index belongs to one
+version of the IR. A pass that changes instructions, arguments or terminators must rebuild the index before the next
+analysis. Forward and reverse capture can produce different IR for the same Julia function.
+
+The index links definitions and consumers, records loop ownership and nesting depth, and tracks value transfers by
+output field. A `continue` feeds the next iteration. A `break` feeds the loop result, whose fields can differ from
+the carried values. An exit inside an `if` still belongs to the enclosing loop. Each region has a contiguous range
+of transfers and expressions, so a query on a loop body can ignore its siblings.
+
+Forward mode follows these transfers to find potentially undefined values and to propagate tangent activity.
+Only the activity query adds edges for known derivative rules. Reverse mode uses the same loop and branch records
+to propagate activity and aliases, collect required primal values and generate both passes. Memory facts distinguish
+an allocation that needs a tangent from an argument that can safely be read again. Call effects, work queues and
+reachability seeds belong to individual queries. They never alter the structural facts seen by another query.
+
 ## Numbers and memory
 
 A number has a *cotangent*, returned by the reverse pass. An array has a *shadow*, an array of the same size in which

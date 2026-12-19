@@ -124,6 +124,103 @@ function roots(op)
     return args, outs[1]
 end
 
+@testset "One structural snapshot serves independent queries" begin
+    entry, body = S.Block(), S.Block()
+    tt = Tuple{typeof(identity),Float64}
+    sci = S.StructuredIRCode(Any[typeof(identity), Float64], Any[], entry, 0)
+    append!(body.args, [S.BlockArgument(i, Float64) for i in 1:2])
+    op = S.ForOp(1, 3, 1, S.BlockArgument(3, Int), body, Any[0.0, 0.0])
+    push!(entry, op, Tuple{Float64,Float64})
+    body.terminator = S.ContinueOp(Any[body.args[2], Core.Argument(2)])
+    push!(entry, Expr(:call, Core.getfield, Core.SSAValue(1), 1), Float64)
+    entry.terminator = Core.ReturnNode(Core.SSAValue(2))
+
+    index = D._analysis_index(sci)
+    @test index.ivs == Set([3])
+    @test index.owners == Dict(1 => 1, 2 => 1, 3 => 1)
+    @test index.regions[entry].depth == 0
+    @test index.regions[body].depth == 1
+    @test index.regions[entry].projections[1] == [(2, 1)]
+    @test isempty(index.regions[body].projections)
+    @test index.loops[1].op === op
+    @test only(index.loops[1].terminators) === body.terminator
+    @test length(index.feedback[body]) == 2
+    @test index.users[D._arg_key(2)] == [1]
+    @test index.users[D._ssa_key(1)] == [2]
+    users = deepcopy(index.users)
+    transfers = copy(index.transfers)
+
+    # Effect summaries may add consumers, but only to this solver.
+    effects = Dict(2 => [D.Operand(Core.Argument(2))])
+    work = D._with_effect_users(index, effects, Dict{Int,Vector{D.Operand}}())
+    @test work.users[D._arg_key(2)] == [1, 2]
+    @test index.users == users
+    for act in (D.ACT_ACTIVE, D.ACT_CONST, D.ACT_ACTIVE)
+        analysis = D.analyze_structured_ir(sci, [D.ACT_CONST, act]; index)
+        @test analysis.ret_activity == act
+        @test analysis.blockarg_activities[1] == act
+    end
+    mask = (false, true)
+    p = D._compile_forward_plan(D._Key((tt, mask)), D.TypeRef(tt), mask, sci, nothing,
+        D.TypeRef(Float64), D.IRDiffConfig(forward = true), D.get_world_counter(),
+        D._InProgress(), nothing, index)
+    @test p.closure(identity, 4.0, nothing, 2.0) == (4.0, 2.0)
+    @test index.users == users
+    @test index.transfers == transfers
+    @test isempty(D._maybe_undef_values(index))
+    @test_throws ArgumentError D.analyze_structured_ir(
+        S.StructuredIRCode(Any[], Any[], S.Block(), 0), D.ActivityKind[]; index)
+end
+
+@testset "Region scope, distinct exits and rebuilt field transfers" begin
+    entry, body, left, right = S.Block(), S.Block(), S.Block(), S.Block()
+    sci = S.StructuredIRCode(Any[], Any[], entry, 0)
+    arg = S.BlockArgument(1, Float64)
+    push!(body.args, arg)
+    push!(entry, S.LoopOp(body, Any[S.Undef(Float64)]), Tuple{Float64,Float64})
+    push!(body, S.IfOp(true, left, right), Nothing)
+    left.terminator = S.ContinueOp(Any[arg])
+    right.terminator = S.BreakOp(Any[1.0, arg])
+    for i in 1:2
+        push!(entry, Expr(:call, Core.getfield, Core.SSAValue(1), i), Float64)
+    end
+    entry.terminator = Core.ReturnNode(Core.SSAValue(4))
+    index = D._analysis_index(sci)
+    @test isempty(index.yields[2])
+    @test index.regions[left].depth == index.regions[right].depth == 1
+    @test index.users[D._barg_key(1)] == [1]
+    @test D._maybe_undef_values(index) == Set([D._barg_key(1), D._ssa_key(4)])
+    @test D._maybe_undef_values(index) == D._maybe_undef_values(sci)
+    right.terminator = S.BreakOp(Any[arg, 1.0])
+    rebuilt = D._analysis_index(sci)
+    @test D._maybe_undef_values(rebuilt) == Set([D._barg_key(1), D._ssa_key(3)])
+    @test right.terminator in rebuilt.loops[1].terminators
+end
+
+@testset "Memory and control facts stay local to their region queries" begin
+    entry, left, right = S.Block(), S.Block(), S.Block()
+    sci = S.StructuredIRCode(Any[Vector{Float64}, Bool], Any[], entry, 0)
+    push!(entry, Expr(:call, similar, Core.Argument(1)), Vector{Float64})
+    push!(entry, S.IfOp(Core.Argument(2), left, right), Tuple{Float64})
+    push!(left, Core.PiNode(Core.SSAValue(1), Vector{Float64}), Vector{Float64})
+    push!(left, Expr(:call, setindex!, Core.SSAValue(3), 1.0, 1), Vector{Float64})
+    left.terminator = S.YieldOp(Any[1.0])
+    push!(right, Expr(:call, getindex, Core.Argument(1), 1), Float64)
+    right.terminator = S.YieldOp(Any[Core.SSAValue(5)])
+    push!(entry, Expr(:call, Core.getfield, Core.SSAValue(2), 1), Float64)
+    entry.terminator = Core.ReturnNode(Core.SSAValue(6))
+    index = D._analysis_index(sci)
+    @test [i.ssa_idx for i in index.expressions[index.regions[left].expressions]] == [4]
+    @test [i.ssa_idx for i in index.expressions[index.regions[right].expressions]] == [5]
+    @test index.memory.parents[3] == [1]
+    @test !(1 in D._read_only_allocations(index))
+    @test !(1 in index.memory.unsafe)
+    @test index.users[D._ssa_key(5)] == [2]
+    @test index.users[D._arg_key(2)] == [2]
+    @test length(index.yields[2]) == 2
+    @test index.regions[entry].projections[2] == [(6, 1)]
+end
+
 @testset "Loop dependencies converge beyond 64 passes" begin
     n = 128
     for reverse_order in (false, true)

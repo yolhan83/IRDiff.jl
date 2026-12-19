@@ -89,9 +89,8 @@ mutable struct FwdBuilder
     next_barg::Int
     ssa_types::TypeMap          # types of the emitted statements
     arg_types::TypeList            # types of the arguments of the generated closure
-    orig_ssa_types::TypeMap
+    index::_AnalysisIndex
     orig_arg_types::TypeList
-    dead::Set{Int}                    # statements only leading to a `throw`
     read_only::Set{Int}               # freshly allocated values that are never written to
     lost::Dict{Int,String}            # statements that lose a derivative (see `_lost_derivatives`)
     maybe_undef::Set{IRKey}           # original values that may hold `Undef`
@@ -175,7 +174,7 @@ end
 function _orig_type(b::FwdBuilder, v::Operand)
     _raw(v) isa PiNode ? TypeRef(widen_type(_pi_typ(v))) :
     _raw(v) isa GlobalRef ? TypeRef(_global_type(_raw(v))) :
-    _orig_type(v, b.orig_arg_types, b.orig_ssa_types)
+    _orig_type(v, b.orig_arg_types, b.index.types)
 end
 
 function _val(e::FwdEnv, v::Operand)
@@ -282,258 +281,6 @@ function _emit_helper!(b::FwdBuilder, block::Block, @nospecialize(f), args::Vect
 end
 
 #=============================================================================
- Which fresh allocations need no tangent
-=============================================================================#
-
-const _READ_ONLY_CALLS = _functions([
-    Base.:*, Base.:+, Base.:-, Base.:/, Base.:\, Base.inv, Base.copy, Base.sum, Base.prod,
-    Base.maximum, Base.minimum, Base.Broadcast.materialize,
-    LinearAlgebra.dot, LinearAlgebra.norm, LinearAlgebra.tr, LinearAlgebra.det,
-    LinearAlgebra.logdet
-])
-
-"""
-    _read_only_allocations(sci)::Set{Int}
-
-SSA values that are only ever read. An array built from constants needs a zero tangent if active values
-may later be written into it; when all its uses are in this whitelist, that allocation is skipped.
-"""
-function _read_only_allocations(sci::StructuredIRCode)::Set{Int}
-    unsafe = Set{Int}()
-    flows = Dict{Int,Vector{Int}}()      # value => values that may alias or contain it
-    defined = Int[]
-    _scan_uses!(unsafe, flows, defined, sci.entry)
-    work = collect(unsafe)
-    parents = Dict{Int,Vector{Int}}()
-    for (src, dsts) in flows, d in dsts
-        push!(get!(parents, d, Int[]), src)
-    end
-    while !isempty(work)
-        for p in get(parents, pop!(work), Int[])
-            p in unsafe || (push!(unsafe, p); push!(work, p))
-        end
-    end
-    return Set{Int}(i for i in defined if !(i in unsafe))
-end
-
-function _mark_unsafe!(unsafe::Set{Int}, v::Operand)
-    while _raw(v) isa PiNode
-        v = _pi_val(v)
-    end
-    _raw(v) isa SSAValue && push!(unsafe, _id(v))
-    return nothing
-end
-
-function _scan_uses!(
-        unsafe::Set{Int}, flows::Dict{Int,Vector{Int}}, defined::Vector{Int}, block::Block)
-    mark!(v::Operand) = _mark_unsafe!(unsafe, v)
-    function flow!(v::Operand, idx::Int)
-        _raw(v) isa SSAValue ?
-        (push!(get!(() -> Int[], flows, _id(v)), idx); nothing) :
-        nothing
-    end
-    for inst in instructions(block)
-        idx, stmt = inst.ssa_idx, _statement(inst)
-        push!(defined, idx)
-        if stmt isa ControlFlowOp
-            stmt isa Union{ForOp,WhileOp,LoopOp} &&
-                foreach(mark!, _operands(stmt.init_values))
-            for sub in _child_blocks(stmt)
-                _scan_uses!(unsafe, flows, defined, sub)
-            end
-            continue
-        elseif stmt isa PiNode
-            flow!(Operand(stmt.val), idx)
-            continue
-        elseif stmt isa Operand && _raw(stmt) isa SSAValue
-            flow!(stmt, idx)
-            continue
-        elseif !(stmt isa Expr)
-            continue
-        end
-        (; fn, args) = _extract_call(stmt)
-        if stmt.head === :new
-            T = TypeRef(inst[:type])
-            for a in _operands(stmt.args)
-                widen_type(T.type) isa DataType && !ismutabletype(widen_type(T.type)) ?
-                flow!(a, idx) : mark!(a)
-            end
-        elseif fn.f === Core.tuple || fn.f === Core.getfield || fn.f === Base.getindex
-            foreach(a -> flow!(a, idx), args)
-        elseif fn.f === Base.Broadcast.materialize! || fn.f === LinearAlgebra.mul! ||
-               fn.f === Base.copyto!
-            isempty(args) || mark!(args[1])
-        elseif !(fn in _READ_ONLY_CALLS || is_inactive_call(stmt))
-            foreach(mark!, _operands(stmt.args))
-        end
-    end
-    term = terminator(block)
-    if term isa ReturnNode
-        isdefined(term, :val) && mark!(Operand(term.val))
-    elseif term !== nothing
-        foreach(mark!, _operands(operands(term)))
-    end
-    return nothing
-end
-
-#=============================================================================
- Potentially `#undef` values
-=============================================================================#
-
-function _has_any_undef(block::Block)::Bool
-    for inst in instructions(block)
-        stmt = _statement(inst)
-        if stmt isa Operand && _is_undef(stmt)
-            return true
-        elseif stmt isa ControlFlowOp
-            if stmt isa Union{ForOp,WhileOp,LoopOp} &&
-               any(_is_undef, _operands(stmt.init_values))
-                return true
-            end
-            for sub in _child_blocks(stmt)
-                _has_any_undef(sub) && return true
-            end
-        end
-    end
-    term = terminator(block)
-    if term !== nothing && !(term isa ReturnNode) && !(term isa LeaveOp)
-        any(_is_undef, _operands(operands(term))) && return true
-    end
-    return false
-end
-
-# A region transports each tuple field independently. Field zero denotes an
-# ordinary value. Keep this index local to one snapshot of the structured IR.
-struct _FlowKey
-    value::IRKey
-    field::Int
-end
-
-struct _ValueFlow
-    users::Dict{_FlowKey,Vector{_FlowKey}}
-    seeds::Vector{_FlowKey}
-end
-
-function _flow_edge!(flow::_ValueFlow, src::Operand, dst::_FlowKey)
-    if _is_undef(src)
-        push!(flow.seeds, dst)
-    elseif _raw(src) isa PiNode
-        _flow_edge!(flow, _pi_val(src), dst)
-    else
-        key = _ir_key(src)
-        key === nothing || push!(get!(Vector{_FlowKey}, flow.users, _FlowKey(key, 0)), dst)
-    end
-    return nothing
-end
-
-function _loop_flow!(flow::_ValueFlow, op::Union{ForOp,WhileOp,LoopOp},
-        key::IRKey, n::Int, tangent::Bool)
-    cs = carries(op)
-    for (k, c) in enumerate(cs)
-        arg = body_arg(c)
-        tangent && forward_tangent_type(arg.type) === Nothing && continue
-        _flow_edge!(flow, Operand(init_value(c)), _FlowKey(_barg_key(arg.id), 0))
-        if op isa ForOp && k <= n
-            _flow_edge!(flow, Operand(arg), _FlowKey(key, k))
-        end
-    end
-    for t in cs.terminators
-        if t isa ContinueOp || (op isa WhileOp && t isa YieldOp)
-            for k in 1:min(length(cs), length(t.values))
-                tangent && forward_tangent_type(body_arg(cs[k]).type) === Nothing &&
-                    continue
-                _flow_edge!(flow, Operand(term_value(cs[k], t)),
-                    _FlowKey(_barg_key(body_arg(cs[k]).id), 0))
-            end
-        elseif op isa WhileOp && t isa ConditionOp
-            for k in 1:min(length(op.after.args), length(t.args))
-                v = tangent ? Operand(op.before.args[k]) : Operand(t.args[k])
-                _flow_edge!(flow, v, _FlowKey(_barg_key(op.after.args[k].id), 0))
-                k <= n && _flow_edge!(flow, v, _FlowKey(key, k))
-            end
-        elseif op isa LoopOp && t isa BreakOp
-            for k in 1:min(n, length(t.values))
-                _flow_edge!(flow, Operand(t.values[k]), _FlowKey(key, k))
-            end
-        end
-    end
-    return nothing
-end
-
-# Undef follows only value transfers. Tangent flow also follows known JVP rules,
-# and stops at values whose tangent type is Nothing.
-function _value_flow(block::Block, b::Union{Nothing,FwdBuilder} = nothing)
-    defs = IRStructurizer.defs(block)
-    uses = IRStructurizer.uses(block)
-    flow = _ValueFlow(Dict{_FlowKey,Vector{_FlowKey}}(), _FlowKey[])
-    IRStructurizer.walk(block) do inst, _
-        stmt = _statement(inst)
-        key = _ssa_key(inst.ssa_idx)
-        dst = _FlowKey(key, 0)
-        if stmt isa Operand || stmt isa PiNode
-            b !== nothing && stmt isa PiNode &&
-                forward_tangent_type(_result_type(inst).type) === Nothing && return
-            _flow_edge!(flow, stmt isa Operand ? stmt : Operand(stmt.val), dst)
-        elseif stmt isa ControlFlowOp
-            types = _output_types(_result_type(inst))
-            n = haskey(uses, inst) ? length(types) : 0
-            if stmt isa IfOp
-                for region in _child_blocks(stmt)
-                    t = terminator(region)
-                    t isa YieldOp || continue
-                    for k in 1:min(n, length(t.values))
-                        b !== nothing && forward_tangent_type(types[k].type) === Nothing &&
-                            continue
-                        _flow_edge!(flow, Operand(t.values[k]), _FlowKey(key, k))
-                    end
-                end
-            else
-                _loop_flow!(flow, stmt, key, n, b !== nothing)
-            end
-        elseif stmt isa Expr && (stmt.head === :call || stmt.head === :invoke)
-            b !== nothing &&
-                (inst.ssa_idx in b.dead ||
-                 forward_tangent_type(_result_type(inst).type) === Nothing) && return
-            (; fn, args) = _extract_call(stmt)
-            if fn.f === Core.getfield && length(args) >= 2 && _raw(args[1]) isa SSAValue &&
-               _raw(args[2]) isa Int
-                id = _id(args[1])
-                k = _int(args[2])
-                producer = IRStructurizer.def(defs, SSAValue(id))
-                if k > 0 && producer !== nothing && _statement(producer) isa ControlFlowOp
-                    push!(
-                        get!(Vector{_FlowKey}, flow.users, _FlowKey(_ssa_key(id), k)), dst)
-                end
-            elseif b !== nothing && !is_inactive_call(stmt)
-                _tangent_call_edges!(flow, b, dst, fn, args, _result_type(inst))
-            end
-        end
-    end
-    return flow
-end
-
-"""Original SSA values and block arguments that may receive an undef through control flow."""
-function _maybe_undef_values(sci::StructuredIRCode)::Set{IRKey}
-    _has_any_undef(sci.entry) || return Set{IRKey}()
-    return _reachable_values!(_value_flow(sci.entry))
-end
-
-function _reachable_values!(flow::_ValueFlow)
-    reached = Set{IRKey}()
-    pending = flow.seeds
-    seen = Set{_FlowKey}()
-    while !isempty(pending)
-        src = pop!(pending)
-        src in seen && continue
-        push!(seen, src)
-        src.field == 0 && push!(reached, src.value)
-        users = get(flow.users, src, nothing)
-        users === nothing || append!(pending, users)
-    end
-    return reached
-end
-
-#=============================================================================
  Blocks and terminators
 =============================================================================#
 
@@ -633,10 +380,6 @@ function _finish_term!(
         typeof(p.term)(_raws(vals))
     end
     return nothing
-end
-
-function _output_types(typ::TypeRef)
-    typ.type isa DataType && typ.type <: Tuple ? _params_from(typ.type, 1) : TypeList()
 end
 
 # Emit a control-flow op whose results are its original outputs, followed by the `active` tangents,
@@ -750,7 +493,7 @@ end
 # Only add implications for rules known to produce a tangent. In particular,
 # an arbitrary frule may return Nothing even with active inputs. Its actual
 # emitted result remains authoritative in _grow_active!.
-function _tangent_call_edges!(flow::_ValueFlow, b::FwdBuilder, dst::_FlowKey,
+function _tangent_call_edges!(flow::_FlowQuery, b::FwdBuilder, dst::_FlowKey,
         fn::FuncRef, args::Vector{Operand}, typ::TypeRef)
     typ.type <: Base.IEEEFloat || return nothing
     if fn.f === Core.ifelse
@@ -784,14 +527,33 @@ function _carry_activity(b::FwdBuilder, e::FwdEnv, cs::IRStructurizer.LoopCarrie
         eachindex(types)) || return nothing
     op = cs.op
     body = op isa WhileOp ? op.after : op.body
-    flow = _value_flow(body, b)
-    for t in cs.terminators
-        (t isa ContinueOp || (op isa WhileOp && t isa YieldOp)) || continue
-        for k in 1:min(length(types), length(t.values))
-            forward_tangent_type(types[k].type) === Nothing && continue
-            _flow_edge!(flow, Operand(term_value(cs[k], t)),
-                _FlowKey(_barg_key(body.args[k].id), 0))
-        end
+    index = b.index
+    region = index.regions[body]
+    flow = _FlowQuery()
+    for i in region.transfers
+        edge = index.transfers[i]
+        guard = edge.guard
+        guard !== nothing && forward_tangent_type(guard.type) === Nothing && continue
+        _add_transfer!(flow, edge)
+    end
+    for i in region.expressions
+        inst = index.expressions[i]
+        id = inst.ssa_idx
+        id in index.dead && continue
+        typ = TypeRef(index.types[id])
+        forward_tangent_type(typ.type) === Nothing && continue
+        stmt = _statement(inst)::Expr
+        (stmt.head === :call || stmt.head === :invoke) || continue
+        is_inactive_call(stmt) && continue
+        (; fn, args) = _extract_call(stmt)
+        _tangent_call_edges!(flow, b, _FlowKey(_ssa_key(id), 0), fn, args, typ)
+    end
+    for i in index.feedback[body]
+        edge = index.transfers[i]
+        _is_barg_key(edge.target.value) || continue
+        guard = edge.guard
+        guard !== nothing && forward_tangent_type(guard.type) === Nothing && continue
+        _add_transfer!(flow, edge)
     end
     # Undef is a definedness fact, never evidence of a tangent.
     empty!(flow.seeds)
@@ -803,7 +565,7 @@ function _carry_activity(b::FwdBuilder, e::FwdEnv, cs::IRStructurizer.LoopCarrie
 end
 
 function _close_activity!(
-        active::Vector{Int}, flow::Union{Nothing,_ValueFlow}, args::Vector{BlockArgument})
+        active::Vector{Int}, flow::Union{Nothing,_FlowQuery}, args::Vector{BlockArgument})
     flow === nothing && return nothing
     for k in active
         push!(flow.seeds, _FlowKey(_barg_key(args[k].id), 0))
@@ -820,7 +582,7 @@ function _forward_for!(
     args = op.body.args
     types = _arg_types(args)
     def_tracked = Int[k for k in eachindex(args) if _ir_key(args[k]) in b.maybe_undef]
-    cs = carries(op)
+    cs = b.index.loops[idx]
     inits = _carry_inits(cs)
     active = _init_active(e, inits, args)
     flow = _carry_activity(b, e, cs, active, types)
@@ -848,7 +610,7 @@ function _forward_loop!(
     types = _arg_types(args)
     out_types = _output_types(typ)
     carry_def = Int[k for k in eachindex(args) if _ir_key(args[k]) in b.maybe_undef]
-    cs = carries(op)
+    cs = b.index.loops[idx]
     inits = _carry_inits(cs)
     active = _init_active(e, inits, args)
     flow = _carry_activity(b, e, cs, active, types)
@@ -877,7 +639,7 @@ function _forward_while!(
     types = _arg_types(args)
     after_types = _arg_types(op.after.args)
     before_def = Int[k for k in eachindex(args) if _ir_key(args[k]) in b.maybe_undef]
-    cs = carries(op)
+    cs = b.index.loops[idx]
     inits = _carry_inits(cs)
     active = _init_active(e, inits, args)
     flow = _carry_activity(b, e, cs, active, types)
@@ -997,7 +759,7 @@ function _forward_new!(
     ssa = SSAValue(idx)
     y = _emit!(b, block, _remap_expr(e, stmt), typ)
     e.vals[ssa] = Operand(y)
-    idx in b.dead && return nothing
+    idx in b.index.dead && return nothing
     forward_tangent_type(typ.type) === Nothing && return nothing
     ds = Operand[_tangent(e, a) for a in _operands(stmt.args[2:end])]
     if all(_is_nothing, ds)
@@ -1093,14 +855,14 @@ end
 function _forward_foreigncall!(
         b::FwdBuilder, e::FwdEnv, idx::Int, stmt::Expr, typ::TypeRef, block::Block)
     ssa = SSAValue(idx)
-    if !(idx in b.dead) && !(_foreigncall_name(stmt) in _MEMORY_COPY_CALLS) &&
+    if !(idx in b.index.dead) && !(_foreigncall_name(stmt) in _MEMORY_COPY_CALLS) &&
        !(_foreigncall_name(stmt) in _INTEGER_FOREIGN_CALLS) &&
        any(a -> _raw(_tangent(e, a)) !== nothing, _operands(stmt.args))
         _emit_unsupported!(b, block, "the foreign call `$(_foreigncall_name(stmt))`")
     end
     y = _emit!(b, block, _remap_expr(e, stmt), typ)
     e.vals[ssa] = Operand(y)
-    idx in b.dead && return nothing
+    idx in b.index.dead && return nothing
     if all(a -> _raw(_tangent(e, a)) === nothing, _operands(stmt.args))
         if forward_tangent_type(typ.type) !== Nothing && !isbitstype(typ.type) &&
            !(idx in b.read_only)
@@ -1175,7 +937,7 @@ function _forward_call!(
     fargs = Operand[_val(e, a) for a in args]
     primal!() = e.vals[ssa] = Operand(_emit!(b, block, _remap_expr(e, stmt), typ))
 
-    if idx in b.dead
+    if idx in b.index.dead
         primal!()
         return nothing
     end
@@ -2114,7 +1876,9 @@ end
 function _compile_forward_plan(
         key::_Key, tt::TypeRef, @nospecialize(mask::_Mask), sci::StructuredIRCode,
         mi::Union{Nothing,MethodInstance}, R::TypeRef, config::IRDiffConfig, world::UInt,
-        in_progress::_InProgress, emissions::_EmissionCounts = nothing)
+        in_progress::_InProgress, emissions::_EmissionCounts = nothing,
+        index::_AnalysisIndex = _analysis_index(sci))
+    _check_index(index, sci)
     types = _params_from(tt.type, 1)
     n = length(types)
     R.type === Union{} && (R = TypeRef(Any))
@@ -2128,20 +1892,16 @@ function _compile_forward_plan(
     rec = _construct(_RecursiveClosure{C.type})::_RecursiveClosure
     _put!(in_progress, key, rec)
 
-    orig_ssa_types = TypeMap()
-    _collect_ssa_types!(orig_ssa_types, sci.entry)
-    dead = Set{Int}()
-    _detect_dead_throws!(dead, sci.entry)
     m = mi isa MethodInstance ? mi.def : nothing
     isva = m isa Method && m.isva
     n_fixed = m isa Method && m.isva ? Int(m.nargs) - 1 : n
     active_args = Bool[i <= n_fixed ? flags[i] : any(@view flags[i:end])
                        for i in 1:length(sci.argtypes)]
     sci_types = _map_types(widen_type, sci.argtypes)
-    lost = _lost_derivatives(sci, active_args, (), dead, sci_types, orig_ssa_types)
-    b = FwdBuilder(emissions, sci.entry, 0, 0, TypeMap(), closure_types, orig_ssa_types,
-        sci_types, dead, _read_only_allocations(sci), lost,
-        _maybe_undef_values(sci), Set{IRKey}(), R, config, world, in_progress)
+    lost = _lost_derivatives(sci, active_args, (), index.dead, sci_types, index.types)
+    b = FwdBuilder(emissions, sci.entry, 0, 0, TypeMap(), closure_types, index,
+        sci_types, _read_only_allocations(index), lost,
+        _maybe_undef_values(index), Set{IRKey}(), R, config, world, in_progress)
     entry = Block()
     e = FwdEnv()
     for i in 1:n_fixed

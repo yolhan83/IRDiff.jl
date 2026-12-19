@@ -874,23 +874,6 @@ function _collect_ssa_types!(ssa_types::TypeMap, block::Block)
     return nothing
 end
 
-function _collect_cf_getfields(block::Block)::Dict{Int,Vector{Tuple{Int,Int}}}
-    # Maps cf_ssa_idx => [(getfield_ssa_idx, tuple_field_idx), ...]
-    res = Dict{Int,Vector{Tuple{Int,Int}}}()
-    cf_ops = Set{Int}()
-    for inst in instructions(block)
-        stmt = _statement(inst)
-        stmt isa ControlFlowOp && push!(cf_ops, inst.ssa_idx)
-        (; fn, args) = _extract_call(stmt)
-        fn.f === Core.getfield && length(args) == 2 || continue
-        obj, k = args[1], args[2]
-        if _raw(obj) isa SSAValue && _raw(k) isa Int && _id(obj) in cf_ops
-            push!(get!(() -> Tuple{Int,Int}[], res, _id(obj)), (inst.ssa_idx, _raw(k)))
-        end
-    end
-    return res
-end
-
 function _collect_used_values!(out::Set{IRRef}, o::Operand)
     v = unwrap(o)
     if v isa Constant
@@ -1099,13 +1082,11 @@ struct DiffContext
     rule_tape_slots::Dict{Int,TypedIndex}    # orig ssa_idx => (slot_id, tape_type)
     sub_plan_cache::Dict{Int,CompiledADPlan}      # orig ssa_idx => CompiledADPlan
     # Read-only getindex rematerialization metadata
-    for_iv_ids::Set{Int}
+    index::_AnalysisIndex
     remat_safe_args::Set{Int}
     remat_getfield::Dict{Int,_RematGetfield}           # by orig ssa_idx
     remat_getindex::Dict{Int,_RematGetindex}
     remat_ops::Dict{Int,_RematOp}
-    remat_depth::IdDict{Block,Int}
-    remat_users::_Consumers
     remat_seen::Vector{Int}  # scratch for a bounded walk of the expression DAG
     bc_arg_tuples::Set{Int}                            # tuples holding the arguments of a `Broadcasted`
     plain_broadcasts::Set{Int}                         # `Broadcasted` differentiated as ordinary structs
@@ -1115,44 +1096,10 @@ struct DiffContext
     copy_slots::Dict{Int,Int}                          # orig `copyto!` ssa_idx => slot of the number of elements
 end
 
-const _READONLY_ARRAY_OPS = _functions([
-    Base.getindex, Base.size, Base.length, Base.axes, Base.eachindex, Base.ndims,
-    Base.eltype, Base.firstindex, Base.lastindex, Base.stride, Base.strides,
-    Core.getfield, Core.tuple, Base.view, Base.reshape, Base.vec,
-    Base.transpose, Base.adjoint, Base.permutedims,
-    Base.sum, Base.prod, Base.maximum, Base.minimum, Base.mapreduce,
-    Base.:*, Base.:+, Base.:-, Base.:\,
-    LinearAlgebra.dot, LinearAlgebra.norm, LinearAlgebra.tr,
-    LinearAlgebra.det, LinearAlgebra.logdet,
-    Base.Broadcast.broadcasted, Base.Broadcast.materialize
-])
-
-function _mark_escaped_args!(escaped::Set{Int}, block::Block,
-        depths::IdDict{Block,Int}, depth::Int)
-    depths[block] = depth
-    for inst in instructions(block)
-        stmt = _statement(inst)
-        if stmt isa ControlFlowOp
-            inner = depth + (stmt isa Union{ForOp,WhileOp,LoopOp})
-            _walk_child_blocks(b -> _mark_escaped_args!(escaped, b, depths, inner), stmt)
-            continue
-        end
-        (; fn, args) = _extract_call(stmt)
-        if fn.f === nothing || !(fn in _READONLY_ARRAY_OPS)
-            for a in args
-                if _raw(a) isa Argument
-                    push!(escaped, _id(a))
-                end
-            end
-        end
-    end
-end
-
 function _collect_remat_safe_args(sci::StructuredIRCode, analysis::AnalysisResult,
-        depths::IdDict{Block,Int}, aliased::Bool)::Set{Int}
+        index::_AnalysisIndex, aliased::Bool)::Set{Int}
     n_args = length(sci.argtypes)
-    escaped = Set{Int}()
-    _mark_escaped_args!(escaped, sci.entry, depths, 0)
+    escaped = index.memory.escaped
     # A write through another argument can invalidate an otherwise read-only load.
     aliased && any(_is_arg_key, analysis.written_roots) && return Set{Int}()
     safe = Set{Int}()
@@ -1167,7 +1114,7 @@ end
 
 @inline function _is_remat_index(ctx::DiffContext, a::Operand)::Bool
     if _raw(a) isa BlockArgument
-        return _id(a) in ctx.for_iv_ids
+        return _id(a) in ctx.index.ivs
     elseif _raw(a) isa Argument
         return _id(a) in ctx.remat_safe_args
     elseif _raw(a) isa SSAValue
@@ -1266,7 +1213,7 @@ function _remat_cost(ctx::DiffContext, a::Operand)::Int
         end
         return typemax(Int)
     elseif _raw(a) isa BlockArgument
-        return _id(a) in ctx.for_iv_ids ? 0 : typemax(Int)
+        return _id(a) in ctx.index.ivs ? 0 : typemax(Int)
     end
     return _raw(a) isa Union{Int,Float64,Float32,Float16} ? 0 : typemax(Int)
 end
@@ -1292,7 +1239,7 @@ function _record_remat_op!(
     (T.type === Int && _among(fn.f, _REMAT_INT_OPS)) ||
         (_among(T.type, (Float64, Float32, Float16)) && _among(fn.f, _REMAT_FLOAT_OPS)) ||
         return false
-    users = get(ctx.remat_users, _ssa_key(idx), nothing)
+    users = get(ctx.index.users, _ssa_key(idx), nothing)
     uses = users === nothing ? 0 : length(users)
     empty!(ctx.remat_seen)
     _remat_cost(ctx, args, _remat_weight(fn)) <= _remat_budget(depth, uses) || return false
@@ -1609,10 +1556,7 @@ function DiffContext(
 )
     ssa_types = index.types
     plain = _collect_plain_broadcasts(sci.entry)
-    for_iv_ids = Set{Int}()
-    _collect_for_iv_args!(for_iv_ids, sci.entry)
-    depths = IdDict{Block,Int}()
-    remat_safe_args = _collect_remat_safe_args(sci, analysis, depths, config.aliased)
+    remat_safe_args = _collect_remat_safe_args(sci, analysis, index, config.aliased)
     config.checkpointing isa Revolve && _record_replay_needs!(analysis, sci.entry)
     _record_memory_refs!(analysis, sci.entry, ssa_types)
     return DiffContext(
@@ -1635,12 +1579,12 @@ function DiffContext(
         Dict{Int,Tuple{Int,Int}}(),
         Dict{Int,TypedIndex}(),
         Dict{Int,CompiledADPlan}(),
-        for_iv_ids,
+        index,
         remat_safe_args,
         Dict{Int,_RematGetfield}(),
         Dict{Int,_RematGetindex}(),
         Dict{Int,_RematOp}(),
-        depths, index.users, Int[],
+        Int[],
         _collect_bc_arg_tuples!(Set{Int}(), plain, sci.entry),
         plain,
         Set{Int}(),
@@ -2228,7 +2172,7 @@ function _differentiate_block_fwd!(
         outs::RegionOuts = RegionOuts()
 )
     insts = collect(instructions(orig_block))
-    cf_getfields = _collect_cf_getfields(orig_block)
+    cf_getfields = ctx.index.regions[orig_block].projections
 
     for inst in insts
         idx = inst.ssa_idx
@@ -3029,7 +2973,7 @@ function _differentiate_block_fwd!(
         end
 
         if record_tbr &&
-           _record_remat_op!(ctx, idx, fn, args, typ, ctx.remat_depth[orig_block])
+           _record_remat_op!(ctx, idx, fn, args, typ, ctx.index.regions[orig_block].depth)
             nothing
         elseif record_tbr && _needs_tbr_push(ctx, idx, typ, extra_tbr)
             slot, et = _ensure_tbr_slot!(ctx, fwd_b, idx, typ)
@@ -3259,7 +3203,7 @@ function _diff_for_fwd!(
         ctx.revolve_ckpt_slots[idx] = TypedIndex(ckpt_slot, state_t.type)
     end
 
-    cs = carries(op)
+    cs = ctx.index.loops[idx]
     inits = _carry_inits(cs)
     passed = _operand_lists(inits, (terminator(op.body)::ContinueOp).values)
     new_iv = next_barg!(fwd_b, TypeRef(op.iv_arg.type))
@@ -3342,7 +3286,7 @@ function _diff_while_fwd!(
     after_args = BlockArgument[next_barg!(fwd_b, TypeRef(ba.type)) for ba in op.after.args]
     k_after_arg = next_barg!(fwd_b, TypeRef(Int))
     cont_op = terminator(op.after)
-    cs = carries(op)
+    cs = ctx.index.loops[idx]
     inits = _carry_inits(cs)
     passed = _operand_lists(inits, cont_op.values)
     before_outs = _shadow_outs(ctx, _map_types(ba -> widen_type(ba.type), op.before.args),
@@ -3457,7 +3401,7 @@ function _diff_loop_fwd!(
     p0 = emit!(fwd_b, fwd_block,
         Expr(:call, GlobalRef(IRDiff, :_stack_ptr), tag_stk), TypeRef(Int))
 
-    cs = carries(op)
+    cs = ctx.index.loops[idx]
     inits = _carry_inits(cs)
     passed = _operand_lists(inits)
     exits = Vector{Operand}[]
@@ -3523,7 +3467,7 @@ function _differentiate_block_rev!(
         loop_carry_adjs::Union{Nothing,_LoopAdjoints} = nothing
 )
     insts = collect(instructions(orig_block))
-    cf_getfields = _collect_cf_getfields(orig_block)
+    cf_getfields = ctx.index.regions[orig_block].projections
     pop_before_pos, _ = _compute_block_primal_needs(ctx, orig_block, outer_needed)
 
     loads = _RematLoads()
@@ -4825,7 +4769,7 @@ function _diff_for_rev!(
     rlo = lo_slot == 0 ? op.lower::Int : emit_pop!(rev_b, rev_block, lo_slot, TypeRef(Int))
 
     cont_term = terminator(op.body)::ContinueOp
-    cs = carries(op)
+    cs = ctx.index.loops[idx]
     n_carried = length(cs)
     out_adjs = _cf_output_adjs(am_rev, idx, n_carried, cf_getfields)
 
@@ -4973,7 +4917,7 @@ function _emit_revolve_for_rev!(
     sched_len = emit!(
         rev_b, rev_block, Expr(:call, GlobalRef(Base, :length), sched), TypeRef(Int))
 
-    cs = carries(op)
+    cs = ctx.index.loops[idx]
     n_carried = length(cs)
     primal_types = _map_types(ba -> widen_type(ba.type), op.body.args)
     state_t = TypeRef(Tuple{_raw_types(primal_types)...})
@@ -5182,7 +5126,7 @@ function _diff_while_rev!(
     cont_op = terminator(op.after)
     cont_vals_orig = cont_op isa YieldOp ? _operands(cont_op.values) :
                      _operands((cont_op::ContinueOp).values)
-    cs = carries(op)
+    cs = ctx.index.loops[idx]
     n_out = length(cond_op.args)
     out_adjs = _cf_output_adjs(am_rev, idx, n_out, cf_getfields)
 
@@ -5316,7 +5260,7 @@ function _diff_loop_rev!(
     cnt_slot, tag_slot = ctx.loop_slots[idx]
     n_iters = emit_pop!(rev_b, rev_block, cnt_slot, TypeRef(Int))
 
-    cs = carries(op)
+    cs = ctx.index.loops[idx]
     n_carried = length(cs)
     out_adjs = _cf_output_adjs(am_rev, idx, length(_output_types(typ)), cf_getfields)
     active_c = Int[c
@@ -5440,6 +5384,7 @@ function differentiate_structured_ir(
         config::IRDiffConfig;
         world::UInt = get_world_counter(), index::_AnalysisIndex = _analysis_index(sci)
 )
+    _check_index(index, sci)
     N = length(arg_types)
     tape_layout = TapeLayout()
     ctx = DiffContext(sci, analysis, arg_types, shadow_types, config, world, index)
