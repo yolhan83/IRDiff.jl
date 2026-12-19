@@ -36,17 +36,18 @@ precision, runtime and memory allocation.
 
 As with any code in Julia, the first derivative of a function has to be compiled. These latency measurements
 use a fresh process for each mode and import order, through DifferentiationInterface
-(`benchmark/first_call.jl`, a function of 10 numbers, at `1ea994a`).
+(`benchmark/first_call.jl`, a function of 10 numbers, at `d18388d`).
 
 | | IRDiff alone | Mooncake and Enzyme loaded after IRDiff |
 | :--- | :--- | :--- |
-| first reverse gradient | 0.69 s | 4.3 s |
-| reverse gradient of another function | 0.41 s | 0.40 s |
-| first forward gradient | 0.48 s | 4.0 s |
-| forward gradient of another function | 0.35 s | 0.36 s |
-| first Hessian | 4.2 s | 7.8 s |
-| Hessian of another function | 3.2 s | 3.1 s |
+| first reverse gradient | 0.71 s | 4.54 s |
+| reverse gradient of another function | 0.42 s | 0.43 s |
+| first forward gradient | 0.50 s | 4.24 s |
+| forward gradient of another function | 0.38 s | 0.37 s |
+| first Hessian | 4.43 s | 8.31 s |
+| Hessian of another function | 3.30 s | 3.32 s |
 
 Mooncake and Enzyme, like IRDiff, extend the compiler of Julia for their own interpreter: loading one of them makes
 Julia compile again part of the compiler, which the first derivative pays. With several threads, IRDiff compiles that
-part in parallel (first reverse gradient: 2.5 to 3.1 s with 4 threads).
+part in parallel. With both packages loaded, the first reverse gradient took 3.88 to 3.97 s
+across three fresh processes with four Julia threads each.
