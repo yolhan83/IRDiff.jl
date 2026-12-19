@@ -118,18 +118,22 @@ function compile_ad_plan_by_type(
         sci.entry.terminator = ReturnNode(nothing)
         ret_type = TypeRef(Nothing)
     end
-    rewrite_calls!(sci, _map_types(widen_type, sci.argtypes),
-        TypeRef(config.numbers.type), config.verify_ir)
+    arg_types = _map_types(widen_type, sci.argtypes)
+    rewrite_calls!(sci, arg_types, TypeRef(config.numbers.type), config.verify_ir)
+    # Reverse over forward already has a differentiated carry layout.
+    if isempty(arg_types) || !(arg_types[1].type <: _ForwardClosure)
+        _capture_invariant_args!(sci, config.verify_ir)
+    end
+    index = _analysis_index(sci)
     analysis = analyze_structured_ir(
         sci, ActivityKind[a for a in full_acts],
         _active_numbers(
             TypeRef(config.numbers.type), TypeRef(tt), full_acts);
         collect_call_effects(
-            sci, _map_types(widen_type, sci.argtypes), config, world)...,
-        config.aliased)
+            sci, arg_types, config, world, index.types)...,
+        config.aliased, index)
 
     N = length(sci.argtypes)
-    arg_types = _map_types(i -> widen_type(sci.argtypes[i]), 1:N)
     shadow_types = _map_types(
         i -> shadow_type_for_arg(arg_types[i], analysis.arg_activities[i]), 1:N)
 

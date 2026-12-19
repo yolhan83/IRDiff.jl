@@ -42,11 +42,10 @@ For each call (the known functions aside), the arguments that it may modify and 
 result.
 """
 function collect_call_effects(
-        sci::StructuredIRCode, arg_types::TypeList, config::IRDiffConfig, world::UInt)
+        sci::StructuredIRCode, arg_types::TypeList, config::IRDiffConfig, world::UInt,
+        ssa_types::TypeMap = _collect_ssa_types(sci))
     out = (mutated_args = Dict{Int,Vector{Operand}}(),
         returned_args = Dict{Int,Vector{Operand}}())
-    ssa_types = TypeMap()
-    _collect_ssa_types!(ssa_types, sci.entry)
     _collect_call_effects!(out, sci.entry, arg_types, ssa_types, config, world)
     return out
 end
@@ -136,12 +135,12 @@ function _call_params(tt::TypeRef, config::IRDiffConfig, world::UInt)::_CallPara
         _, sci, ret_type = capture_structured_ir_by_type(tt.type, config; world)
         arg_types = _map_types(widen_type, sci.argtypes)
         rewrite_calls!(sci, arg_types, TypeRef(config.numbers.type), config.verify_ir)
-        defs, ssa_types = Dict{Int,Statement}(), TypeMap()
-        _collect_defs!(defs, sci.entry)
-        _collect_ssa_types!(ssa_types, sci.entry)
-        calls, returns = collect_call_effects(sci, arg_types, config, world)
+        defs = IRStructurizer.defs(sci)
+        ssa_types = _collect_ssa_types(sci)
+        calls, returns = collect_call_effects(sci, arg_types, config, world, ssa_types)
         found = Set{Int}()
-        effects || for (idx, stmt) in defs
+        effects || for idx in keys(ssa_types)
+            stmt = _statement(IRStructurizer.def(defs, SSAValue(idx))::Instruction)
             call = _extract_call(stmt)
             f, args = call.fn, call.args
             targets = if haskey(calls, idx)
@@ -213,7 +212,9 @@ function _collect_origins!(
         _id(v) in seen && return nothing
         push!(seen, _id(v))
         _holds_memory(TypeRef(widen_type(get(ssa_types, _id(v), Any)))) || return nothing
-        stmt = get(defs, _id(v), nothing)
+        inst = IRStructurizer.def(defs, SSAValue(_id(v)))
+        inst === nothing && return nothing
+        stmt = _statement(inst)
         if stmt isa PiNode
             _collect_origins!(
                 found, Operand(stmt.val), defs, arg_types, ssa_types, returns, every, seen)

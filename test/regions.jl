@@ -1,5 +1,6 @@
 module RegionTests
 using Test, IRDiff
+import ForwardDiff
 import IRStructurizer as S
 import DifferentiationInterface as DI
 const D = IRDiff
@@ -112,16 +113,82 @@ end
 
 function roots(op)
     entry = S.Block()
-    S.StructuredIRCode(Any[], Any[], entry, 0)
+    sci = S.StructuredIRCode(Any[], Any[], entry, 0)
     push!(entry, op,
         op isa S.LoopOp ? Tuple{Vector{Float64},Vector{Float64}} : Tuple{Vector{Float64}})
     ssas, args = Dict{Int,Vector{D.IRKey}}(), Dict{Int,Vector{D.IRKey}}()
     outs = Dict{Int,Vector{Vector{D.IRKey}}}()
-    for i in 1:5
-        D._build_root_map!(entry, Set{Int}(), ssas, args, outs,
-            Set{Int}(), Set([1, 2]), Dict{Int,Vector{D.Operand}}()) || return args, outs[1]
+    w = D._AnalysisWork(D._analysis_index(sci))
+    D._solve!(D._build_root_map!, w, entry, Set{Int}(), ssas, args, outs,
+        Set{Int}(), Set([1, 2]), Dict{Int,Vector{D.Operand}}())
+    return args, outs[1]
+end
+
+@testset "Loop dependencies converge beyond 64 passes" begin
+    n = 128
+    for reverse_order in (false, true)
+        entry, body = S.Block(), S.Block()
+        sci = S.StructuredIRCode(Any[Float64], Any[], entry, 0)
+        append!(body.args, [S.BlockArgument(i, Float64) for i in 1:n])
+        init = Any[zeros(n)...]
+        init[reverse_order ? 1 : n] = Core.Argument(1)
+        body.terminator = S.ContinueOp(reverse_order ?
+                                       Any[body.args[1], body.args[1:(end - 1)]...] :
+                                       Any[body.args[2:end]..., body.args[end]])
+        op = S.ForOp(1, n, 1, S.BlockArgument(n + 1, Int), body, init)
+        push!(entry, op, NTuple{n,Float64})
+        push!(entry, Expr(:call, Core.getfield, Core.SSAValue(1), reverse_order ? n : 1),
+            Float64)
+        entry.terminator = Core.ReturnNode(Core.SSAValue(2))
+        a = D.analyze_structured_ir(sci, [D.ACT_ACTIVE])
+        @test a.ret_activity == D.ACT_ACTIVE
+        @test all(i -> a.blockarg_activities[i] == D.ACT_ACTIVE, 1:n)
+        @test a.blockarg_activities[n + 1] == D.ACT_CONST
+        body.terminator = S.ContinueOp(Any[body.args...])
+        @test D.analyze_structured_ir(sci, [D.ACT_ACTIVE]).ret_activity == D.ACT_CONST
     end
-    error("alias analysis did not converge")
+    body = S.Block()
+    append!(body.args, [S.BlockArgument(i, Vector{Float64}) for i in 1:n])
+    body.terminator = S.ContinueOp(Any[body.args[2:end]..., body.args[end]])
+    init = Any[fill(Core.Argument(1), n - 1)..., Core.Argument(2)]
+    args, out = roots(S.ForOp(1, n, 1, S.BlockArgument(n + 1, Int), body, init))
+    @test args[1] == out[1] == [D._arg_key(1), D._arg_key(2)]
+end
+
+@testset "A later write activates an earlier read through a memory alias" begin
+    entry = S.Block()
+    sci = S.StructuredIRCode(Any[Vector{Float64}, Float64], Any[], entry, 0)
+    push!(entry, Expr(:call, similar, Core.Argument(1)), Vector{Float64})
+    push!(entry, Core.PiNode(Core.SSAValue(1), Vector{Float64}), Vector{Float64})
+    push!(entry, Expr(:call, getindex, Core.SSAValue(2), 1), Float64)
+    push!(entry, Expr(:call, setindex!, Core.SSAValue(1), Core.Argument(2), 1),
+        Vector{Float64})
+    entry.terminator = Core.ReturnNode(Core.SSAValue(3))
+    a = D.analyze_structured_ir(sci, [D.ACT_CONST, D.ACT_ACTIVE])
+    @test a.ret_activity == D.ACT_ACTIVE
+    @test a.ssa_activities[4] == D.ACT_DUPLICATED
+    @test D._ssa_key(1) in a.written_roots
+end
+
+@testset "Whole region and field demands accumulate" begin
+    for whole in (false, true)
+        entry, left, right = S.Block(), S.Block(), S.Block()
+        sci = S.StructuredIRCode(Any[Float64], Any[], entry, 0)
+        push!(entry, Expr(:call, sin, Core.Argument(1)), Float64)
+        push!(entry, Expr(:call, cos, Core.Argument(1)), Float64)
+        push!(entry, S.IfOp(true, left, right), Tuple{Float64,Float64})
+        left.terminator = S.YieldOp(Any[Core.SSAValue(1), Core.SSAValue(2)])
+        right.terminator = S.YieldOp(Any[0.0, 0.0])
+        push!(entry, Expr(:call, Core.getfield, Core.SSAValue(3), 1), Float64)
+        if whole
+            push!(entry, Expr(:call, Core.tuple, Core.SSAValue(3), Core.SSAValue(4)),
+                Tuple{Tuple{Float64,Float64},Float64})
+        end
+        entry.terminator = Core.ReturnNode(Core.SSAValue(whole ? 5 : 4))
+        a = D.analyze_structured_ir(sci, [D.ACT_ACTIVE])
+        @test a.ssa_activities[1] == D.ACT_ACTIVE
+        @test a.ssa_activities[2] == (whole ? D.ACT_ACTIVE : D.ACT_CONST)
+    end
 end
 
 @testset "Loop roots distinguish carried values and exits" begin
@@ -237,6 +304,70 @@ end
     for (x, g) in (([-2.0, -3.0], [1.0, 0.0]), ([-2.0, 3.0], [0.0, 6.0]))
         @test D.gradient(first_positive, x) == g
         @test DI.gradient(first_positive, AutoIRDiffForward(), x) == g
+    end
+end
+
+@testset "Only unchanged outer bindings without loop results are captured" begin
+    for (swap, output) in ((false, false), (true, false), (false, true))
+        entry, outer, inner = S.Block(), S.Block(), S.Block()
+        sci = S.StructuredIRCode(Any[Vector{Float64}, Vector{Float64}], Any[], entry, 0)
+        T = Vector{Float64}
+        a, b, c, d = (S.BlockArgument(i, T) for i in 1:4)
+        append!(outer.args, [a, b])
+        append!(inner.args, [c, d])
+        push!(entry, S.LoopOp(outer, Any[Core.Argument(1), Core.Argument(2)]), Tuple{T,T})
+        op = S.ForOp(1, 4, 1, S.BlockArgument(5, Int), inner, Any[a, b])
+        push!(outer, op, output ? Tuple{T,T} : Tuple{})
+        push!(inner, Expr(:call, getindex, c, 1), Float64)
+        inner.terminator = S.ContinueOp(swap ? Any[d, c] : Any[c, d])
+        outer.terminator = S.BreakOp(Any[a, b])
+        entry.terminator = Core.ReturnNode(nothing)
+        D._capture_invariant_args!(sci, true)
+        kept = swap || output
+        @test length(op.init_values) == length(inner.args) ==
+              length(inner.terminator.values) == (kept ? 2 : 0)
+        @test D._count_uses(inner, D._barg_key(a.id)) == (kept ? 0 : 1)
+    end
+end
+
+@inline function step!(v, u)
+    n = length(u)
+    α = 0.1
+    β = 0.01
+    @inbounds for i in 1:n
+        im = i == 1 ? n : i - 1
+        ip = i == n ? 1 : i + 1
+        z = u[i]
+        lap = u[im] - 2 * z + u[ip]
+        reaction = z > 0 ? z * (1 - z) : -z * z
+        v[i] = z + α * lap + β * reaction
+    end
+    return nothing
+end
+
+function foo_swap(x, ::Val{NT}) where {NT}
+    u = copy(x)
+    v = similar(x)
+    for k in 1:NT
+        step!(v, u)
+        u, v = v, u
+    end
+    return sum(abs2, u)
+end
+
+@testset "Alternating stencil buffers with a reused gradient plan" begin
+    x = sin.(1.0:17.0)
+    for nt in (Val(0), Val(1), Val(2), Val(3), Val(16), Val(101))
+        f = y -> foo_swap(y, nt)
+        for backend in (AutoIRDiff(), AutoIRDiffForward())
+            prep = DI.prepare_gradient(f, backend, x)
+            for y in (x, -x, copy(x))
+                expected = ForwardDiff.gradient(f, y)
+                value, grad = DI.value_and_gradient(f, prep, backend, y)
+                @test value ≈ f(y)
+                @test grad ≈ expected
+            end
+        end
     end
 end
 end

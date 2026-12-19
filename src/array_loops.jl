@@ -381,3 +381,31 @@ function _count_array_loops!(sci::StructuredIRCode, block::Block)::Bool
     end
     return changed
 end
+
+# A counted inner loop may thread outer buffers through every iteration,
+# unchanged. Their contents can change, but their identities cannot. When
+# there are no loop results, capture the outer bindings directly.
+function _capture_invariant_args!(sci::StructuredIRCode, verify::Bool)
+    changed = Ref(false)
+    IRStructurizer.walk(sci) do inst, _
+        op = _statement(inst)
+        op isa ForOp && !isempty(op.init_values) && _result_type(inst).type === Tuple{} ||
+            return
+        cs = carries(op)
+        length(cs.terminators) == 1 || return
+        term = only(cs.terminators)
+        term isa ContinueOp && length(term.values) == length(cs) || return
+        for c in cs
+            arg, src = body_arg(c), Operand(init_value(c))
+            _raw(src) isa BlockArgument && _barg_type(src).type === arg.type || return
+            _ir_key(Operand(term_value(c, term))) === _barg_key(arg.id) || return
+        end
+        for c in cs
+            _count_uses!(op.body, _barg_key(body_arg(c).id), Operand(init_value(c)), true)
+        end
+        filter!(_ -> false, cs)
+        changed[] = true
+    end
+    changed[] && verify && _verify_structured_ir(sci)
+    return nothing
+end

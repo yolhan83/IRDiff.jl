@@ -90,6 +90,12 @@ end
 Base.haskey(m::TypeMap, i::Int) = haskey(m.refs, i)
 Base.keys(m::TypeMap) = keys(m.refs)
 
+function _collect_ssa_types(sci::StructuredIRCode)
+    types = TypeMap()
+    _collect_ssa_types!(types, sci.entry)
+    return types
+end
+
 # A place (slot of the tape, position in a list) with its type
 struct TypedIndex
     index::Int

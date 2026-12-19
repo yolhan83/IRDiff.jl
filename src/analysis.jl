@@ -393,20 +393,24 @@ function _merge_roots!(
     return changed
 end
 
-function _set_ssa_roots!(
+function _set_ssa_roots!(w::_AnalysisWork,
         ssa_roots::Dict{Int,Vector{IRKey}}, idx::Int,
         roots::Union{Tuple{},Tuple{IRKey},Vector{IRKey}})::Bool
     isempty(roots) && return false
     cur = get!(Vector{IRKey}, ssa_roots, idx)
-    return _merge_roots!(cur, roots)
+    _merge_roots!(cur, roots) || return false
+    _notify!(w, w.index.users, _ssa_key(idx))
+    return true
 end
 
-function _set_ba_roots!(
+function _set_ba_roots!(w::_AnalysisWork,
         ba_roots::Dict{Int,Vector{IRKey}}, id::Int,
         roots::Union{Tuple{},Tuple{IRKey},Vector{IRKey}})::Bool
     isempty(roots) && return false
     cur = get!(Vector{IRKey}, ba_roots, id)
-    return _merge_roots!(cur, roots)
+    _merge_roots!(cur, roots) || return false
+    _notify!(w, w.index.users, _barg_key(id))
+    return true
 end
 
 # A struct or tuple gives access to the memory of its fields
@@ -423,9 +427,7 @@ function _container_roots(
 end
 
 # SSA values and arguments which are, or contain, arrays or mutable structs
-function _collect_memory_ssas(block::Block)::Set{Int}
-    types = TypeMap()
-    _collect_ssa_types!(types, block)
+function _collect_memory_ssas(types::TypeMap)::Set{Int}
     return Set{Int}(id for id in keys(types) if _holds_memory(TypeRef(types[id])))
 end
 function _collect_memory_args(argtypes::Vector{Any})::Set{Int}
@@ -441,7 +443,7 @@ function _may_hold_memory(v::Operand, memory_ssas::Set{Int}, memory_args::Set{In
 end
 
 function _build_root_map!(
-        block::Block,
+        w::_AnalysisWork, block::Union{Block,Instruction},
         dead_throw_ssas::Set{Int},
         ssa_roots::Dict{Int,Vector{IRKey}},
         ba_roots::Dict{Int,Vector{IRKey}},
@@ -449,17 +451,18 @@ function _build_root_map!(
         memory_ssas::Set{Int},
         memory_args::Set{Int},
         returned_args::Dict{Int,Vector{Operand}}
-)::Bool
-    changed = false
-    for inst in instructions(block)
+)
+    for inst in (block isa Block ? instructions(block) : (block,))
         idx = inst.ssa_idx
+        push!(w.ready, idx)
+        changed = false
         idx in dead_throw_ssas && continue
         stmt = _statement(inst)
         if stmt isa IfOp
-            changed |= _build_root_map!(
+            block isa Block && _build_root_map!(w,
                 stmt.then_region, dead_throw_ssas, ssa_roots, ba_roots,
                 cf_output_roots, memory_ssas, memory_args, returned_args)
-            changed |= _build_root_map!(
+            block isa Block && _build_root_map!(w,
                 stmt.else_region, dead_throw_ssas, ssa_roots, ba_roots,
                 cf_output_roots, memory_ssas, memory_args, returned_args)
             then_yield = YieldOp[]
@@ -491,30 +494,30 @@ function _build_root_map!(
         elseif stmt isa Union{ForOp,WhileOp,LoopOp}
             cs = carries(stmt)
             for c in cs
-                changed |= _set_ba_roots!(ba_roots, body_arg(c).id,
+                _set_ba_roots!(w, ba_roots, body_arg(c).id,
                     _get_roots(Operand(init_value(c)), ssa_roots, ba_roots))
             end
             if stmt isa WhileOp
-                changed |= _build_root_map!(
+                block isa Block && _build_root_map!(w,
                     stmt.before, dead_throw_ssas, ssa_roots, ba_roots,
                     cf_output_roots, memory_ssas, memory_args, returned_args)
                 cond = stmt.before.terminator
                 if cond isa ConditionOp
                     for k in 1:min(length(cs), length(stmt.after.args), length(cond.args))
-                        changed |= _set_ba_roots!(
+                        _set_ba_roots!(w,
                             ba_roots, after_arg(cs[k]).id,
                             _get_roots(Operand(cond.args[k]), ssa_roots, ba_roots))
                     end
                 end
             end
             body = stmt isa WhileOp ? stmt.after : stmt.body
-            changed |= _build_root_map!(
+            block isa Block && _build_root_map!(w,
                 body, dead_throw_ssas, ssa_roots, ba_roots,
                 cf_output_roots, memory_ssas, memory_args, returned_args)
             for t in cs.terminators
                 (t isa ContinueOp || (stmt isa WhileOp && t isa YieldOp)) || continue
                 for k in 1:min(length(cs), length(t.values))
-                    changed |= _set_ba_roots!(ba_roots, body_arg(cs[k]).id,
+                    _set_ba_roots!(w, ba_roots, body_arg(cs[k]).id,
                         _get_roots(Operand(term_value(cs[k], t)),
                             ssa_roots, ba_roots))
                 end
@@ -551,14 +554,14 @@ function _build_root_map!(
                 end
             end
         elseif stmt isa PiNode
-            changed |= _set_ssa_roots!(
+            _set_ssa_roots!(w,
                 ssa_roots, idx, _get_roots(Operand(stmt.val), ssa_roots, ba_roots))
         elseif stmt isa Operand && _is_ref(stmt)
-            changed |= _set_ssa_roots!(
+            _set_ssa_roots!(w,
                 ssa_roots, idx, _get_roots(stmt, ssa_roots, ba_roots))
         else
             if stmt isa Expr && stmt.head === :new && idx in memory_ssas
-                changed |= _set_ssa_roots!(
+                _set_ssa_roots!(w,
                     ssa_roots, idx,
                     _container_roots(
                         idx, _operands(stmt.args[2:length(stmt.args)]),
@@ -567,7 +570,7 @@ function _build_root_map!(
             end
             if haskey(returned_args, idx)
                 # The result may be the memory of some arguments
-                changed |= _set_ssa_roots!(ssa_roots,
+                _set_ssa_roots!(w, ssa_roots,
                     idx,
                     _container_roots(
                         idx, returned_args[idx], ssa_roots, ba_roots,
@@ -580,7 +583,7 @@ function _build_root_map!(
                     _is_dict_read(callee)) &&
                    idx in memory_ssas
                     # Element of an array of arrays
-                    changed |= _set_ssa_roots!(
+                    _set_ssa_roots!(w,
                         ssa_roots, idx, _get_roots(args[1], ssa_roots, ba_roots))
                 elseif (callee.f === Base.setindex! || callee.f === Core.memoryrefset! ||
                         callee.f === _push! || callee.f === _dict_set! ||
@@ -592,11 +595,11 @@ function _build_root_map!(
                     target_roots = _roots_vec(_get_roots(args[1], ssa_roots, ba_roots))
                     for r in target_roots
                         if _is_ssa_key(r)
-                            changed |= _set_ssa_roots!(ssa_roots, r.id, (r,))
-                            changed |= _set_ssa_roots!(ssa_roots, r.id, stored)
+                            _set_ssa_roots!(w, ssa_roots, r.id, (r,))
+                            _set_ssa_roots!(w, ssa_roots, r.id, stored)
                         end
                     end
-                    callee.f === Base.setindex! && (changed |= _set_ssa_roots!(
+                    callee.f === Base.setindex! && (_set_ssa_roots!(w,
                         ssa_roots, idx, _get_roots(args[1], ssa_roots, ba_roots)))
                 elseif (callee.f === Core.getfield || callee.f === Base.getfield) &&
                        length(args) >= 2
@@ -606,21 +609,21 @@ function _build_root_map!(
                        _raw(fld) isa Int
                         outs = cf_output_roots[_id(obj)]
                         if 1 <= _int(fld) <= length(outs)
-                            changed |= _set_ssa_roots!(ssa_roots, idx, outs[_int(fld)])
+                            _set_ssa_roots!(w, ssa_roots, idx, outs[_int(fld)])
                         end
                     elseif _is_alias_call(callee, args) ||
                            (idx in memory_ssas &&
                             _may_hold_memory(obj, memory_ssas, memory_args))
-                        changed |= _set_ssa_roots!(
+                        _set_ssa_roots!(w,
                             ssa_roots, idx, _get_roots(obj, ssa_roots, ba_roots))
                     end
                 elseif callee.f === Core.tuple && idx in memory_ssas
-                    changed |= _set_ssa_roots!(
+                    _set_ssa_roots!(w,
                         ssa_roots, idx,
                         _container_roots(
                             idx, args, ssa_roots, ba_roots, memory_ssas, memory_args))
                 elseif _is_alias_call(callee, args) && !isempty(args)
-                    changed |= _set_ssa_roots!(
+                    _set_ssa_roots!(w,
                         ssa_roots, idx, _get_roots(args[1], ssa_roots, ba_roots))
                 elseif (let (is_m, kind) = _is_mutating_call(callee)
                     is_m && !isempty(args)
@@ -630,14 +633,15 @@ function _build_root_map!(
                     if kind in (:setindex!, :copyto!, :fill!, :mul!, :materialize!,
                         :lmul!, :rmul!, :axpy!, :axpby!)
                         target, _ = _mutating_target_and_sources(kind, args)
-                        _raw(target) !== nothing && (changed |= _set_ssa_roots!(
+                        _raw(target) !== nothing && (_set_ssa_roots!(w,
                             ssa_roots, idx, _get_roots(target, ssa_roots, ba_roots)))
                     end
                 end
             end
         end
+        changed && _notify!(w, w.index.users, _ssa_key(idx))
     end
-    return changed
+    return nothing
 end
 
 function _collect_yields!(out::Vector{YieldOp}, block::Block)
@@ -715,11 +719,13 @@ function _set_ssa_act!(ssa_acts::Dict{Int,ActivityKind}, idx::Int, act::Activity
     return false
 end
 
-function _set_ba_act!(ba_acts::Dict{Int,ActivityKind}, id::Int, act::ActivityKind)::Bool
+function _set_ba_act!(
+        w::_AnalysisWork, ba_acts::Dict{Int,ActivityKind}, id::Int, act::ActivityKind)::Bool
     old = get(ba_acts, id, ACT_CONST)
     nxt = join_activity(old, act)
     if nxt != old
         ba_acts[id] = nxt
+        _notify!(w, w.index.users, _barg_key(id))
         return true
     elseif !haskey(ba_acts, id)
         ba_acts[id] = nxt
@@ -727,12 +733,14 @@ function _set_ba_act!(ba_acts::Dict{Int,ActivityKind}, id::Int, act::ActivityKin
     return false
 end
 
-function _set_root_act!(
+function _set_root_act!(w::_AnalysisWork,
         root_acts::Dict{IRKey,ActivityKind}, r::IRKey, act::ActivityKind)::Bool
     old = get(root_acts, r, ACT_CONST)
     nxt = join_activity(old, act)
     if nxt != old
         root_acts[r] = nxt
+        _notify!(w, w.readers, r)
+        _is_ssa_key(r) && _enqueue!(w, r.id)
         return true
     end
     return false
@@ -750,7 +758,7 @@ function _any_root_active(
 end
 
 function _forward_block!(
-        block::Block,
+        w::_AnalysisWork, block::Union{Block,Instruction},
         arg_acts::Vector{ActivityKind},
         ssa_acts::Dict{Int,ActivityKind},
         ba_acts::Dict{Int,ActivityKind},
@@ -761,10 +769,11 @@ function _forward_block!(
         dead_throw_ssas::Set{Int},
         numbers::TypeRef,
         mutated_args::Dict{Int,Vector{Operand}}
-)::Bool
-    changed = false
-    for inst in instructions(block)
+)
+    for inst in (block isa Block ? instructions(block) : (block,))
         idx = inst.ssa_idx
+        push!(w.ready, idx)
+        changed = false
         if idx in dead_throw_ssas
             if !haskey(ssa_acts, idx)
                 ssa_acts[idx] = ACT_CONST
@@ -776,10 +785,10 @@ function _forward_block!(
         type_act = _type_activity(typ, numbers)
 
         if stmt isa IfOp
-            changed |= _forward_block!(
+            block isa Block && _forward_block!(w,
                 stmt.then_region, arg_acts, ssa_acts, ba_acts, root_acts,
                 cf_output_acts, ssa_roots, ba_roots, dead_throw_ssas, numbers, mutated_args)
-            changed |= _forward_block!(
+            block isa Block && _forward_block!(w,
                 stmt.else_region, arg_acts, ssa_acts, ba_acts, root_acts,
                 cf_output_acts, ssa_roots, ba_roots, dead_throw_ssas, numbers, mutated_args)
             then_yield = YieldOp[]
@@ -798,20 +807,14 @@ function _forward_block!(
                 for k in 1:min(n_out, length(y.values))
                     y.values[k] isa Undef && continue
                     a = _val_activity(Operand(y.values[k]), arg_acts, ssa_acts, ba_acts)
-                    if a != outs[k]
-                        outs[k] = join_activity(outs[k], a)
-                        changed = true
-                    end
+                    changed |= _join_output!(outs, k, a)
                 end
             end
             for y in else_yield
                 for k in 1:min(n_out, length(y.values))
                     y.values[k] isa Undef && continue
                     a = _val_activity(Operand(y.values[k]), arg_acts, ssa_acts, ba_acts)
-                    if a != outs[k]
-                        outs[k] = join_activity(outs[k], a)
-                        changed = true
-                    end
+                    changed |= _join_output!(outs, k, a)
                 end
             end
             joined = isempty(outs) ? ACT_CONST : reduce(join_activity, outs)
@@ -820,14 +823,14 @@ function _forward_block!(
         elseif stmt isa Union{ForOp,WhileOp,LoopOp}
             cs = carries(stmt)
             if stmt isa ForOp
-                changed |= _set_ba_act!(ba_acts, stmt.iv_arg.id, ACT_CONST)
+                _set_ba_act!(w, ba_acts, stmt.iv_arg.id, ACT_CONST)
             end
             for c in cs
                 init_a = _val_activity(Operand(init_value(c)), arg_acts, ssa_acts, ba_acts)
-                changed |= _set_ba_act!(ba_acts, body_arg(c).id, init_a)
+                _set_ba_act!(w, ba_acts, body_arg(c).id, init_a)
             end
             if stmt isa WhileOp
-                changed |= _forward_block!(
+                block isa Block && _forward_block!(w,
                     stmt.before, arg_acts, ssa_acts, ba_acts, root_acts,
                     cf_output_acts, ssa_roots, ba_roots, dead_throw_ssas, numbers, mutated_args)
                 cond_term = stmt.before.terminator
@@ -836,19 +839,20 @@ function _forward_block!(
                         length(cs), length(stmt.after.args), length(cond_term.args))
                         ca = _val_activity(Operand(term_value(cs[k], cond_term)),
                             arg_acts, ssa_acts, ba_acts)
-                        changed |= _set_ba_act!(ba_acts, after_arg(cs[k]).id, ca)
+                        _set_ba_act!(w, ba_acts, after_arg(cs[k]).id, ca)
                     end
                 end
             end
             body = stmt isa WhileOp ? stmt.after : stmt.body
-            changed |= _forward_block!(body, arg_acts, ssa_acts, ba_acts, root_acts,
-                cf_output_acts, ssa_roots, ba_roots, dead_throw_ssas, numbers, mutated_args)
+            block isa Block &&
+                _forward_block!(w, body, arg_acts, ssa_acts, ba_acts, root_acts,
+                    cf_output_acts, ssa_roots, ba_roots, dead_throw_ssas, numbers, mutated_args)
             for t in cs.terminators
                 (t isa ContinueOp || (stmt isa WhileOp && t isa YieldOp)) || continue
                 for k in 1:min(length(cs), length(t.values))
                     ca = _val_activity(
                         Operand(term_value(cs[k], t)), arg_acts, ssa_acts, ba_acts)
-                    changed |= _set_ba_act!(ba_acts, body_arg(cs[k]).id, ca)
+                    _set_ba_act!(w, ba_acts, body_arg(cs[k]).id, ca)
                 end
             end
             if stmt isa ForOp
@@ -914,7 +918,7 @@ function _forward_block!(
                     end
                     if src_active
                         for target in targets, r in _get_roots(target, ssa_roots, ba_roots)
-                            changed |= _set_root_act!(root_acts, r, ACT_DUPLICATED)
+                            _set_root_act!(w, root_acts, r, ACT_DUPLICATED)
                         end
                     end
                     # Result of mutating call
@@ -1057,13 +1061,14 @@ function _forward_block!(
         else
             changed |= _set_ssa_act!(ssa_acts, idx, ACT_CONST)
         end
+        changed && _notify!(w, w.index.users, _ssa_key(idx))
     end
-    return changed
+    return nothing
 end
 
 # --- Backward usefulness pass ---
 
-function _mark_val_useful!(
+function _mark_val_useful!(w::_AnalysisWork,
         val::Operand,
         arg_acts::Vector{ActivityKind},
         ssa_acts::Dict{Int,ActivityKind},
@@ -1073,53 +1078,37 @@ function _mark_val_useful!(
         useful_ssas::Set{Int},
         useful_bas::Set{Int},
         useful_roots::Set{IRKey}
-)::Bool
-    changed = false
+)
     if _raw(val) isa PiNode
-        return _mark_val_useful!(_pi_val(val), arg_acts, ssa_acts, ba_acts, ssa_roots,
+        return _mark_val_useful!(w, _pi_val(val), arg_acts, ssa_acts, ba_acts, ssa_roots,
             ba_roots, useful_ssas, useful_bas, useful_roots)
     end
     act = _val_activity(val, arg_acts, ssa_acts, ba_acts)
-    act == ACT_CONST && return false
+    act == ACT_CONST && return nothing
     if _raw(val) isa SSAValue
-        if !(_id(val) in useful_ssas)
-            push!(useful_ssas, _id(val))
-            changed = true
+        id = _id(val)
+        # A projection must not narrow a previous demand for the entire tuple.
+        if !(id in w.whole)
+            push!(w.whole, id)
+            push!(useful_ssas, id)
+            _needed!(w, _ssa_key(id))
         end
-        if act == ACT_DUPLICATED || act == ACT_MIXED
-            for r in _get_roots(val, ssa_roots, ba_roots)
-                if !(r in useful_roots)
-                    push!(useful_roots, r)
-                    changed = true
-                end
-            end
-        end
-    elseif _raw(val) isa BlockArgument
-        if !(_id(val) in useful_bas)
-            push!(useful_bas, _id(val))
-            changed = true
-        end
-        if act == ACT_DUPLICATED || act == ACT_MIXED
-            for r in _get_roots(val, ssa_roots, ba_roots)
-                if !(r in useful_roots)
-                    push!(useful_roots, r)
-                    changed = true
-                end
-            end
-        end
-    elseif _raw(val) isa Argument
-        if act == ACT_DUPLICATED || act == ACT_MIXED
-            rk = _arg_key(_id(val))
-            if !(rk in useful_roots)
-                push!(useful_roots, rk)
-                changed = true
+    elseif _raw(val) isa BlockArgument && !(_id(val) in useful_bas)
+        push!(useful_bas, _id(val))
+        _needed!(w, _barg_key(_id(val)))
+    end
+    if act == ACT_DUPLICATED || act == ACT_MIXED
+        for r in _get_roots(val, ssa_roots, ba_roots)
+            if !(r in useful_roots)
+                push!(useful_roots, r)
+                _notify!(w, w.writers, r)
             end
         end
     end
-    return changed
+    return nothing
 end
 
-function _seed_backward_returns!(
+function _seed_backward_returns!(w::_AnalysisWork,
         block::Block,
         arg_acts::Vector{ActivityKind},
         ssa_acts::Dict{Int,ActivityKind},
@@ -1136,7 +1125,7 @@ function _seed_backward_returns!(
         a = _val_activity(Operand(term.val), arg_acts, ssa_acts, ba_acts)
         ret_act = join_activity(ret_act, a)
         if a != ACT_CONST
-            _mark_val_useful!(Operand(term.val), arg_acts, ssa_acts, ba_acts, ssa_roots,
+            _mark_val_useful!(w, Operand(term.val), arg_acts, ssa_acts, ba_acts, ssa_roots,
                 ba_roots, useful_ssas, useful_bas, useful_roots)
         end
     end
@@ -1145,7 +1134,7 @@ function _seed_backward_returns!(
         if stmt isa ControlFlowOp
             for b in _child_blocks(stmt)
                 ret_act = join_activity(ret_act,
-                    _seed_backward_returns!(b, arg_acts, ssa_acts, ba_acts, ssa_roots,
+                    _seed_backward_returns!(w, b, arg_acts, ssa_acts, ba_acts, ssa_roots,
                         ba_roots, useful_ssas, useful_bas, useful_roots))
             end
         end
@@ -1154,7 +1143,7 @@ function _seed_backward_returns!(
 end
 
 function _backward_block!(
-        block::Block,
+        w::_AnalysisWork, block::Union{Block,Instruction},
         arg_acts::Vector{ActivityKind},
         ssa_acts::Dict{Int,ActivityKind},
         ba_acts::Dict{Int,ActivityKind},
@@ -1166,16 +1155,16 @@ function _backward_block!(
         useful_cf_fields::Dict{Int,Set{Int}},
         dead_throw_ssas::Set{Int},
         mutated_args::Dict{Int,Vector{Operand}}
-)::Bool
-    changed = false
-    insts = collect(instructions(block))
+)
+    insts = block isa Block ? collect(instructions(block)) : (block,)
 
     for inst in Iterators.reverse(insts)
         idx, stmt = inst.ssa_idx, _statement(inst)
+        push!(w.ready, idx)
         idx in dead_throw_ssas && continue
 
         if stmt isa IfOp
-            if_useful = idx in useful_ssas
+            if_useful = idx in w.whole
             ufields = get(useful_cf_fields, idx, Set{Int}())
             if if_useful || !isempty(ufields)
                 yields = YieldOp[]
@@ -1183,33 +1172,35 @@ function _backward_block!(
                 _collect_yields!(yields, stmt.else_region)
                 for y in yields
                     for k in 1:length(y.values)
-                        if (if_useful && isempty(ufields)) || (k in ufields)
+                        if if_useful || k in ufields
                             y.values[k] isa Undef && continue
-                            changed |= _mark_val_useful!(
+                            _mark_val_useful!(w,
                                 Operand(y.values[k]), arg_acts, ssa_acts, ba_acts, ssa_roots,
                                 ba_roots, useful_ssas, useful_bas, useful_roots)
                         end
                     end
                 end
             end
-            changed |= _backward_block!(
+            block isa Block && _backward_block!(w,
                 stmt.then_region, arg_acts, ssa_acts, ba_acts, ssa_roots, ba_roots,
-                useful_ssas, useful_bas, useful_roots, useful_cf_fields, dead_throw_ssas, mutated_args)
-            changed |= _backward_block!(
+                useful_ssas, useful_bas, useful_roots, useful_cf_fields,
+                dead_throw_ssas, mutated_args)
+            block isa Block && _backward_block!(w,
                 stmt.else_region, arg_acts, ssa_acts, ba_acts, ssa_roots, ba_roots,
-                useful_ssas, useful_bas, useful_roots, useful_cf_fields, dead_throw_ssas, mutated_args)
+                useful_ssas, useful_bas, useful_roots, useful_cf_fields,
+                dead_throw_ssas, mutated_args)
 
         elseif stmt isa Union{ForOp,WhileOp,LoopOp}
             cs = carries(stmt)
             ufields = get(useful_cf_fields, idx, Set{Int}())
-            all_fields = idx in useful_ssas && isempty(ufields)
+            all_fields = idx in w.whole
             if stmt isa ForOp
                 for (k, c) in enumerate(cs)
                     (all_fields || k in ufields) || continue
                     id = body_arg(c).id
                     if get(ba_acts, id, ACT_CONST) != ACT_CONST && !(id in useful_bas)
                         push!(useful_bas, id)
-                        changed = true
+                        _needed!(w, _barg_key(id))
                     end
                 end
             elseif stmt isa WhileOp
@@ -1219,7 +1210,7 @@ function _backward_block!(
                         after_needed = k <= length(stmt.after.args) &&
                                        after_arg(cs[k]).id in useful_bas
                         (all_fields || k in ufields || after_needed) || continue
-                        changed |= _mark_val_useful!(
+                        _mark_val_useful!(w,
                             Operand(cond_term.args[k]), arg_acts, ssa_acts, ba_acts,
                             ssa_roots, ba_roots, useful_ssas, useful_bas, useful_roots)
                     end
@@ -1229,7 +1220,7 @@ function _backward_block!(
                     t isa BreakOp || continue
                     for k in eachindex(t.values)
                         (all_fields || k in ufields) || continue
-                        changed |= _mark_val_useful!(
+                        _mark_val_useful!(w,
                             Operand(t.values[k]), arg_acts, ssa_acts, ba_acts,
                             ssa_roots, ba_roots, useful_ssas, useful_bas, useful_roots)
                     end
@@ -1239,31 +1230,32 @@ function _backward_block!(
                 (t isa ContinueOp || (stmt isa WhileOp && t isa YieldOp)) || continue
                 for k in 1:min(length(cs), length(t.values))
                     body_arg(cs[k]).id in useful_bas || continue
-                    changed |= _mark_val_useful!(
+                    _mark_val_useful!(w,
                         Operand(term_value(cs[k], t)), arg_acts, ssa_acts, ba_acts,
                         ssa_roots, ba_roots, useful_ssas, useful_bas, useful_roots)
                 end
             end
             body = stmt isa WhileOp ? stmt.after : stmt.body
-            changed |= _backward_block!(
+            block isa Block && _backward_block!(w,
                 body, arg_acts, ssa_acts, ba_acts, ssa_roots, ba_roots, useful_ssas,
                 useful_bas, useful_roots, useful_cf_fields, dead_throw_ssas, mutated_args)
             if stmt isa WhileOp
-                changed |= _backward_block!(
+                block isa Block && _backward_block!(w,
                     stmt.before, arg_acts, ssa_acts, ba_acts, ssa_roots, ba_roots,
                     useful_ssas, useful_bas, useful_roots, useful_cf_fields,
                     dead_throw_ssas, mutated_args)
             end
             for c in cs
                 body_arg(c).id in useful_bas || continue
-                changed |= _mark_val_useful!(
+                _mark_val_useful!(w,
                     Operand(init_value(c)), arg_acts, ssa_acts, ba_acts,
                     ssa_roots, ba_roots, useful_ssas, useful_bas, useful_roots)
             end
 
         else
             callee, args = extract_call_target(stmt)
-            is_mut, mut_kind, targets, sources = callee.f !== nothing ?
+            is_mut, mut_kind, targets, sources = (callee.f !== nothing ||
+                                                  haskey(mutated_args, idx)) ?
                                                  _mutation(
                 callee, args, idx, mutated_args) :
                                                  (false, :none, Operand[], Operand[])
@@ -1285,10 +1277,10 @@ function _backward_block!(
                 if target_useful
                     if !(idx in useful_ssas)
                         push!(useful_ssas, idx)
-                        changed = true
+                        _needed!(w, _ssa_key(idx))
                     end
                     for s in vcat(targets, sources)
-                        changed |= _mark_val_useful!(
+                        _mark_val_useful!(w,
                             s, arg_acts, ssa_acts, ba_acts, ssa_roots,
                             ba_roots, useful_ssas, useful_bas, useful_roots)
                     end
@@ -1297,11 +1289,11 @@ function _backward_block!(
 
             if idx in useful_ssas
                 if stmt isa PiNode
-                    changed |= _mark_val_useful!(
+                    _mark_val_useful!(w,
                         Operand(stmt.val), arg_acts, ssa_acts, ba_acts, ssa_roots,
                         ba_roots, useful_ssas, useful_bas, useful_roots)
                 elseif stmt isa Operand && _is_ref(stmt)
-                    changed |= _mark_val_useful!(
+                    _mark_val_useful!(w,
                         stmt, arg_acts, ssa_acts, ba_acts, ssa_roots,
                         ba_roots, useful_ssas, useful_bas, useful_roots)
                 elseif stmt isa Expr
@@ -1314,34 +1306,34 @@ function _backward_block!(
                                get(ssa_acts, _id(obj), ACT_CONST) != ACT_CONST
                                 if !(_id(obj) in useful_ssas)
                                     push!(useful_ssas, _id(obj))
-                                    changed = true
+                                    _needed!(w, _ssa_key(_id(obj)))
                                 end
                                 fields = get!(Set{Int}, useful_cf_fields, _id(obj))
                                 if !(_int(fld) in fields)
                                     push!(fields, _int(fld))
-                                    changed = true
+                                    _needed!(w, _ssa_key(_id(obj)))
                                 end
                             else
-                                changed |= _mark_val_useful!(
+                                _mark_val_useful!(w,
                                     obj, arg_acts, ssa_acts, ba_acts, ssa_roots,
                                     ba_roots, useful_ssas, useful_bas, useful_roots)
                             end
                         else
                             for a in args
-                                changed |= _mark_val_useful!(
+                                _mark_val_useful!(w,
                                     a, arg_acts, ssa_acts, ba_acts, ssa_roots,
                                     ba_roots, useful_ssas, useful_bas, useful_roots)
                             end
                         end
                     elseif stmt.head === :new || stmt.head === :splatnew
                         for k in 2:length(stmt.args)
-                            changed |= _mark_val_useful!(
+                            _mark_val_useful!(w,
                                 Operand(stmt.args[k]), arg_acts, ssa_acts, ba_acts, ssa_roots,
                                 ba_roots, useful_ssas, useful_bas, useful_roots)
                         end
                     else
                         for a in _operands(stmt.args)
-                            changed |= _mark_val_useful!(
+                            _mark_val_useful!(w,
                                 a, arg_acts, ssa_acts, ba_acts, ssa_roots,
                                 ba_roots, useful_ssas, useful_bas, useful_roots)
                         end
@@ -1350,7 +1342,7 @@ function _backward_block!(
             end
         end
     end
-    return changed
+    return nothing
 end
 
 function _downgrade_unuseful!(
@@ -2034,7 +2026,7 @@ function analyze_structured_ir(
         @nospecialize(numbers::Type) = Union{};
         mutated_args::Dict{Int,Vector{Operand}} = Dict{Int,Vector{Operand}}(),
         returned_args::Dict{Int,Vector{Operand}} = Dict{Int,Vector{Operand}}(),
-        aliased::Bool = false
+        aliased::Bool = false, index::_AnalysisIndex = _analysis_index(sci)
 )::AnalysisResult
     n_args = max(length(arg_activities), length(sci.argtypes))
     arg_acts = Vector{ActivityKind}(undef, n_args)
@@ -2050,16 +2042,18 @@ function analyze_structured_ir(
     ssa_roots = Dict{Int,Vector{IRKey}}()
     ba_roots = Dict{Int,Vector{IRKey}}()
     cf_output_roots = Dict{Int,Vector{Vector{IRKey}}}()
-    memory_ssas = _collect_memory_ssas(sci.entry)
-    memory_args = _collect_memory_args(sci.argtypes)
-    for _ in 1:32
-        _build_root_map!(
-            sci.entry, dead_throw_ssas, ssa_roots, ba_roots,
-            cf_output_roots, memory_ssas, memory_args, returned_args) ||
-            break
+    w = _AnalysisWork(index)
+    for effects in (returned_args, mutated_args), (id, values) in effects, v in values
+        _depend!(index.users, v, id)
     end
+    memory_ssas = _collect_memory_ssas(index.types)
+    memory_args = _collect_memory_args(sci.argtypes)
+    _solve!(_build_root_map!, w,
+        sci.entry, dead_throw_ssas, ssa_roots, ba_roots,
+        cf_output_roots, memory_ssas, memory_args, returned_args)
 
     # Pass 2a: Forward activity fixpoint
+    _memory_dependencies!(w, sci, ssa_roots, ba_roots, mutated_args)
     ssa_acts = Dict{Int,ActivityKind}()
     ba_acts = Dict{Int,ActivityKind}()
     root_acts = Dict{IRKey,ActivityKind}()
@@ -2069,12 +2063,9 @@ function analyze_structured_ir(
             root_acts[_arg_key(k)] = arg_acts[k]
         end
     end
-    for _ in 1:64
-        _forward_block!(
-            sci.entry, arg_acts, ssa_acts, ba_acts, root_acts,
-            cf_output_acts, ssa_roots, ba_roots, dead_throw_ssas, TypeRef(numbers), mutated_args) ||
-            break
-    end
+    _solve!(_forward_block!, w,
+        sci.entry, arg_acts, ssa_acts, ba_acts, root_acts,
+        cf_output_acts, ssa_roots, ba_roots, dead_throw_ssas, TypeRef(numbers), mutated_args)
 
     # Pass 2b: Backward usefulness fixpoint
     useful_ssas = Set{Int}()
@@ -2086,16 +2077,13 @@ function analyze_structured_ir(
             push!(useful_roots, _arg_key(k))
         end
     end
-    ret_activity = _seed_backward_returns!(
+    ret_activity = _seed_backward_returns!(w,
         sci.entry, arg_acts, ssa_acts, ba_acts,
         ssa_roots, ba_roots, useful_ssas, useful_bas, useful_roots
     )
-    for _ in 1:64
-        _backward_block!(
-            sci.entry, arg_acts, ssa_acts, ba_acts, ssa_roots, ba_roots,
-            useful_ssas, useful_bas, useful_roots, useful_cf_fields, dead_throw_ssas, mutated_args) ||
-            break
-    end
+    _solve!(_backward_block!, w,
+        sci.entry, arg_acts, ssa_acts, ba_acts, ssa_roots, ba_roots,
+        useful_ssas, useful_bas, useful_roots, useful_cf_fields, dead_throw_ssas, mutated_args)
     _downgrade_unuseful!(
         ssa_acts, ba_acts, ssa_roots, ba_roots, useful_ssas, useful_bas, useful_roots)
 
