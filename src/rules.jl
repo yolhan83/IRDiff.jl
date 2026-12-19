@@ -290,10 +290,11 @@ end
 
 # Positional method lookup also finds rules that cannot take the supplied keywords.
 function _accepts_keywords(m::Method, kw::TypeRef)::Bool
+    K = kw.type::DataType
     names = Base.kwarg_decl(m)
     any(name -> endswith(String(name), "..."), names) && return true
-    for i in 1:fieldcount(kw.type)
-        fieldname(kw.type, i) in names || return false
+    for i in 1:fieldcount(K)
+        fieldname(K, i) in names || return false
     end
     return true
 end
