@@ -242,6 +242,33 @@ end
     end
 end
 
+energy(x) = x[1]^3 + sin(x[1] * x[2]) + x[2]^4 + exp(x[3] * x[4])
+flat(y::Number) = [y]
+flat(y::AbstractArray) = vec(y)
+flat(y::Tuple) = vcat(map(flat, y)...)
+scalarize(y::Number) = y
+scalarize(y::AbstractArray) = sum(i * y[i] for i in eachindex(y))
+forward_layer(f, dirs) = x -> flat(DI.pushforward(f, F, x, dirs))
+function reverse_layer(f)
+    g(x) = scalarize(f(x))
+    return x -> DI.gradient(g, R, x)
+end
+
+@testset "Flattened forward layers over a wrapped gradient" begin
+    x = [0.5, -0.7, 0.9, 1.1]
+    u, v, w = [1.0, 2.0, -1.0, 0.3], [2.0, 3.0, 0.4, -0.8], [-0.4, 0.6, 1.2, 0.7]
+    g = reverse_layer(energy)
+    third(z, a, b) = ForwardDiff.gradient(
+        y -> dot(a, ForwardDiff.hessian(energy, y) * b), z)
+    for inner in ((v,), (v, w)), outer in ((u,), (u, v))
+        k = forward_layer(forward_layer(g, inner), outer)
+        for z in (x, -x)
+            expected = reduce(vcat, [third(z, a, b) for a in outer for b in inner])
+            @test k(z) ≈ expected
+        end
+    end
+end
+
 import DifferentiationInterfaceTest as DIT
 @testset "DifferentiationInterfaceTest, second order" begin
     DIT.test_differentiation([R, SecondOrder(R, F)], DIT.default_scenarios();

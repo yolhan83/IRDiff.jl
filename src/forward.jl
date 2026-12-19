@@ -1295,13 +1295,29 @@ function _forward_function!(
         FT = TypeRef(typeof(fn.f))
         args, fargs, ds, argts = args[rest], fargs[rest], ds[rest], argts[rest]
     end
-    tt = TypeRef(Tuple{FT.type,_raw_types(argts)...})
+    # The first argument of a differentiated opaque call is the original
+    # closure. Its type alone cannot identify its source. Use the actual
+    # generated closure and preserve the trailing flag of _ForwardClosure.
+    if FT.type isa DataType && FT.type <: _ForwardClosure && !isempty(argts) &&
+       argts[1].type <: Core.OpaqueClosure
+        FT = TypeRef(_params(FT.type)[1])
+        if fn.f isa _ForwardClosure
+            fn = FuncRef(getfield(fn.f::_ForwardClosure, :oc))
+            fval = Operand(fn.f)
+        else
+            fval = Operand(_emit!(b, block, Expr(:call, Core.getfield, _raw(fval), 1), FT))
+        end
+        return _forward_opaque!(b, e, idx, fn, fval, FT, Operand[args..., Operand(true)],
+            vcat(argts, TypeList[Bool]), Operand[fargs..., Operand(true)],
+            Operand[ds..., Operand(nothing)], typ, block, precision)
+    end
 
     if FT.type isa DataType && FT.type <: Core.OpaqueClosure
         return _forward_opaque!(
             b, e, idx, fn, fval, FT, args, argts, fargs, ds, typ, block, precision)
     end
 
+    tt = TypeRef(Tuple{FT.type,_raw_types(argts)...})
     if fn.f !== Base.Broadcast.materialize && fn.f !== Base.Broadcast.materialize!
         ds = Operand[_raw(ds[i]) !== nothing && _is_lazy_tangent(_emitted_type(b, ds[i])) ?
                      _emit_materialized!(b, block, e, args[i], argts[i], ds[i]) : ds[i]
@@ -2173,9 +2189,13 @@ function _forward_closure_source(@nospecialize(tt), config::IRDiffConfig, world:
     plan = types[1].type <: Core.OpaqueClosure ? nothing :
            get_or_compile_forward_plan(
         Tuple{_raw_types(types[1:n])...}, mask, inner; world = world)
-    (plan === nothing || !(plan.closure isa C.type)) && throw(ArgumentError(
-        "IRDiff reverse mode cannot differentiate this derivative computed by `AutoIRDiffForward`: use \
-        `SecondOrder(AutoIRDiffForward(), AutoIRDiff())`"))
+    if plan === nothing || !(plan.closure isa C.type)
+        config.forward && throw(ArgumentError(
+            "IRDiff forward mode could not recover the inner forward closure from its signature"))
+        throw(ArgumentError(
+            "IRDiff reverse mode cannot differentiate this derivative computed by `AutoIRDiffForward`: use \
+            `SecondOrder(AutoIRDiffForward(), AutoIRDiff())`"))
+    end
     sci = copy(closure_source(_opaque_closure(plan)))
     sci.argtypes[1] = C.type
     resize!(sci.argtypes, 2n + 1)   # without the trailing argument of `_ForwardClosure`
