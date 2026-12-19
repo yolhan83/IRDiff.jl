@@ -242,6 +242,21 @@ EnzymeCore.EnzymeRules.inactive_type(::Type{_AuditInactiveCfg}) = true
         check_both(x -> sum(abs2, reduce(vcat, [x[1:2], x[3:4]])), x4)
         check_both(x -> sum(abs2, stack([x[1:2], x[3:4]])), x4)
 
+        # Keep the loop-carried offset even though it has no derivative.
+        function offset_copy(x)
+            y = zero(x)
+            i = 1
+            for part in (x[1:2], x[3:4])
+                part[1] > 4 && break
+                copyto!(y, i, part)
+                i += length(part)
+            end
+            return sum(abs2, y)
+        end
+        @test DI.gradient(offset_copy, _AUDIT_R, x4) ≈ 2x4
+        @test DI.gradient(offset_copy, _AUDIT_R, [1.0, 2.0, 5.0, 6.0]) ≈
+              [2.0, 4.0, 0.0, 0.0]
+
         # Nested control flow in the dimension error must retain its primal operands.
         @test_throws DimensionMismatch DI.gradient(
             x -> sum(abs2, stack([x[1:1], x[2:3]])), _AUDIT_R, x4)

@@ -1955,7 +1955,12 @@ function _compute_block_primal_needs(
             need_args = act != ACT_CONST || _modifies_memory(ctx, idx, fn)
             if need_args
                 @inline function _record_need!(a::Operand)
-                    if _raw(a) isa SSAValue
+                    # A mutating call may need an inactive loop carry, e.g.
+                    # the destination offset of copyto! inside stack. Only
+                    # counted induction variables are reconstructed in reverse.
+                    if _raw(a) isa BlockArgument && !(_id(a) in ctx.index.ivs)
+                        push!(ctx.analysis.tbr_blockargs, _id(a))
+                    elseif _raw(a) isa SSAValue
                         push!(needed_all, _id(a))
                         if haskey(def_pos, _id(a))
                             last_use[_id(a)] = max(get(last_use, _id(a), 0), pos)
