@@ -398,139 +398,118 @@ function _has_any_undef(block::Block)::Bool
     return false
 end
 
-function _is_maybe_undef(v::Operand, mu::Set{IRKey})::Bool
-    _raw(v) isa Undef && return true
-    _raw(v) isa PiNode && return _is_maybe_undef(_pi_val(v), mu)
-    return _ir_key(v) in mu
+# A region transports each tuple field independently. Field zero denotes an
+# ordinary value. Keep this index local to one snapshot of the structured IR.
+struct _FlowKey
+    value::IRKey
+    field::Int
 end
 
-function _add_mu!(mu::Set{IRKey}, v::IRRef)::Bool
-    k = _ir_key(v)::IRKey
-    k in mu && return false
-    push!(mu, k)
-    return true
+struct _ValueFlow
+    users::Dict{_FlowKey,Vector{_FlowKey}}
+    seeds::Vector{_FlowKey}
 end
 
-function _add_cf_mu!(cf_out::Dict{Int,Set{Int}}, idx::Int, k::Int)::Bool
-    s = get!(cf_out, idx) do
-        Set{Int}()
+function _flow_edge!(flow::_ValueFlow, src::Operand, dst::_FlowKey)
+    if _is_undef(src)
+        push!(flow.seeds, dst)
+    elseif _raw(src) isa PiNode
+        _flow_edge!(flow, _pi_val(src), dst)
+    else
+        key = _ir_key(src)
+        key === nothing || push!(get!(Vector{_FlowKey}, flow.users, _FlowKey(key, 0)), dst)
     end
-    k in s && return false
-    push!(s, k)
-    return true
+    return nothing
 end
 
-const _NO_ARGS = BlockArgument[]
-
-# Where the values of the terminators of a block go: outputs of a statement (`op`, `n`) or arguments of a block
-Base.@kwdef struct _UndefTargets
-    yield_op::Int = 0
-    n_yield::Int = 0
-    yield_args::Vector{BlockArgument} = _NO_ARGS
-    cond_op::Int = 0
-    cond_args::Vector{BlockArgument} = _NO_ARGS
-    cont_args::Vector{BlockArgument} = _NO_ARGS
-    break_op::Int = 0
-    n_break::Int = 0
-end
-# In the branch of an `if`, only the target of `yield` changes
-function _UndefTargets(to::_UndefTargets; yield_op::Int, n_yield::Int,
-        yield_args::Vector{BlockArgument})
-    _UndefTargets(yield_op, n_yield, yield_args, to.cond_op, to.cond_args, to.cont_args,
-        to.break_op, to.n_break)
-end
-
-"""
-    _maybe_undef_values(sci)::Set{IRKey}
-
-Original `SSAValue`s and `BlockArgument`s that may receive an `Undef` through control flow.
-"""
-function _maybe_undef_values(sci::StructuredIRCode)::Set{IRKey}
-    _has_any_undef(sci.entry) || return Set{IRKey}()
-    mu = Set{IRKey}()
-    cf_out = Dict{Int,Set{Int}}()
-    while _propagate_maybe_undef!(sci.entry, mu, cf_out, _UndefTargets())
+function _loop_flow!(flow::_ValueFlow, op::Union{ForOp,WhileOp,LoopOp}, key::IRKey, n::Int)
+    cs = carries(op)
+    for (k, c) in enumerate(cs)
+        arg = body_arg(c)
+        _flow_edge!(flow, Operand(init_value(c)), _FlowKey(_barg_key(arg.id), 0))
+        if op isa ForOp && k <= n
+            _flow_edge!(flow, Operand(arg), _FlowKey(key, k))
+        end
     end
-    return mu
-end
-
-function _propagate_maybe_undef!(
-        block::Block, mu::Set{IRKey}, cf_out::Dict{Int,Set{Int}},
-        to::_UndefTargets)::Bool
-    changed = false
-    for inst in instructions(block)
-        idx, stmt = inst.ssa_idx, _statement(inst)
-        if stmt isa Operand && _is_undef(stmt)
-            changed |= _add_mu!(mu, SSAValue(idx))
-        elseif stmt isa IfOp
-            n_out = length(_output_types(_result_type(inst)))
-            changed |= _propagate_maybe_undef!(
-                stmt.then_region, mu, cf_out,
-                _UndefTargets(to; yield_op = idx, n_yield = n_out, yield_args = _NO_ARGS))
-            changed |= _propagate_maybe_undef!(
-                stmt.else_region, mu, cf_out,
-                _UndefTargets(to; yield_op = idx, n_yield = n_out, yield_args = _NO_ARGS))
-        elseif stmt isa Union{ForOp,WhileOp,LoopOp}
-            for (k, c) in enumerate(carries(stmt))
-                arg = body_arg(c)
-                if _is_maybe_undef(Operand(init_value(c)), mu)
-                    changed |= _add_mu!(mu, arg)
-                end
-                if stmt isa ForOp && _ir_key(arg) in mu
-                    changed |= _add_cf_mu!(cf_out, idx, k)
-                end
+    for t in cs.terminators
+        if t isa ContinueOp || (op isa WhileOp && t isa YieldOp)
+            for k in 1:min(length(cs), length(t.values))
+                _flow_edge!(flow, Operand(term_value(cs[k], t)),
+                    _FlowKey(_barg_key(body_arg(cs[k]).id), 0))
             end
-            if stmt isa WhileOp
-                changed |= _propagate_maybe_undef!(
-                    stmt.before, mu, cf_out,
-                    _UndefTargets(; cond_op = idx, cond_args = stmt.after.args))
-                changed |= _propagate_maybe_undef!(
-                    stmt.after, mu,
-                    cf_out,
-                    _UndefTargets(;
-                        yield_args = stmt.before.args, cont_args = stmt.before.args))
+        elseif op isa WhileOp && t isa ConditionOp
+            for k in 1:min(length(op.after.args), length(t.args))
+                v = Operand(t.args[k])
+                _flow_edge!(flow, v, _FlowKey(_barg_key(op.after.args[k].id), 0))
+                k <= n && _flow_edge!(flow, v, _FlowKey(key, k))
+            end
+        elseif op isa LoopOp && t isa BreakOp
+            for k in 1:min(n, length(t.values))
+                _flow_edge!(flow, Operand(t.values[k]), _FlowKey(key, k))
+            end
+        end
+    end
+    return nothing
+end
+
+# Only value transfers propagate undef. In particular a call using a possibly
+# undefined argument does not make the result itself an undefined binding.
+function _value_flow(sci::StructuredIRCode)
+    defs = IRStructurizer.defs(sci)
+    uses = IRStructurizer.uses(sci.entry)
+    flow = _ValueFlow(Dict{_FlowKey,Vector{_FlowKey}}(), _FlowKey[])
+    IRStructurizer.walk(sci) do inst, _
+        stmt = _statement(inst)
+        key = _ssa_key(inst.ssa_idx)
+        dst = _FlowKey(key, 0)
+        if stmt isa Operand || stmt isa PiNode
+            _flow_edge!(flow, stmt isa Operand ? stmt : Operand(stmt.val), dst)
+        elseif stmt isa ControlFlowOp
+            n = haskey(uses, inst) ? length(_output_types(_result_type(inst))) : 0
+            if stmt isa IfOp
+                for region in _child_blocks(stmt)
+                    t = terminator(region)
+                    t isa YieldOp || continue
+                    for k in 1:min(n, length(t.values))
+                        _flow_edge!(flow, Operand(t.values[k]), _FlowKey(key, k))
+                    end
+                end
             else
-                targets = stmt isa ForOp ? _UndefTargets(; cont_args = stmt.body.args) :
-                          _UndefTargets(; cont_args = stmt.body.args, break_op = idx,
-                    n_break = length(_output_types(_result_type(inst))))
-                changed |= _propagate_maybe_undef!(stmt.body, mu, cf_out, targets)
-            end
-        elseif stmt isa PiNode
-            if _is_maybe_undef(Operand(stmt.val), mu)
-                changed |= _add_mu!(mu, SSAValue(idx))
-            end
-        elseif stmt isa Operand && _raw(stmt) isa Union{SSAValue,BlockArgument}
-            if _is_maybe_undef(stmt, mu)
-                changed |= _add_mu!(mu, SSAValue(idx))
+                _loop_flow!(flow, stmt, key, n)
             end
         elseif stmt isa Expr && (stmt.head === :call || stmt.head === :invoke)
             (; fn, args) = _extract_call(stmt)
-            fn.f === Core.getfield && length(args) >= 2 || continue
-            obj, k = args[1], args[2]
-            if _raw(obj) isa SSAValue && _raw(k) isa Int && haskey(cf_out, _id(obj)) &&
-               _int(k) in cf_out[_id(obj)]
-                changed |= _add_mu!(mu, SSAValue(idx))
+            if fn.f === Core.getfield && length(args) >= 2 && _raw(args[1]) isa SSAValue &&
+               _raw(args[2]) isa Int
+                id = _id(args[1])
+                k = _int(args[2])
+                producer = IRStructurizer.def(defs, SSAValue(id))
+                if k > 0 && producer !== nothing && _statement(producer) isa ControlFlowOp
+                    push!(
+                        get!(Vector{_FlowKey}, flow.users, _FlowKey(_ssa_key(id), k)), dst)
+                end
             end
         end
     end
-    term = terminator(block)
-    ops = term isa Union{YieldOp,ConditionOp,ContinueOp,BreakOp} ?
-          _operands(operands(term)) : Operand[]
-    for k in eachindex(ops)
-        _is_maybe_undef(ops[k], mu) || continue
-        if term isa YieldOp
-            k <= to.n_yield && (changed |= _add_cf_mu!(cf_out, to.yield_op, k))
-            k <= length(to.yield_args) && (changed |= _add_mu!(mu, to.yield_args[k]))
-        elseif term isa ConditionOp && k <= length(to.cond_args)
-            changed |= _add_mu!(mu, to.cond_args[k])
-            changed |= _add_cf_mu!(cf_out, to.cond_op, k)
-        elseif term isa ContinueOp && k <= length(to.cont_args)
-            changed |= _add_mu!(mu, to.cont_args[k])
-        elseif term isa BreakOp && k <= to.n_break
-            changed |= _add_cf_mu!(cf_out, to.break_op, k)
-        end
+    return flow
+end
+
+"""Original SSA values and block arguments that may receive an undef through control flow."""
+function _maybe_undef_values(sci::StructuredIRCode)::Set{IRKey}
+    mu = Set{IRKey}()
+    _has_any_undef(sci.entry) || return mu
+    flow = _value_flow(sci)
+    pending = flow.seeds
+    seen = Set{_FlowKey}()
+    while !isempty(pending)
+        src = pop!(pending)
+        src in seen && continue
+        push!(seen, src)
+        src.field == 0 && push!(mu, src.value)
+        users = get(flow.users, src, nothing)
+        users === nothing || append!(pending, users)
     end
-    return changed
+    return mu
 end
 
 #=============================================================================

@@ -2181,7 +2181,7 @@ function _differentiate_block_fwd!(
         act = _orig_activity(Operand(orig_ssa), ctx.analysis)
 
         if idx in ctx.analysis.dead_throw_ssas
-            fwd_stmt = _remap_stmt_fwd(am_fwd, stmt)
+            fwd_stmt = _throw_stmt!(fwd_b, fwd_block, am_fwd, stmt)
             fwd_res = emit!(fwd_b, fwd_block, fwd_stmt, typ)
             am_fwd.val_map[orig_ssa] = Operand(fwd_res)
             continue
@@ -3055,6 +3055,60 @@ function _remap_stmt_fwd(am::AdjointMap, @nospecialize(stmt::Statement))::Statem
     else
         return stmt
     end
+end
+
+# Throw paths still execute primal code. Rebuild nested regions with fresh ids,
+# without introducing shadows, counters or tape writes.
+function _throw_region!(b::SCIBuilder, parent::Block, outer::AdjointMap, src::Block)
+    am = _copy_map(outer)
+    dst = Block(BlockArgument[], IRStructurizer.SSAMap(), nothing, parent)
+    for arg in src.args
+        fresh = next_barg!(b, TypeRef(arg.type))
+        push!(dst.args, fresh)
+        am.val_map[arg] = Operand(fresh)
+    end
+    for inst in instructions(src)
+        stmt = _throw_stmt!(b, dst, am, _statement(inst))
+        am.val_map[SSAValue(inst.ssa_idx)] = Operand(emit!(
+            b, dst, stmt, _result_type(inst)))
+    end
+    t = terminator(src)
+    if t isa Union{YieldOp,BreakOp,ContinueOp}
+        dst.terminator = typeof(t)(_raws([resolve_val(am, v) for v in _operands(t.values)]))
+    elseif t isa ConditionOp
+        dst.terminator = ConditionOp(_raw(resolve_val(am, Operand(t.condition))),
+            _raws([resolve_val(am, v) for v in _operands(t.args)]))
+    elseif t isa ReturnNode && isdefined(t, :val)
+        dst.terminator = ReturnNode(_raw(resolve_val(am, Operand(t.val))))
+    else
+        dst.terminator = t
+    end
+    return dst
+end
+
+function _throw_stmt!(b::SCIBuilder, parent::Block, am::AdjointMap,
+        @nospecialize(op::Statement))::Statement
+    if op isa IfOp
+        return IfOp(_raw(resolve_val(am, Operand(op.condition))),
+            _throw_region!(b, parent, am, op.then_region),
+            _throw_region!(b, parent, am, op.else_region))
+    elseif op isa Union{ForOp,WhileOp,LoopOp}
+        init = [resolve_val(am, v) for v in _operands(op.init_values)]
+        if op isa ForOp
+            iv = next_barg!(b, TypeRef(op.iv_arg.type))
+            inner = _copy_map(am)
+            inner.val_map[op.iv_arg] = Operand(iv)
+            return ForOp(_raw(resolve_val(am, Operand(op.lower))),
+                _raw(resolve_val(am, Operand(op.upper))), _raw(resolve_val(
+                    am, Operand(op.step))),
+                iv, _throw_region!(b, parent, inner, op.body), _raws(init))
+        elseif op isa WhileOp
+            return WhileOp(_throw_region!(b, parent, am, op.before),
+                _throw_region!(b, parent, am, op.after), _raws(init))
+        end
+        return LoopOp(_throw_region!(b, parent, am, op.body), _raws(init))
+    end
+    return _remap_stmt_fwd(am, op)
 end
 
 function _diff_if_fwd!(

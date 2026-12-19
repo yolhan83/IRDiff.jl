@@ -152,6 +152,59 @@ end
     @test out == [[ry], [rx]]
 end
 
+@testset "Primal throw regions remap loop arguments without a tape" begin
+    parent, body, before, after = S.Block(), S.Block(), S.Block(), S.Block()
+    iv, a, b = (S.BlockArgument(i, Int) for i in 1:3)
+    push!(body.args, a)
+    push!(before.args, a)
+    push!(after.args, b)
+    body.terminator = S.ContinueOp(Any[iv])
+    before.terminator = S.ConditionOp(false, Any[a])
+    after.terminator = S.YieldOp(Any[b])
+    builder = D.SCIBuilder(D.TapeLayout(), 2, 0; next_barg = 10)
+    am = D.AdjointMap()
+    am.val_map[Core.SSAValue(1)] = D.Operand(Core.SSAValue(9))
+    init = Any[Core.SSAValue(1)]
+    f = D._throw_stmt!(builder, parent, am, S.ForOp(1, 2, 1, iv, body, init))
+    @test f.body.terminator.values == [f.iv_arg]
+    @test f.iv_arg.id > 10
+    w = D._throw_stmt!(builder, parent, am, S.WhileOp(before, after, init))
+    @test w.before.terminator.args == w.before.args
+    @test w.after.terminator.values == w.after.args
+    body.terminator = S.BreakOp(Any[a])
+    l = D._throw_stmt!(builder, parent, am, S.LoopOp(body, init))
+    @test l.body.terminator.values == l.body.args
+    @test f.init_values == w.init_values == l.init_values == [Core.SSAValue(9)]
+    @test init == [Core.SSAValue(1)]
+end
+
+@testset "Undef reaches a long cycle and only the matching exit field" begin
+    entry, body, left, right = S.Block(), S.Block(), S.Block(), S.Block()
+    sci = S.StructuredIRCode(Any[], Any[], entry, 0)
+    n = 128
+    append!(body.args, [S.BlockArgument(i, Float64) for i in 1:n])
+    init = Any[zeros(n)...]
+    init[end] = S.Undef(Float64)
+    op = S.LoopOp(body, init)
+    push!(entry, op, Tuple{Float64,Float64})
+    push!(body, S.IfOp(true, left, right), Nothing)
+    left.terminator = S.ContinueOp(Any[body.args[2:end]..., body.args[1]])
+    right.terminator = S.BreakOp(Any[1.0, body.args[1]])
+    for k in 1:2
+        push!(entry, Expr(:call, Core.getfield, Core.SSAValue(1), k), Float64)
+    end
+    entry.terminator = Core.ReturnNode(Core.SSAValue(4))
+    expected = Set(D._barg_key.(1:n))
+    push!(expected, D._ssa_key(4))
+    @test D._maybe_undef_values(sci) == expected
+    right.terminator = S.BreakOp(Any[body.args[1], 1.0])
+    delete!(expected, D._ssa_key(4))
+    push!(expected, D._ssa_key(3))
+    @test D._maybe_undef_values(sci) == expected
+    op.init_values[end] = 0.0
+    @test isempty(D._maybe_undef_values(sci))
+end
+
 @testset "Zero iterations preserve the initial tangent and adjoint" begin
     function recurrence(x)
         s = x[1]

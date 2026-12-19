@@ -242,6 +242,10 @@ EnzymeCore.EnzymeRules.inactive_type(::Type{_AuditInactiveCfg}) = true
         check_both(x -> sum(abs2, reduce(vcat, [x[1:2], x[3:4]])), x4)
         check_both(x -> sum(abs2, stack([x[1:2], x[3:4]])), x4)
 
+        # Nested control flow in the dimension error must retain its primal operands.
+        @test_throws DimensionMismatch DI.gradient(
+            x -> sum(abs2, stack([x[1:1], x[2:3]])), _AUDIT_R, x4)
+
         # Bug #7: map with Union result (forward) & extrema (both)
         f_mapu(x) = sum(map(y -> y > 0.5 ? y : 1, x))
         @test DI.gradient(f_mapu, _AUDIT_F, [0.3, 0.7]) ≈ [0.0, 1.0]
