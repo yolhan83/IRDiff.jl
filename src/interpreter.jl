@@ -127,7 +127,8 @@ function _should_block_inlining_forward(
         f_val::FuncRef, arg_params::TypeList)::Bool
     if f_val.f === Core.kwcall && length(arg_params) >= 3
         _kw_enzyme_rule(
-            f_val, TypeRef(Tuple{_raw_types(arg_params)...}), interp.config, true) &&
+            f_val, TypeRef(Tuple{_raw_types(arg_params)...}), interp.config, true) !==
+        :recurse &&
             return true
         K = _unwrap_type(arg_params[2])
         if K.type isa DataType && isdefined(K.type, :instance) &&
@@ -427,7 +428,7 @@ function should_block_inlining(interp::IRDiffInterpreter, mi::MethodInstance)::B
         Tuple
     end)
     is_enzyme_inactive(f_val, argtypes_tup) && return true
-    _kw_enzyme_rule(f_val, argtypes_tup, interp.config, false) && return true
+    _kw_enzyme_rule(f_val, argtypes_tup, interp.config, false) === :enzyme && return true
     # Its code is differentiated
     ignores_rules(f_val, argtypes_tup) && return false
     has_enzyme_rule(f_val, argtypes_tup, !interp.config.enzyme_rules) && return true

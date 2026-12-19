@@ -1347,10 +1347,11 @@ function _forward_function!(
             _emit_rule!(
                 b, e, idx, unit ? _entry_jvp : jvp, Operand[fval], fargs, ds, typ, block)
         end
-    elseif rule === :enzyme
+    elseif rule === :enzyme || rule === :enzyme_scalar
         if _is_batched(b)
             _emit_rule!(
-                b, e, idx, enzyme_forward_batch,
+                b, e, idx,
+                rule === :enzyme_scalar ? _enzyme_forward_lanes : enzyme_forward_batch,
                 Operand[_width_val(b), fval, df, Operand(typ.type)], fargs, ds, typ, block)
         else
             _emit_rule!(
@@ -1614,7 +1615,10 @@ function _forward_call_jvp(config::IRDiffConfig, f, xs::Tuple, d::Tuple)
     config.width == 1 ? jvp(f, xs, _entry_tangents(f, d)) :
     _entry_jvp_batch(Val(config.width), f, xs, d)
 end
-function _forward_call_enzyme(config::IRDiffConfig, f, dfm, R, xs::Tuple, d::Tuple)
+function _forward_call_enzyme(
+        config::IRDiffConfig, f, dfm, R, xs::Tuple, d::Tuple, rule::Symbol)
+    rule === :enzyme_scalar &&
+        return _enzyme_forward_lanes(Val(config.width), f, dfm, R, xs, d)
     config.width == 1 ? enzyme_forward(f, dfm, R, xs, d) :
     enzyme_forward_batch(Val(config.width), f, dfm, R, xs, d)
 end
@@ -1703,9 +1707,9 @@ function forward_call(config::IRDiffConfig, f, df, xs::Tuple, dxs::Tuple)
         return (f(xs...), nothing)
     elseif rule === :jvp
         return Base.invokelatest(_forward_call_jvp, config, f, xs, d)
-    elseif rule === :enzyme
+    elseif rule === :enzyme || rule === :enzyme_scalar
         R = infer_return_type(FuncRef(f), Tuple{map(Core.Typeof, xs)...}, world)
-        return Base.invokelatest(_forward_call_enzyme, config, f, dfm, R, xs, d)
+        return Base.invokelatest(_forward_call_enzyme, config, f, dfm, R, xs, d, rule)
     elseif rule === :chainrule
         return Base.invokelatest(_forward_call_chainrule, config, f, dfm, xs, d)
     end

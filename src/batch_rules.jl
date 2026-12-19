@@ -3705,13 +3705,22 @@ or fall back to per-lane width-1 `enzyme_forward` otherwise.
 """
 @inline function enzyme_forward_batch(
         ::Val{B}, f::F, df, ::Type{R}, xs::Tuple, dxs::Tuple) where {B,F,R}
-    anns = map((x, dx) -> _enzyme_batch_ann(Val(B), x, dx), xs, dxs)
-    f_ann = _enzyme_batch_ann(Val(B), f, df)
+    if f === Core.kwcall
+        kw = xs[1]
+        f_ann = EnzymeCore.Const(xs[2])
+        args, dargs = Base.tail(Base.tail(xs)), Base.tail(Base.tail(dxs))
+    else
+        kw = (;)
+        f_ann = _enzyme_batch_ann(Val(B), f, df)
+        args, dargs = xs, dxs
+    end
+    anns = map((x, dx) -> _enzyme_batch_ann(Val(B), x, dx), args, dargs)
     if _is_fwd_inactive(R)
         cfg = _BatchFwdRuleConfig{R !== Nothing,false,B}()
         if applicable(EnzymeCore.EnzymeRules.forward, cfg, f_ann, EnzymeCore.Const{R},
             anns...)
-            y = EnzymeCore.EnzymeRules.forward(cfg, f_ann, EnzymeCore.Const{R}, anns...)
+            y = EnzymeCore.EnzymeRules.forward(
+                cfg, f_ann, EnzymeCore.Const{R}, anns...; kw...)
             return (y, nothing)
         end
         return enzyme_forward(f, _lane(df, 1), R, xs, _extract_lane(dxs, 1))
@@ -3719,9 +3728,14 @@ or fall back to per-lane width-1 `enzyme_forward` otherwise.
     cfg = _BatchFwdRuleConfig{true,true,B}()
     RT = EnzymeCore.BatchDuplicated{R,B}
     if applicable(EnzymeCore.EnzymeRules.forward, cfg, f_ann, RT, anns...)
-        r = EnzymeCore.EnzymeRules.forward(cfg, f_ann, RT, anns...)
+        r = EnzymeCore.EnzymeRules.forward(cfg, f_ann, RT, anns...; kw...)
         return (r.val, TangentBatch(r.dval))
     end
+    return _enzyme_forward_lanes(Val(B), f, df, R, xs, dxs)
+end
+
+@inline function _enzyme_forward_lanes(
+        ::Val{B}, f::F, df, ::Type{R}, xs::Tuple, dxs::Tuple) where {B,F,R}
     y, d1 = enzyme_forward(f, _lane(df, 1), R, xs, _extract_lane(dxs, 1))
     d1 === nothing && return (y, nothing)
     rest = ntuple(

@@ -2166,21 +2166,41 @@ const _FwdRuleConfig{NP,NS} = EnzymeCore.EnzymeRules.FwdConfig{NP,NS,1,false,fal
 Check whether a custom `EnzymeRules.forward` method exists for `f`, ignoring generic fallbacks.
 """
 function has_enzyme_forward_rule(
-        f::FuncRef, argtypes::TypeRef, own_only::Bool = false)::Bool
+        f::FuncRef, argtypes::TypeRef, own_only::Bool = false,
+        kw::TypeRef = TypeRef(Nothing), width::Int = 1)::Bool
     ts = _type_list(argtypes.type)
     FT = Core.Typeof(f.f)
-    anns = _map_types(
-        (t) -> Base.isconcretetype(t.type) ? EnzymeCore.Annotation{t.type} :
-               EnzymeCore.Annotation{<:t.type},
-        ts)
+    # Type{<:Duplicated} and Type{<:BatchDuplicated} intersect at Type{Union{}}.
+    # Restrict the positional annotations as well when selecting a keyword rule.
+    anns = _map_types(ts) do t
+        if !isconcretetype(t.type)
+            EnzymeCore.Annotation{<:t.type}
+        elseif kw.type === Nothing
+            EnzymeCore.Annotation{t.type}
+        elseif width == 1
+            Union{EnzymeCore.Const{t.type},EnzymeCore.Duplicated{t.type}}
+        else
+            Union{EnzymeCore.Const{t.type},EnzymeCore.BatchDuplicated{t.type,width}}
+        end
+    end
+    cfg = TypeRef(width == 1 ? _FwdRuleConfig :
+                  _BatchFwdRuleConfig{NP,NS,width} where {NP,NS})
+    ret = if kw.type === Nothing
+        TypeRef(Type)
+    elseif width == 1
+        TypeRef(Type{<:Union{EnzymeCore.Const,EnzymeCore.Duplicated}})
+    else
+        TypeRef(Type{<:Union{EnzymeCore.Const,EnzymeCore.BatchDuplicated{T,width} where T}})
+    end
     ms = try
         methods(EnzymeCore.EnzymeRules.forward,
-            Tuple{_FwdRuleConfig,EnzymeCore.Annotation{FT},Type,_raw_types(anns)...})
+            Tuple{cfg.type,EnzymeCore.Annotation{FT},ret.type,_raw_types(anns)...})
     catch
         return false
     end
     for m in ms
         own_only && m.module !== IRDiff && continue
+        kw.type !== Nothing && !_accepts_keywords(m, kw) && continue
         params = _params(m.sig)
         length(params) >= 4 || continue
         p_func = params[3]
@@ -2211,7 +2231,7 @@ Call `EnzymeRules.forward` for `f(xs...)::R`.
         _FwdRuleConfig{true,true}(), f_ann, EnzymeCore.Duplicated{R}, anns...)
     return (r.val, r.dval)
 end
-# `f(args...; kw...)` with `EnzymeRules.inactive_kwarg`: the rule of `f`, with `kw` as keyword arguments
+# `f(args...; kw...)` with inactive keywords: the rule of `f`, with `kw` as keyword arguments
 @inline function enzyme_forward(
         ::typeof(Core.kwcall), df, ::Type{R}, xs::Tuple, dxs::Tuple) where {R}
     kw, f = xs[1], xs[2]
@@ -2326,7 +2346,8 @@ Select the forward strategy for `f(::argtypes...)` in strict priority: `:inactiv
 function resolve_forward_rule(
         f::FuncRef, @nospecialize(argtypes), config::IRDiffConfig)::Symbol
     (f in _INACTIVE_CALLS || is_enzyme_inactive(f, TypeRef(argtypes))) && return :inactive
-    _kw_enzyme_rule(f, TypeRef(argtypes), config, true) && return :enzyme
+    kw_rule = _kw_enzyme_rule(f, TypeRef(argtypes), config, true)
+    kw_rule === :recurse || return kw_rule
     (f.f !== convert || argtypes <: Tuple{Type{<:Number},Number}) &&
         hasmethod(jvp, Tuple{Core.Typeof(f.f),Tuple{argtypes.parameters...},Tuple}) &&
         return :jvp

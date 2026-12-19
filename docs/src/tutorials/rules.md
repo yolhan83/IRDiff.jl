@@ -122,14 +122,22 @@ The configuration of the rule tells what it must keep: `needs_primal`, `needs_sh
 one entry for the function and for each argument. IRDiff gives `true` for every argument in `overwritten`: the rule
 keeps what it reads in its `reverse`.
 
-A rule for a call with keyword arguments, `f(x; scale = 2.0)`, receives them as keyword arguments of
-`augmented_primal`, `reverse` and `forward`. It is used when `f` declares that they have no derivative:
+IRDiff passes keywords unchanged to `forward` or to both `augmented_primal` and `reverse`.
+The corresponding methods must accept the keyword names, explicitly or through `kwargs...`.
+For example, `f(x; size = (8, 8), align_corners = true)` needs no extra declaration because the
+integer tuple and the boolean cannot carry derivatives. A batched pushforward uses a compatible
+`BatchDuplicated` rule when available and otherwise calls the scalar rule for each direction.
+
+For potentially active keywords such as `scale = 2.0`, IRDiff differentiates the Julia body by default,
+even when the value is a literal. Only if **all** keywords can safely be treated as constants, declare
 
 ```julia
 EnzymeRules.inactive_kwarg(::typeof(f), args...; kwargs...) = nothing
 ```
 
-Otherwise, IRDiff differentiates the code of `f`.
+This declaration also suppresses derivatives through expressions such as `scale = x[2]`.
+
+Some external rules call `EnzymeCore.make_zero` on arrays. Load Enzyme.jl for its implementation.
 
 The rules written with `EnzymeRules.@easy_rule` are read like the others, but they only work when Enzyme.jl is loaded:
 the code that they run (`EnzymeRules.multiply_fwd_into` and `multiply_rev_into`) is defined in Enzyme.jl, not in

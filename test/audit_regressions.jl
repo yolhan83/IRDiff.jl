@@ -633,11 +633,10 @@ end
     @test DI.gradient(x -> _audit_ow(x[1], x[2]), AutoIRDiff(), [3.0, 2.0]) ≈ [2.0, 3.0]
 end
 
-# A rule of `EnzymeRules` for a call with keyword arguments: used with `EnzymeRules.inactive_kwarg`, otherwise the code
-# is differentiated. The rule is wrong on purpose (factor 100) to tell whether it is used.
+# Deliberately distinct factors reveal which rule ran (scalar, batch or Julia body).
 for (name, declared) in ((:_audit_kw_on, true), (:_audit_kw_off, false))
     @eval begin
-        $name(x; scale = 1.0) = scale * x
+        $name(x; scale = 1.0, offset = 0, shift = 0) = scale * x + offset + shift
         function EnzymeCore.EnzymeRules.augmented_primal(
                 config, ::EnzymeCore.Const{typeof($name)},
                 ::Type{<:EnzymeCore.Active}, x::EnzymeCore.Active; scale = 1.0)
@@ -650,8 +649,8 @@ for (name, declared) in ((:_audit_kw_on, true), (:_audit_kw_off, false))
             return (100 * scale * dret.val,)
         end
         function EnzymeCore.EnzymeRules.forward(config, ::EnzymeCore.Const{typeof($name)},
-                ::Type{<:EnzymeCore.Duplicated}, x::EnzymeCore.Duplicated; scale = 1.0)
-            return EnzymeCore.Duplicated(scale * x.val, 100 * scale * x.dval)
+                ::Type{<:EnzymeCore.Duplicated}, x::EnzymeCore.Duplicated; scale = 1.0, shift = 0)
+            return EnzymeCore.Duplicated(scale * x.val + shift, 100 * scale * x.dval)
         end
         $declared && (function EnzymeCore.EnzymeRules.inactive_kwarg(
                 ::typeof($name), args...; kwargs...)
@@ -660,11 +659,31 @@ for (name, declared) in ((:_audit_kw_on, true), (:_audit_kw_off, false))
     end
 end
 
-@testset "EnzymeRules.inactive_kwarg" begin
+function EnzymeCore.EnzymeRules.forward(config, ::EnzymeCore.Const{typeof(_audit_kw_off)},
+        ::Type{<:EnzymeCore.BatchDuplicated}, x::EnzymeCore.BatchDuplicated; scale = 1.0)
+    return EnzymeCore.BatchDuplicated(scale * x.val, map(d -> 200 * scale * d, x.dval))
+end
+
+@testset "EnzymeRules keyword dispatch" begin
     x = [3.0, 1.0]
     for b in (AutoIRDiff(), AutoIRDiffForward())
         @test DI.gradient(x -> _audit_kw_on(x[1]; scale = 2.0) + x[2], b, x) ≈ [200.0, 1.0]
         @test DI.gradient(x -> _audit_kw_off(x[1]; scale = 2.0) + x[2], b, x) ≈ [2.0, 1.0]
+        @test DI.gradient(x -> _audit_kw_off(x[1]; scale = x[2]), b, x) ≈ [1.0, 3.0]
+        @test DI.gradient(x -> _audit_kw_off(x[1]; offset = 2), b, x) ≈ [1.0, 0.0]
+    end
+    dirs = ([1.0, 1.0], [2.0, 4.0])
+    b = AutoIRDiffForward()
+    @test DI.gradient(x -> _audit_kw_off(x[1]; scale = 2), AutoIRDiff(), x) == [200.0, 0.0]
+    @test DI.pushforward(x -> _audit_kw_off(x[1]; scale = 2), b, x, (dirs[1],)) == (200.0,)
+    @test DI.pushforward(x -> _audit_kw_off(x[1]; scale = 2, shift = 3), b, x, dirs) ==
+          (200.0, 400.0)
+    @test DI.pushforward(x -> _audit_kw_off(x[1]; scale = 2), b, x, dirs) == (400.0, 800.0)
+    @test DI.pushforward(x -> _audit_kw_on(x[1]; scale = 2), b, x, dirs) == (200.0, 400.0)
+    @test DI.pushforward(x -> _audit_kw_off(x[1]; scale = x[2]), b, x, dirs) == (4.0, 14.0)
+    for backend in (
+        AutoIRDiff(; enzyme_rules = false), AutoIRDiffForward(; enzyme_rules = false))
+        @test DI.gradient(x -> _audit_kw_off(x[1]; scale = 2), backend, x) ≈ [2.0, 0.0]
     end
 end
 

@@ -205,7 +205,8 @@ Check whether a custom `EnzymeCore.EnzymeRules.augmented_primal` method exists
 for `(IRDiffRevConfig, Const{typeof(f)}, ...)` or `(RevConfig, Annotation{typeof(f)}, ...)`,
 ignoring generic fallbacks.
 """
-function has_enzyme_rule(f::FuncRef, argtypes::TypeRef, own_only::Bool = false)::Bool
+function has_enzyme_rule(f::FuncRef, argtypes::TypeRef, own_only::Bool = false,
+        kw::TypeRef = TypeRef(Nothing))::Bool
     ts = _type_list(argtypes.type)
     FT = Core.Typeof(f.f)
     arg_anns = _map_types(
@@ -226,6 +227,7 @@ function has_enzyme_rule(f::FuncRef, argtypes::TypeRef, own_only::Bool = false):
     dummy_func_ann = EnzymeCore.Const{_IRDiffDummyCallable}
     for m in ms
         own_only && m.module !== IRDiff && continue
+        kw.type !== Nothing && !_accepts_keywords(m, kw) && continue
         typeintersect(m.sig, full_query_sig.type) === Union{} && continue
         params = _params(m.sig)
         length(params) >= 4 || continue
@@ -245,7 +247,12 @@ function has_enzyme_rule(f::FuncRef, argtypes::TypeRef, own_only::Bool = false):
         typeintersect(p_func, EnzymeCore.Annotation{FT}) === Union{} && continue
 
         if _enzyme_params_match_args(params, 5, ts, m.sig)
-            return true
+            kw.type === Nothing && return true
+            # Both halves receive the same keywords, even if reverse only uses its tape.
+            rev_sig = TypeRef(Tuple{IRDiffRevConfig,EnzymeCore.Const{FT},Any,Any,
+                _raw_types(arg_anns)...})
+            return any(r -> _accepts_keywords(r, kw),
+                methods(EnzymeCore.EnzymeRules.reverse, rev_sig.type))
         end
     end
     return false
@@ -281,21 +288,41 @@ Invoke `EnzymeCore.EnzymeRules.reverse` and return the tuple of cotangents.
     return EnzymeCore.EnzymeRules.reverse(cfg, f_ann, dret_ann, tape, args_ann...)
 end
 
-# `f(args...; kw...)` is `Core.kwcall(kw, f, args...)`. With `EnzymeRules.inactive_kwarg`, the rule of `f` is called
-# with `kw` as keyword arguments, which have no derivative.
+# Positional method lookup also finds rules that cannot take the supplied keywords.
+function _accepts_keywords(m::Method, kw::TypeRef)::Bool
+    names = Base.kwarg_decl(m)
+    any(name -> endswith(String(name), "..."), names) && return true
+    for i in 1:fieldcount(kw.type)
+        fieldname(kw.type, i) in names || return false
+    end
+    return true
+end
+
+# Core.kwcall passes (kw, f, args...). Only strip kw when it cannot carry activity
+# or the rule author explicitly declares it inactive.
 function _kw_enzyme_rule(
-        f::FuncRef, argtypes::TypeRef, config::IRDiffConfig, forward::Bool)::Bool
-    f.f === Core.kwcall && config.enzyme_rules || return false
+        f::FuncRef, argtypes::TypeRef, config::IRDiffConfig, forward::Bool)::Symbol
+    f.f === Core.kwcall && config.enzyme_rules || return :recurse
     ts = _type_list(argtypes.type)
-    length(ts) >= 2 && ts[1].type <: NamedTuple || return false
+    length(ts) >= 2 && ts[1].type <: NamedTuple && isconcretetype(ts[1].type) ||
+        return :recurse
     F = ts[2].type
-    F isa DataType && isdefined(F, :instance) || return false
+    F isa DataType && isdefined(F, :instance) || return :recurse
     inner = FuncRef(F.instance)
     inner_tt = TypeRef(Tuple{_raw_types(ts[3:end])...})
-    ignores_rules(inner, inner_tt) && return false
-    _has_inactive_kwarg(F, inner_tt.type) || return false
-    return forward ? has_enzyme_forward_rule(inner, inner_tt) :
-           has_enzyme_rule(inner, inner_tt)
+    ignores_rules(inner, inner_tt) && return :recurse
+    _inactive(ts[1].type) || _has_inactive_kwarg(F, inner_tt.type) || return :recurse
+    if !forward
+        return has_enzyme_rule(inner, inner_tt, false, ts[1]) ? :enzyme : :recurse
+    end
+    # A native batch method may accept fewer keywords than the scalar method.
+    # Choose the fallback here so no keyword reflection runs in the differentiated loop.
+    if config.width > 1 &&
+       has_enzyme_forward_rule(inner, inner_tt, false, ts[1], config.width)
+        return :enzyme
+    end
+    has_enzyme_forward_rule(inner, inner_tt, false, ts[1]) || return :recurse
+    return config.width > 1 ? :enzyme_scalar : :enzyme
 end
 # The configuration of the call of `kwcall` has an entry of `overwritten` for `kw` and `f`: not that of `f`
 @inline function _kw_config(::IRDiffRevConfig{NP,NS,W,OW}) where {NP,NS,W,OW}
@@ -712,7 +739,7 @@ function resolve_call_rule(
     if !_is_immutable_array_call(f, argtypes) && has_gpu_rule(f, argtypes)
         return :gpu
     end
-    _kw_enzyme_rule(f, argtypes, config, false) && return :enzyme
+    _kw_enzyme_rule(f, argtypes, config, false) === :enzyme && return :enzyme
     ignored = ignores_rules(f, argtypes)
     if _is_immutable_array_call(f, argtypes) ||
        _is_struct_number_call(f, argtypes, TypeRef(config.numbers.type))
