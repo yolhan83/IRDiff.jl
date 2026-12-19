@@ -1713,6 +1713,45 @@ function _component_tangents_batch(w::Val{B}, t::Tuple, dc::TangentBatch{B}) whe
         TangentBatch(ntuple(b -> lanes[b][j], w))
     end
 end
+
+# A second forward pass must differentiate the selected computation, never cache
+# lookup (locks, world ages, atomic slots). Specializing this call on the runtime
+# types lets the ordinary transform select the inner rule, including custom JVPs.
+_nested_apply(f, xs...) = f(xs...)
+
+function _nested_forward(w::Val{B}, ::typeof(forward_call), args, ds) where {B}
+    config, f, df, xs, dxs = args
+    tt = Tuple{typeof(_nested_apply),Core.Typeof(f),map(Core.Typeof, xs)...}
+    mask = (false, df !== nothing, map(!isnothing, dxs)...)
+    plan = get_or_compile_forward_plan(tt, mask, config)
+    d = B == 1 ? _component_tangents(xs, ds[4]) : _component_tangents_batch(w, xs, ds[4])
+    dd = B == 1 ? _component_tangents(dxs, ds[5]) : _component_tangents_batch(w, dxs, ds[5])
+    return _pushforward_plan(
+        w, config, plan, (_nested_apply, f, xs..., nothing, df, dxs...),
+        (nothing, ds[2], d..., nothing, ds[3], dd...))
+end
+
+function _nested_forward(w::Val, ::typeof(_call_opaque), args, ds)
+    config, mask, _, oc = args
+    plan = _opaque_plan(oc, _opaque_mask(mask), config)
+    return _pushforward_plan(w, config, plan, args[4:end], ds[4:end])
+end
+_opaque_mask(::Val{M}) where {M} = M
+
+function _pushforward_plan(::Val{B}, config, plan, xs, ds) where {B}
+    # The inner plan has already handled discarded results. The outer width
+    # is independent of the inner one. Include _ForwardClosure's trailing flag.
+    outer = _with_discarded_result(_with_width(config, B), false)
+    return forward_call(
+        outer, _opaque_closure(plan), nothing, (xs..., true), (ds..., nothing))
+end
+
+for f in (forward_call, _call_opaque)
+    @eval jvp(::typeof($f), args::Tuple, ds::Tuple) = _nested_forward(Val(1), $f, args, ds)
+    @eval jvp_batch(w::Val, ::typeof($f), args::Tuple, ds::Tuple) = _nested_forward(
+        w, $f, args, ds)
+end
+
 # `f(conts[1]..., conts[2]..., ...)`
 function forward_apply(config::IRDiffConfig, f, df, conts::Tuple, dconts::Tuple)
     xs, dxs = (), ()

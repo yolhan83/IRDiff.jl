@@ -172,6 +172,55 @@ end
         sin, SecondOrder(R, R), 0.7)
 end
 
+@testset "Captured DI gradient workspace" begin
+    function swap_loss(x)
+        a, b = copy(x), similar(x)
+        for _ in 1:3
+            for i in eachindex(a)
+                j = i == length(a) ? 1 : i + 1
+                b[i] = sin(a[i]) + 0.2a[j]^2
+            end
+            a, b = b, a
+        end
+        return sum(abs2, a)
+    end
+    x = [0.5, -0.7, 0.9, 1.1]
+    u, v = [1.0, 2.0, -1.0, 0.3], [2.0, 3.0, 0.4, -0.8]
+    g(y) = swap_loss(y)
+    prep = DI.prepare_gradient(g, R, copy(x))
+    pg(y) = DI.gradient(g, prep, R, y)
+    for tx in ((u,), (u, v))
+        p = DI.prepare_pushforward(pg, F, x, tx)
+        for y in (x, -x, x)
+            grad, hv = DI.value_and_pushforward(pg, p, F, y, tx)
+            @test grad ≈ ForwardDiff.gradient(g, y)
+            H = ForwardDiff.hessian(g, y)
+            for i in eachindex(tx)
+                @test hv[i] ≈ H * tx[i]
+            end
+        end
+    end
+end
+
+@testset "Forward over forward over reverse" begin
+    f(x) = x[1]^3 + sin(x[1] * x[2]) + x[2]^4
+    x, u, v = [0.5, 1.0], [1.0, 2.0], [2.0, 3.0]
+    g(y) = DI.gradient(f, R, y)
+    h(y) = DI.pushforward(g, F, y, (v,))[1]
+    H = ForwardDiff.hessian(f, x)
+    third(a, b) = ForwardDiff.gradient(y -> dot(a, ForwardDiff.hessian(f, y) * b), x)
+    @test only(DI.pushforward(h, F, x, (u,))) ≈ third(u, v)
+    for inner in ((v,), (v, u)), outer in ((u,), (u, v))
+        hv, dhv = DI.value_and_pushforward(y -> DI.pushforward(g, F, y, inner), F, x, outer)
+        for j in eachindex(inner)
+            @test hv[j] ≈ H * inner[j]
+            for i in eachindex(outer)
+                @test dhv[i][j] ≈ third(outer[i], inner[j])
+            end
+        end
+    end
+end
+
 import DifferentiationInterfaceTest as DIT
 @testset "DifferentiationInterfaceTest, second order" begin
     DIT.test_differentiation([R, SecondOrder(R, F)], DIT.default_scenarios();
