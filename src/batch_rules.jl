@@ -3399,6 +3399,84 @@ for f in (pop_tape!, peek_tape)
         return (x, _is_fwd_inactive(typeof(x)) ? nothing : TangentBatch(xs_b))
     end
 end
+# A dynamic push reserves a full record at once. Keep geometric growth
+# when the trip count is unknown, just as in push_tape!.
+@inline function jvp_batch(::Val{B}, ::typeof(push_tape!),
+        xs::Tuple{Stack,Any,_Interleaved}, ds::Tuple) where {B}
+    s, x = xs
+    if ds[1] === nothing
+        ds[2] === nothing || _throw_const_write()
+        return (push_tape!(s, x), nothing)
+    end
+    i = s.ptr + 1
+    a = s.data
+    if i + B > length(a)
+        resize!(a, max(i + B, 8, 2 * length(a)))
+    end
+    s.ptr = i + B
+    @inbounds a[i] = x
+    @inbounds for b in 1:B
+        a[i + b] = to_component(x, _lane(ds[2], b))
+    end
+    return (nothing, nothing)
+end
+
+@inline function jvp_batch(w::Val{B}, ::typeof(pop_tape!),
+        xs::Tuple{Stack,_Interleaved}, ds::Tuple) where {B}
+    s = xs[1]
+    ds[1] === nothing && return (pop_tape!(s), nothing)
+    i = s.ptr - B
+    s.ptr = i - 1
+    a = s.data
+    return (@inbounds(a[i]), TangentBatch(ntuple(b -> @inbounds(a[i + b]), w)))
+end
+
+# The cursor counts physical elements. Each block starts at the same
+# base on both passes, including repeated invocations from an outer loop.
+for f in (_advance_tape!, _retreat_tape!)
+    @eval @inline function jvp_batch(::Val{B}, ::typeof($f),
+            xs::Tuple{Stack,Int,_Interleaved}, ds::Tuple) where {B}
+        n = ds[1] === nothing ? xs[2] : xs[2] * (B + 1)
+        return ($f(xs[1], n), nothing)
+    end
+end
+
+@inline function jvp_batch(::Val{B}, ::typeof(_store_entry!),
+        xs::Tuple{Vector,Int,Int,Int,Int,Any,_Interleaved}, ds::Tuple) where {B}
+    if ds[1] === nothing
+        ds[6] === nothing || _throw_const_write()
+        _store_entry!(xs...)
+    else
+        a, base, lo, iv, st, x = xs
+        i = base + 1 + div(iv - lo, st) * (B + 1)
+        @inbounds a[i] = x
+        @inbounds for b in 1:B
+            a[i + b] = to_component(x, _lane(ds[6], b))
+        end
+    end
+    return (nothing, nothing)
+end
+
+@inline function jvp_batch(w::Val{B}, ::typeof(_load_entry),
+        xs::Tuple{Vector,Int,Int,Int,_Interleaved}, ds::Tuple) where {B}
+    ds[1] === nothing && return (_load_entry(xs...), nothing)
+    a, base, n, k = xs
+    i = base + 1 + (n - k - 1) * (B + 1)
+    return (@inbounds(a[i]), TangentBatch(ntuple(b -> @inbounds(a[i + b]), w)))
+end
+
+for (f, args) in ((push_tape!, Tuple{Stack,Any,_Interleaved}),
+    (pop_tape!, Tuple{Stack,_Interleaved}),
+    (_advance_tape!, Tuple{Stack,Int,_Interleaved}),
+    (_retreat_tape!, Tuple{Stack,Int,_Interleaved}),
+    (_store_entry!, Tuple{Vector,Int,Int,Int,Int,Any,_Interleaved}),
+    (_load_entry, Tuple{Vector,Int,Int,Int,_Interleaved}))
+    @eval @inline function jvp(::typeof($f), xs::$args, ds::Tuple)
+        y, d = jvp_batch(Val(1), $f, xs, ds)
+        return (y, _lane(d, 1))
+    end
+end
+
 for f in (_advance_tape!, _retreat_tape!)
     @eval @inline function jvp_batch(
             ::Val{B}, ::typeof($f), xs::Tuple{Stack,Int}, dxs::Tuple) where {B}

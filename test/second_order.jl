@@ -172,6 +172,27 @@ end
         sin, SecondOrder(R, R), 0.7)
 end
 
+include(joinpath(@__DIR__, "..", "benchmark", "loop_losses.jl"))
+
+@testset "Reused HVP tapes with nested loops" begin
+    backend = SecondOrder(F, R)
+    x = [-1.4, -0.6, 0.1, 0.63, 1.2]
+    for f in (stencil_loss, early_exit_loss), width in (1, 2, 4)
+        dirs = ntuple(i -> cos.(i .* eachindex(x)), width)
+        p = DI.prepare_hvp(f, backend, x, dirs)
+        out = map(similar, dirs)
+        for y in (x, -x, x)
+            before = copy(y)
+            H = ForwardDiff.hessian(f, y)
+            DI.hvp!(f, out, p, backend, y, dirs)
+            @test y == before
+            for i in eachindex(dirs)
+                @test out[i] ≈ H * dirs[i]
+            end
+        end
+    end
+end
+
 @testset "Captured DI gradient workspace" begin
     function swap_loss(x)
         a, b = copy(x), similar(x)

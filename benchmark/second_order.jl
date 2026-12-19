@@ -75,7 +75,8 @@ function compare(name, setup, ref)
         cell = try
             t_first = @elapsed (call = Base.invokelatest(setup, backend);
             res = Base.invokelatest(call))
-            if isapprox(res, ref; rtol = 1e-6)
+            if res isa Tuple ? all(map((a, b) -> isapprox(a, b; rtol = 1e-6), res, ref)) :
+               isapprox(res, ref; rtol = 1e-6)
                 b = @benchmark $call()
                 @sprintf("%s, %s, %.0fs", fmt_time(median(b).time),
                     fmt_mem(minimum(b).memory), t_first)
@@ -121,4 +122,22 @@ for (name, f, g, n) in (("loop", rosen_loop, rosen_grad, 50),
             H = similar(x, n, n)
             () -> DI.hessian!(f, H, prep, backend, x)
         end, ref)
+end
+
+include("loop_losses.jl")
+for (name, f, n) in (("stencil", stencil_loss, 1024), ("early exit", early_exit_loss, 128))
+    x = randn(Xoshiro(42), n)
+    for width in (1, 2, 4)
+        dirs = ntuple(i -> cos.(i .* eachindex(x)), width)
+        # Compare all lanes to directional differences of the reverse gradient.
+        h = 1e-5
+        grad(y) = DI.gradient(f, AutoIRDiff(), y)
+        ref = stack(v -> (grad(x + h * v) - grad(x - h * v)) / (2h), dirs)
+        compare("$name, HVP ×$width, N=$n",
+            backend -> begin
+                p = DI.prepare_hvp(f, backend, x, dirs)
+                out = map(similar, dirs)
+                () -> DI.hvp!(f, out, p, backend, x, dirs)
+            end, Tuple(eachcol(ref)))
+    end
 end

@@ -1707,6 +1707,16 @@ function _record_constant_reads!(
     return nothing
 end
 
+# A scalar taken from a local loop carry is saved by value. Its pullback
+# only accumulates into the shadow. Such a carry cannot be rematerialized
+# by _is_remat_getindex. Keep the read for caller storage and unknown aliases.
+function _saved_local_element(a::Operand, t::TypeRef, roots, records::_ConstantRecords)
+    _raw(a) isa BlockArgument || return false
+    t.type <: Base.IEEEFloat || return false
+    _barg_type(a).type <: Array{t.type} || return false
+    return !isempty(roots) && _all_local(roots, records)
+end
+
 function _collect_reads_and_muts!(
         block::Block,
         loop_stack::Vector{Int},
@@ -1840,13 +1850,16 @@ function _collect_reads_and_muts!(
                 _record_constant_reads!(constants.reads, idx, ord, loop_stack,
                     is_load ? args[2:end] : args, ssa_roots, ba_roots, root_acts)
             if primal_needed
-                for a in args
+                for (k, a) in enumerate(args)
                     aa = join_activity(
                         _val_activity(a, arg_acts, ssa_acts, ba_acts),
                         _any_root_active(a, ssa_roots, ba_roots, root_acts)
                     )
                     if aa == ACT_DUPLICATED || aa == ACT_MIXED
                         ar = _get_roots(a, ssa_roots, ba_roots)
+                        k == 1 && callee.f === Base.getindex &&
+                            _saved_local_element(a, _result_type(inst), ar, constants) &&
+                            continue
                         !isempty(ar) &&
                             push!(reads,
                                 _ReadRecord(

@@ -537,18 +537,28 @@ function emit_get_stack!(
     return stk
 end
 
+# Mark internal scalar records on both passes. A loop with early exits
+# can push dynamically and read by index, so these must agree on layout.
+function _mark_record!(call::Expr, t::TypeRef)
+    t.type <: Base.IEEEFloat && isconcretetype(t.type) &&
+        push!(call.args, Val(:interleaved))
+    return call
+end
+
 function emit_push!(b::SCIBuilder, block::Block, slot_id::Int,
         eltype::TypeRef, val::Operand)::SSAValue
     stk = emit_get_stack!(b, block, slot_id, eltype)
-    return emit!(
-        b, block, Expr(:call, GlobalRef(IRDiff, :push_tape!), stk, _raw(val)),
-        TypeRef(Nothing))
+    call = Expr(:call, GlobalRef(IRDiff, :push_tape!), stk, _raw(val))
+    _mark_record!(call, eltype)
+    return emit!(b, block, call, TypeRef(Nothing))
 end
 
 function emit_pop!(
         b::SCIBuilder, block::Block, slot_id::Int, eltype::TypeRef)::SSAValue
     stk = emit_get_stack!(b, block, slot_id, eltype)
-    return emit!(b, block, Expr(:call, GlobalRef(IRDiff, :pop_tape!), stk), eltype)
+    call = Expr(:call, GlobalRef(IRDiff, :pop_tape!), stk)
+    _mark_record!(call, eltype)
+    return emit!(b, block, call, eltype)
 end
 
 function emit_sizehint!(
@@ -612,8 +622,8 @@ function _index_tape!(
         et = TypeRef(b.tape_layout.slots[stacks[id]].eltype.type)
         stk = emit_get_stack!(b, block, stacks[id], et)
         move = op === :push_tape! ? :_advance_tape! : :_retreat_tape!
-        base = emit!(
-            b, block, Expr(:call, GlobalRef(IRDiff, move), stk, n_iter), TypeRef(Int))
+        cursor = _mark_record!(Expr(:call, GlobalRef(IRDiff, move), stk, n_iter), et)
+        base = emit!(b, block, cursor, TypeRef(Int))
         data = emit!(b, block, Expr(:call, GlobalRef(IRDiff, :_tape_data), stk),
             TypeRef(Vector{et.type}))
         body.body[uses[id][1]] = (;
@@ -3416,8 +3426,11 @@ function _diff_loop_fwd!(
         am_body.val_map[oba] = Operand(nba)
         has_undef = _maybe_undef(
             TypeRef(oba.type), k, passed)
-        if record_tbr && !has_undef
-            bt = TypeRef(widen_type(oba.type))
+        # As for counted loops, scalar carries only need a tape slot
+        # when the reverse computation actually needs their primal.
+        bt = TypeRef(widen_type(oba.type))
+        if record_tbr && !has_undef &&
+           (oba.id in ctx.analysis.tbr_blockargs || !(bt.type <: Union{Int,Base.IEEEFloat}))
             if bt.type !== Nothing && !(isbitstype(bt.type) && sizeof(bt.type) == 0)
                 slot, et = _ensure_barg_tbr_slot!(ctx, fwd_b, oba.id, bt)
                 emit_push!(fwd_b, fwd_body, slot, et, Operand(nba))

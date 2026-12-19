@@ -72,6 +72,18 @@ end
 end
 @inline _load_entry(data::Vector, base::Int, n::Int, k::Int) = @inbounds data[base + n - k]
 
+# Only internal scalar tape operations carry this marker. Plain reverse mode
+# uses the normal layout. Forward over reverse stores (x, dx₁, …, dx_B)
+# contiguously, avoiding a separate memory stream per lane per saved value.
+const _Interleaved = Val{:interleaved}
+@inline push_tape!(s, x, ::_Interleaved) = push_tape!(s, x)
+@inline pop_tape!(s, ::_Interleaved) = pop_tape!(s)
+@inline _advance_tape!(s, n, ::_Interleaved) = _advance_tape!(s, n)
+@inline _retreat_tape!(s, n, ::_Interleaved) = _retreat_tape!(s, n)
+@inline _store_entry!(a, base, lo, iv, st, x, ::_Interleaved) = _store_entry!(
+    a, base, lo, iv, st, x)
+@inline _load_entry(a, base, n, k, ::_Interleaved) = _load_entry(a, base, n, k)
+
 @inline reset!(s::Stack) = (s.ptr = 0; s)
 
 @inline function reset!(t::Tape{S}) where {S<:Tuple}
