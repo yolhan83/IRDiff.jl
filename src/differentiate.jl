@@ -1075,7 +1075,6 @@ struct _RematOp                         # like `i + 1`
     fn::FuncRef
     args::Vector{Operand}
     type::TypeRef
-    size::Int                           # number of operations
 end
 
 struct DiffContext
@@ -1105,6 +1104,9 @@ struct DiffContext
     remat_getfield::Dict{Int,_RematGetfield}           # by orig ssa_idx
     remat_getindex::Dict{Int,_RematGetindex}
     remat_ops::Dict{Int,_RematOp}
+    remat_depth::IdDict{Block,Int}
+    remat_users::_Consumers
+    remat_seen::Vector{Int}  # scratch for a bounded walk of the expression DAG
     bc_arg_tuples::Set{Int}                            # tuples holding the arguments of a `Broadcasted`
     plain_broadcasts::Set{Int}                         # `Broadcasted` differentiated as ordinary structs
     rev_needed::Set{Int}                               # values needed by the reverse of their own block
@@ -1125,11 +1127,14 @@ const _READONLY_ARRAY_OPS = _functions([
     Base.Broadcast.broadcasted, Base.Broadcast.materialize
 ])
 
-function _mark_escaped_args!(escaped::Set{Int}, block::Block)
+function _mark_escaped_args!(escaped::Set{Int}, block::Block,
+        depths::IdDict{Block,Int}, depth::Int)
+    depths[block] = depth
     for inst in instructions(block)
         stmt = _statement(inst)
         if stmt isa ControlFlowOp
-            _walk_child_blocks(b -> _mark_escaped_args!(escaped, b), stmt)
+            inner = depth + (stmt isa Union{ForOp,WhileOp,LoopOp})
+            _walk_child_blocks(b -> _mark_escaped_args!(escaped, b, depths, inner), stmt)
             continue
         end
         (; fn, args) = _extract_call(stmt)
@@ -1143,13 +1148,17 @@ function _mark_escaped_args!(escaped::Set{Int}, block::Block)
     end
 end
 
-function _collect_remat_safe_args(sci::StructuredIRCode, analysis::AnalysisResult)::Set{Int}
+function _collect_remat_safe_args(sci::StructuredIRCode, analysis::AnalysisResult,
+        depths::IdDict{Block,Int}, aliased::Bool)::Set{Int}
     n_args = length(sci.argtypes)
     escaped = Set{Int}()
-    _mark_escaped_args!(escaped, sci.entry)
+    _mark_escaped_args!(escaped, sci.entry, depths, 0)
+    # A write through another argument can invalidate an otherwise read-only load.
+    aliased && any(_is_arg_key, analysis.written_roots) && return Set{Int}()
     safe = Set{Int}()
     for k in 1:n_args
-        if !(_arg_key(k) in analysis.mutated_roots) && !(k in escaped)
+        if !(_arg_key(k) in analysis.mutated_roots) &&
+           !(_arg_key(k) in analysis.written_roots) && !(k in escaped)
             push!(safe, k)
         end
     end
@@ -1224,7 +1233,10 @@ end
     ok_arr = (_raw(arr) isa Argument && (_id(arr) in ctx.remat_safe_args)) ||
              (_raw(arr) isa SSAValue && haskey(ctx.remat_getfield, _id(arr)))
     ok_arr || return false
+    # Custom indexing can have effects even when no array is written.
+    _orig_type(arr, ctx.arg_types, ctx.ssa_types).type <: Array || return false
     for k in 2:length(args)
+        _orig_type(args[k], ctx.arg_types, ctx.ssa_types).type === Int || return false
         _is_remat_index(ctx, args[k]) || return false
     end
     return true
@@ -1237,34 +1249,66 @@ end
 const _REMAT_INT_OPS = (Base.add_int, Base.sub_int, Base.mul_int)
 const _REMAT_FLOAT_OPS = (Base.add_float, Base.sub_float, Base.mul_float, Base.neg_float)
 const _MAX_REMAT_SIZE = 6
-# Number of operations to compute `a` again, `typemax(Int)` when it must be stored
-function _remat_size(ctx::DiffContext, a::Operand)::Int
+# Count each SSA definition once, as _remat_val! caches it in the local
+# adjoint map. Loads and products cost two units, simple arithmetic one.
+_remat_weight(fn::FuncRef) = fn.f === Base.mul_float || fn.f === Base.mul_int ? 2 : 1
+function _remat_cost(ctx::DiffContext, a::Operand)::Int
     if _raw(a) isa SSAValue
-        haskey(ctx.remat_ops, _id(a)) && return ctx.remat_ops[_id(a)].size
-        return haskey(ctx.remat_getindex, _id(a)) ? 1 : typemax(Int)
+        id = _id(a)
+        id in ctx.remat_seen && return 0
+        length(ctx.remat_seen) >= _MAX_REMAT_SIZE - 1 && return typemax(Int)
+        push!(ctx.remat_seen, id)
+        if haskey(ctx.remat_ops, id)
+            op = ctx.remat_ops[id]
+            return _remat_cost(ctx, op.args, _remat_weight(op.fn))
+        elseif haskey(ctx.remat_getindex, id)
+            return _remat_cost(ctx, ctx.remat_getindex[id].indices, 2)
+        end
+        return typemax(Int)
     elseif _raw(a) isa BlockArgument
         return _id(a) in ctx.for_iv_ids ? 0 : typemax(Int)
     end
     return _raw(a) isa Union{Int,Float64,Float32,Float16} ? 0 : typemax(Int)
 end
+function _remat_cost(ctx::DiffContext, args::Vector{Operand}, cost::Int)::Int
+    for a in args
+        n = _remat_cost(ctx, a)
+        n == typemax(Int) && return n
+        cost += n
+    end
+    return cost
+end
+
+# Repeated tape traffic makes a loop a better candidate. Cap the bonus
+# after two levels and reserve one unit for each additional consumer
+# (up to two) since distinct regions may have to replay independently.
+function _remat_budget(depth::Int, uses::Int)
+    _MAX_REMAT_SIZE + 2 * min(depth, 2) - clamp(uses - 1, 0, 2)
+end
+
 function _record_remat_op!(
-        ctx::DiffContext, idx::Int, fn::FuncRef, args::Vector{Operand}, typ::TypeRef)::Bool
+        ctx::DiffContext, idx::Int, fn::FuncRef, args::Vector{Operand}, typ::TypeRef, depth::Int)::Bool
     T = TypeRef(widen_type(typ.type))
     (T.type === Int && _among(fn.f, _REMAT_INT_OPS)) ||
         (_among(T.type, (Float64, Float32, Float16)) && _among(fn.f, _REMAT_FLOAT_OPS)) ||
         return false
-    size = 1
-    for a in args
-        n = _remat_size(ctx, a)
-        n > _MAX_REMAT_SIZE && return false
-        size += n
-    end
-    size <= _MAX_REMAT_SIZE || return false
-    ctx.remat_ops[idx] = _RematOp(fn, copy(args), T, size)
+    users = get(ctx.remat_users, _ssa_key(idx), nothing)
+    uses = users === nothing ? 0 : length(users)
+    empty!(ctx.remat_seen)
+    _remat_cost(ctx, args, _remat_weight(fn)) <= _remat_budget(depth, uses) || return false
+    ctx.remat_ops[idx] = _RematOp(fn, copy(args), T)
     return true
 end
+# Different SSA instructions can load the same element. Only share the
+# emitted value within this reverse block, never between sibling arms.
+struct _RematLoadKey
+    array::IRKey
+    index::Union{IRKey,Int}
+end
+const _RematLoads = Dict{_RematLoadKey,Operand}
 function _remat_val!(
-        ctx::DiffContext, b::SCIBuilder, block::Block, am::AdjointMap, a::Operand)
+        ctx::DiffContext, b::SCIBuilder, block::Block, am::AdjointMap, a::Operand,
+        loads::_RematLoads)
     _raw(a) isa SSAValue || return resolve_val(am, a)
     haskey(am.val_map, a) && return resolve_val(am, a)
     id = _id(a)
@@ -1272,20 +1316,32 @@ function _remat_val!(
         return _remat_getfield!(ctx, b, block, am, id)
     elseif haskey(ctx.remat_getindex, id)
         (; array, indices, type) = ctx.remat_getindex[id]
+        key = if length(indices) == 1 && _raw(only(indices)) isa Union{Int,IRRef}
+            i = only(indices)
+            _RematLoadKey(
+                _ir_key(array)::IRKey, _raw(i) isa Int ? _int(i) : _ir_key(i)::IRKey)
+        else
+            nothing
+        end
+        if key !== nothing && haskey(loads, key)
+            am.val_map[a] = loads[key]
+            return loads[key]
+        end
         arr_val = _raw(array) isa SSAValue && haskey(ctx.remat_getfield, _id(array)) ?
                   _remat_getfield!(ctx, b, block, am, _id(array)) :
                   resolve_val(am, array)
         vals = Operand[arr_val]
         append!(
-            vals, Operand[_remat_val!(ctx, b, block, am, x) for x in indices])
+            vals, Operand[_remat_val!(ctx, b, block, am, x, loads) for x in indices])
         # The forward pass has checked the bounds
         res = emit!(
             b, block, Expr(:call, _getindex_inbounds, _raws(vals)...), type)
         am.val_map[a] = Operand(res)
+        key === nothing || (loads[key] = Operand(res))
         return Operand(res)
     elseif haskey(ctx.remat_ops, id)
         (; fn, args, type) = ctx.remat_ops[id]
-        vals = Operand[_remat_val!(ctx, b, block, am, x) for x in args]
+        vals = Operand[_remat_val!(ctx, b, block, am, x, loads) for x in args]
         res = emit!(b, block, Expr(:call, fn.f, _raws(vals)...), type)
         am.val_map[a] = Operand(res)
         return Operand(res)
@@ -1549,14 +1605,14 @@ function DiffContext(
         arg_types::TypeList,
         shadow_types::TypeList,
         config::IRDiffConfig,
-        world::UInt
+        world::UInt, index::_AnalysisIndex
 )
-    ssa_types = TypeMap()
-    _collect_ssa_types!(ssa_types, sci.entry)
+    ssa_types = index.types
     plain = _collect_plain_broadcasts(sci.entry)
     for_iv_ids = Set{Int}()
     _collect_for_iv_args!(for_iv_ids, sci.entry)
-    remat_safe_args = _collect_remat_safe_args(sci, analysis)
+    depths = IdDict{Block,Int}()
+    remat_safe_args = _collect_remat_safe_args(sci, analysis, depths, config.aliased)
     config.checkpointing isa Revolve && _record_replay_needs!(analysis, sci.entry)
     _record_memory_refs!(analysis, sci.entry, ssa_types)
     return DiffContext(
@@ -1584,6 +1640,7 @@ function DiffContext(
         Dict{Int,_RematGetfield}(),
         Dict{Int,_RematGetindex}(),
         Dict{Int,_RematOp}(),
+        depths, index.users, Int[],
         _collect_bc_arg_tuples!(Set{Int}(), plain, sci.entry),
         plain,
         Set{Int}(),
@@ -2971,7 +3028,8 @@ function _differentiate_block_fwd!(
             end
         end
 
-        if record_tbr && _record_remat_op!(ctx, idx, fn, args, typ)
+        if record_tbr &&
+           _record_remat_op!(ctx, idx, fn, args, typ, ctx.remat_depth[orig_block])
             nothing
         elseif record_tbr && _needs_tbr_push(ctx, idx, typ, extra_tbr)
             slot, et = _ensure_tbr_slot!(ctx, fwd_b, idx, typ)
@@ -3468,6 +3526,7 @@ function _differentiate_block_rev!(
     cf_getfields = _collect_cf_getfields(orig_block)
     pop_before_pos, _ = _compute_block_primal_needs(ctx, orig_block, outer_needed)
 
+    loads = _RematLoads()
     # Helper to pop any TBR SSAs due right before reversing position `p`
     function _pop_due_at!(p::Int)
         consume_tbr || return
@@ -3477,7 +3536,8 @@ function _differentiate_block_rev!(
             if haskey(ctx.remat_getfield, id)
                 _remat_getfield!(ctx, rev_b, rev_block, am_rev, id)
             elseif haskey(ctx.remat_getindex, id) || haskey(ctx.remat_ops, id)
-                _raw(_remat_val!(ctx, rev_b, rev_block, am_rev, Operand(SSAValue(id))))
+                _raw(_remat_val!(
+                    ctx, rev_b, rev_block, am_rev, Operand(SSAValue(id)), loads))
             elseif haskey(ctx.tbr_slots, id) && !haskey(am_rev.val_map, SSAValue(id))
                 slot, et = ctx.tbr_slots[id]
                 am_rev.val_map[SSAValue(id)] = Operand(emit_pop!(
@@ -5378,11 +5438,11 @@ function differentiate_structured_ir(
         shadow_types::TypeList,
         ret_type::Type,
         config::IRDiffConfig;
-        world::UInt = get_world_counter()
+        world::UInt = get_world_counter(), index::_AnalysisIndex = _analysis_index(sci)
 )
     N = length(arg_types)
     tape_layout = TapeLayout()
-    ctx = DiffContext(sci, analysis, arg_types, shadow_types, config, world)
+    ctx = DiffContext(sci, analysis, arg_types, shadow_types, config, world, index)
     _check_lost_derivatives(sci, analysis, arg_activities, arg_types, ctx.ssa_types)
 
     # Pre-scan primal needs on entry block so TBR slots are complete

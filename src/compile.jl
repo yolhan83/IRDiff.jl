@@ -146,7 +146,7 @@ function compile_ad_plan_by_type(
         shadow_types,
         ret_type.type,
         config;
-        world = world
+        world = world, index = index
     )
 
     ir_fwd = lower_to_ir(sci_fwd, config.verify_ir)

@@ -777,4 +777,92 @@ end
         end
     end
 end
+
+function shared_recurrence(x)
+    s = 0.0
+    for i in eachindex(x)
+        a = x[i]
+        b = a * a + 0.125
+        c = b * b + b
+        s = 0.25s + c * c
+    end
+    return s
+end
+
+function repeated_loads(x)
+    s = 0.0
+    for i in 1:(length(x) - 1)
+        s += 100 * (x[i + 1] - x[i]^2)^2 + (1 - x[i])^2
+    end
+    return s
+end
+
+function branch_loads(x)
+    if x[1] > 0
+        y = x[2] * x[2]
+    else
+        y = x[2] * x[2] * x[2]
+    end
+    return y
+end
+
+function changed_load(x)
+    v = view(x, 1:1)
+    y = x[1] * x[1]
+    v[1] = x[2]
+    return y + x[1] * x[1]
+end
+
+function replay_loads(p)
+    sci = D.closure_source(p.plan.rev_mc.oc)
+    return count(i -> D._extract_call(D._statement(i)).fn.f === D._getindex_inbounds,
+        (i for b in S.eachblock(sci.entry) for i in S.instructions(b)))
+end
+
+@testset "Rematerialization shares work within a reverse region" begin
+    @test D._remat_budget(0, 1) < D._remat_budget(1, 1) < D._remat_budget(2, 1)
+    @test D._remat_budget(2, 1) == D._remat_budget(10, 1)
+    @test D._remat_budget(1, 3) < D._remat_budget(1, 1)
+    @test D._remat_weight(D.FuncRef(Base.mul_float)) >
+          D._remat_weight(D.FuncRef(Base.add_float))
+    x = sin.(1.0:64.0)
+    for (f, n) in (
+        (shared_recurrence, 1), (repeated_loads, 2), (branch_loads, 2), (changed_load, 0))
+        p = D.prepare_gradient(f, x)
+        @test replay_loads(p) == n
+        for z in (x, -x, copy(x))
+            y, g = D.value_and_gradient(p, f, copy(z))
+            @test y ≈ f(copy(z))
+            @test g ≈ ForwardDiff.gradient(f, copy(z))
+            @test all(s -> s.ptr == 0, p.tape.stacks)
+        end
+        if f === shared_recurrence
+            @test all(s -> length(s.data) < length(x), p.tape.stacks)
+        end
+    end
+end
+
+struct ObservedVector <: AbstractVector{Float64}
+    data::Vector{Float64}
+end
+const observed_data = [3.0, 4.0]
+const observed_reads = Ref(0)
+Base.size(x::ObservedVector) = size(x.data)
+function Base.getindex(x::ObservedVector, i::Int)
+    x.data === observed_data && (observed_reads[] += 1)
+    return x.data[i]
+end
+Base.setindex!(x::ObservedVector, v, i::Int) = setindex!(x.data, v, i)
+
+@testset "Reverse does not repeat effectful indexing" begin
+    square(x) = x[1] * x[1]
+    x = ObservedVector(observed_data)
+    p = D.prepare_gradient(square, x)
+    @test replay_loads(p) == 0
+    observed_reads[] = 0
+    y, g = D.value_and_gradient(p, square, x)
+    @test y == 9.0
+    @test observed_reads[] == 2
+    @test g == [6.0, 0.0]
+end
 end
