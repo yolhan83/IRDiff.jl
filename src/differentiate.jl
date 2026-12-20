@@ -872,7 +872,8 @@ end
 # The shadow of a tuple has `nothing` for what carries no derivative. Memory and rules want the type of the value.
 function _full_shadow!(b::SCIBuilder, block::Block, x::Operand, sh::Operand, T::TypeRef)
     T = TypeRef(widen_type(T.type))
-    _duplicated_shadow_type(T) === T.type && return sh
+    # Mixed shadows omit scalar fields, which start at zero in storage.
+    _activity(T.type) != ACT_MIXED && _duplicated_shadow_type(T) === T.type && return sh
     return Operand(emit!(b, block,
         Expr(:call, GlobalRef(IRDiff, :_shadow_like), _raw(x), _raw(sh)), T))
 end
@@ -916,9 +917,7 @@ function _is_memory_element_access(
         act != ACT_CONST || return false
     _is_memory_element(_orig_type(args[1], ctx.arg_types, ctx.ssa_types), typ) ||
         return false
-    act == ACT_DUPLICATED && return true
-    throw(ArgumentError("IRDiff reverse mode does not support arrays whose elements hold both numbers and \
-        arrays (here `$(widen_type(typ.type))`). Use one array for the numbers and another one for the arrays."))
+    return act in (ACT_DUPLICATED, ACT_MIXED)
 end
 
 function _is_alloc_fn(fn::FuncRef)::Bool
@@ -2500,10 +2499,14 @@ function _differentiate_block_fwd!(
                 sh_res = emit!(
                     fwd_b, fwd_block,
                     Expr(:call, fn.f, _raw(parent_sh), _raws(fargs[2:end])...),
-                    act == ACT_DUPLICATED ? typ : sh_t)
-                sh_elem = act == ACT_DUPLICATED ?
-                          _partial_shadow!(fwd_b, fwd_block, Operand(sh_res), typ) :
-                          Operand(sh_res)
+                    typ)
+                sh_elem = if act == ACT_DUPLICATED
+                    _partial_shadow!(fwd_b, fwd_block, Operand(sh_res), typ)
+                else
+                    # Reuse the stored array shadows without allocating fresh ones.
+                    Operand(emit!(fwd_b, fwd_block,
+                        Expr(:call, GlobalRef(IRDiff, :_fshadow_part), sh_res, sh_res), sh_t))
+                end
                 am_fwd.shadows[orig_ssa] = sh_elem
                 if record_tbr && _needs_shadow_push(ctx, idx, extra_tbr)
                     sh_slot, _ = _ensure_shadow_tbr_slot!(
@@ -3843,15 +3846,26 @@ function _differentiate_block_rev!(
 
             _check_shadows(ctx, am_rev, idx, fn, args, act, dy)
 
-            _is_memory_element_access(ctx, fn, args, typ, act) && continue
+            # Mixed reads also scatter scalar cotangents via the ordinary indexing primitives.
+            act == ACT_DUPLICATED && _is_memory_element_access(ctx, fn, args, typ, act) &&
+                continue
             if (fn.f === Base.setindex! && length(args) >= 3 ||
                 fn.f === Core.memoryrefset! && length(args) >= 2) &&
                _is_memory_element(_orig_type(args[1], ctx.arg_types, ctx.ssa_types),
                 _orig_type(args[2], ctx.arg_types, ctx.ssa_types))
                 ridxs = Operand[resolve_val(am_rev, a) for a in args[3:end]]
+                dA = get_shadow(am_rev, args[1])
+                v = args[2]
+                if _raw(dA) !== nothing && _orig_activity(v, ctx.analysis) == ACT_MIXED
+                    vt = _orig_type(v, ctx.arg_types, ctx.ssa_types)
+                    read = fn.f === Base.setindex! ? Base.getindex : Core.memoryrefget
+                    elem = emit!(rev_b, rev_block,
+                        Expr(:call, read, _raw(dA), _raws(ridxs)...), vt)
+                    dv = _emit_element_cotangent!(rev_b, rev_block, elem, dA, vt)
+                    accum_adj!(rev_b, rev_block, am_rev, v, Operand(dv), vt)
+                end
                 for (slots, A) in zip((ctx.ow_shadow_slots, ctx.ow_slots),
-                    _operands(Any[_raw(get_shadow(am_rev, args[1])),
-                        _raw(resolve_val(am_rev, args[1]))]))
+                    _operands(Any[_raw(dA), _raw(resolve_val(am_rev, args[1]))]))
                     haskey(slots, idx) || continue
                     saved = emit_pop!(rev_b, rev_block, slots[idx]...)
                     emit!(rev_b, rev_block,

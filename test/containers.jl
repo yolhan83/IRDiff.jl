@@ -294,6 +294,30 @@ end
     @test same_as_forwarddiff(x -> sum(circshift(x .^ 2, 1) .* [1.0, 2.0]))
 end
 
+struct MixedElement
+    v::Vector{Float64}
+    a::Float64
+    b::Float64
+end
+
+@testset "Array elements with shared storage and scalar gradients" begin
+    backend = AutoIRDiff(chainrules_fallback = false)
+    x = [1.0, 2.0]
+    function fields(x)
+        xs = [MixedElement(x, sum(x), 0.0), MixedElement(2x, prod(x), 0.0)]
+        return xs[1].a + xs[2].b
+    end
+    function overwrite(x)
+        xs = [MixedElement(x, sum(x), 0.0)]
+        y = xs[1].a + sum(xs[1].v)
+        xs[1] = MixedElement(2x, 0.0, prod(x))
+        return y + xs[1].b + xs[1].b + sum(xs[1].v)
+    end
+    @test IRDiff.gradient(fields, x; backend) == [1.0, 1.0]
+    @test IRDiff.gradient(overwrite, x; backend) == [8.0, 6.0]
+    @test IRDiff.gradient(x -> mapreduce(sum, +, [x, 2x]), x; backend) == [3.0, 3.0]
+end
+
 @testset "sum(f, x)" begin
     f = x -> sum(e -> e^2 + sin(e), x)
     x = collect(range(0.1, 1; length = 100))

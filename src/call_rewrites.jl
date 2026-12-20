@@ -372,7 +372,8 @@ function _rewritten_call(
             return Expr(:call, _matmul_loop, _raws(args)...)
         end
     elseif f.f === Base.mapreduce && n == 3 &&
-           (_is_plain_array(types[3]) || _is_struct_array(types[3], numbers))
+           (_is_plain_array(types[3]) || _is_struct_array(types[3], numbers) ||
+            (types[3].type <: DenseArray{<:AbstractArray} && _holds_objects(types[3])))
         return Expr(:call, _mapreduce_loop, _raws(args)...)
     end
     return nothing
