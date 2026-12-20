@@ -318,6 +318,21 @@ end
     @test IRDiff.gradient(x -> mapreduce(sum, +, [x, 2x]), x; backend) == [3.0, 3.0]
 end
 
+struct RepeatedValue <: AbstractVector{Float64}
+    value::Float64
+    n::Int
+end
+Base.size(v::RepeatedValue) = (v.n,)
+Base.getindex(v::RepeatedValue, i::Int) = v.value
+
+@testset "Broadcast with an immutable vector" begin
+    x = [0.7, 1.3, 0.2]
+    for n in (1, 3)
+        f = x -> sum(abs2, x .- RepeatedValue(x[1], n))
+        @test DI.gradient(f, R, x) ≈ [-0.2, 1.2, -1.0]
+    end
+end
+
 @testset "sum(f, x)" begin
     f = x -> sum(e -> e^2 + sin(e), x)
     x = collect(range(0.1, 1; length = 100))

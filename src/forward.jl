@@ -65,8 +65,9 @@ const _FWD_PLAN_CACHE = Dict{_Key,_CachedPlan}()
 
 # Filled once the enclosing plan is compiled: lets a recursive function call its own forward plan.
 mutable struct _RecursiveClosure{C<:_ForwardClosure}
+    used::Bool
     closure::C
-    _RecursiveClosure{C}() where {C} = new{C}()
+    _RecursiveClosure{C}() where {C} = new{C}(false)
 end
 @inline (c::_RecursiveClosure{C})(args::Vararg{Any,N}) where {C,N} = (c.closure::C)(args...)
 
@@ -1121,8 +1122,22 @@ function _forward_builtin!(
         obj = ds[1]
         obj_t = _emitted_type(b, obj)
         if _raw(fld) isa Symbol || _raw(fld) isa Int
-            set!(_emit_static_getfield!(
-                b, block, y, fargs, obj, obj_t, _orig_type(b, args[1]), fld, ct))
+            # A dynamic call can return a tuple with a known array field
+            # alongside an abstract field. Preserve its type across reinference.
+            narrow = _is_batched(b) && obj_t.type === Any &&
+                     Base.isconcretetype(typ.type) && typ.type <: Array &&
+                     _ir_key(obj) in b.materialized
+            if narrow
+                y = Operand(_emit!(
+                    b, block, Expr(:call, Core.typeassert, _raw(y), typ.type), typ))
+                e.vals[ssa] = y
+            end
+            d = _emit_static_getfield!(
+                b, block, y, fargs, obj, obj_t, _orig_type(b, args[1]), fld, ct)
+            if narrow
+                d = _emit!(b, block, Expr(:call, Core.typeassert, d, ct.type), ct)
+            end
+            set!(d)
         else
             m = _emit_materialized!(b, block, e, args[1], _orig_type(b, args[1]), obj)
             if _is_batched(b)
@@ -1585,7 +1600,10 @@ end
 
 function _child_closure(b::FwdBuilder, @nospecialize(tt), @nospecialize(mask::_Mask))
     rec = get(b.in_progress, _Key((tt, mask)), nothing)
-    rec === nothing || return rec
+    if rec !== nothing
+        rec.used = true
+        return rec
+    end
     return get_or_compile_forward_plan(
         tt, mask, b.config; world = b.world, in_progress = b.in_progress).closure
 end
@@ -1866,13 +1884,17 @@ function _rewrite_forward_block!(
                _is_sum_over_arrays(types[1], types[2])
             Expr(:call, _sum_loop, _raws(args)...)
         elseif f.f === Base.Broadcast.materialize && length(args) == 1 &&
-               _is_array_broadcast(types[1]) && _has_struct_elements(types[1], TypeRef(Number))
+               _is_array_broadcast(types[1]) &&
+               _has_struct_elements(types[1], TypeRef(Number))
             # Differentiate the element constructor once for the whole batch.
             Expr(:call, _broadcast_loop, _raw(args[1]))
         elseif f.f === Base.map && length(args) in (2, 3) &&
-               ((_is_active_function(types[1]) && all(_is_plain_array, @view types[2:end])) ||
+               ((_is_active_function(types[1]) &&
+                 all(_is_plain_array, @view types[2:end])) ||
                 (length(args) == 2 && types[2].type <: Array &&
-                 _is_struct_array(types[2], TypeRef(Number))))
+                 _is_struct_array(types[2], TypeRef(Number))) ||
+                (length(args) == 2 && types[2].type <: StridedArray &&
+                 _is_mapped_sum(types[1], types[2])))
             # A loop calls the plan directly. The generic map rule looks it up per lane.
             Expr(:call, _map_loop, _raws(args)...)
         else
@@ -2002,15 +2024,21 @@ function _compile_forward_plan(
 
     sci_fwd = StructuredIRCode(Any[_raw_types(b.arg_types)...], Any[], entry, b.next_ssa)
     _prune_ad!(sci_fwd)
+    # Forcing a wider return type than Julia infers can leave the opaque
+    # closure interpreted. Recursive calls and opaque caches need the exact
+    # signature promised before emission.
+    narrow = mi !== nothing && !rec.used && !Base.isconcretetype(R.type)
     mc = make_misty_closure(
-        lower_to_ir(sci_fwd, config.verify_ir); verify = config.verify_ir, rettype = Tuple{
+        lower_to_ir(sci_fwd, config.verify_ir); verify = config.verify_ir,
+        narrow_return = narrow, rettype = Tuple{
             R.type,D.type})
     register_closure_source!(mc.oc, sci_fwd)
     _check_strict(mc, "forward plan", tt)
-    closure = _construct(C.type, mc.oc)::_ForwardClosure
-    Core.setfield!(rec, :closure, closure)
+    closure = _construct(_ForwardClosure, mc.oc)::_ForwardClosure
+    rec.used && Core.setfield!(rec, :closure, closure)
     tangent_mc = _derivative_closure(sci_fwd, FuncRef(mc), R, true, config)
-    tangent_closure = FuncRef(_construct(C.type, _closure(tangent_mc.f::MistyClosure)))
+    tangent_closure = FuncRef(_construct(
+        typeof(closure), _closure(tangent_mc.f::MistyClosure)))
     return _construct(
         ForwardADPlan, tt, world, mask, config, closure, tangent_closure.f, mc, R)::ForwardADPlan
 end
