@@ -1628,27 +1628,27 @@ end
 @inline Base.typemin(::Type{_ScalarDual{T}}) where {T<:Real} = _ScalarDual{T}(
     typemin(T), zero(T))
 
-# Keep both accumulators visible to SIMD and preserve the stride of each view.
-@inline function _strided_abs2_jvp(x, dx)
+# Reduce the two fields independently so LLVM can vectorize the mapped sum.
+@inline function _sum_dual_kernel(k, x, dx)
     y = dy = zero(eltype(x))
     @inbounds @simd for i in eachindex(x, dx)
-        v = x[i]
-        y += abs2(v)
-        dy += (2 * v) * dx[i]
+        v = k(x[i], dx[i])
+        y += v.val
+        dy += v.deriv
     end
     return y, dy
 end
 
 # Elements carry both value and derivative through the reduction operator
 @inline function _jvp_mapreduce(f, df, op, x, dx, nt::NamedTuple)
-    # StridedVector also includes device arrays that forbid scalar indexing.
-    if f === abs2 && df === nothing && (op === Base.add_sum || op === (+)) &&
-       isempty(nt) && x isa StridedVector{<:Union{Float32,Float64}} &&
-       dx isa StridedVector{eltype(x)} && _is_host_array(typeof(x)) &&
-       _is_host_array(typeof(dx))
-        return _strided_abs2_jvp(x, dx)
-    end
     k = elementwise_kernel(f, df, (x,), (dx,))
+    # StridedVector also includes device arrays that forbid scalar indexing.
+    if (op === Base.add_sum || op === (+)) && isempty(nt) && k isa _DualKernel &&
+       x isa StridedVector{<:Union{Float32,Float64}} && dx isa StridedVector{eltype(x)} &&
+       _is_host_array(typeof(x)) && _is_host_array(typeof(dx)) &&
+       Base.promote_op(k, eltype(x), eltype(dx)) === _ScalarDual{eltype(x)}
+        return _sum_dual_kernel(k, x, dx)
+    end
     bc = Base.Broadcast.instantiate(Base.Broadcast.broadcasted(
         k, x, _drop_nothing((dx,))...))
     return _reduce_duals(op, bc, nt)

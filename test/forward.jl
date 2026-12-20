@@ -245,7 +245,7 @@ gpu_mul(x) = sum(abs2, mul!(similar(x, 2), reshape(x, 2, 2), x[1:2]))
         @test check(f, x, dx)
     end
 
-    @testset "Squared norms of strided views" begin
+    @testset "Mapped sums of strided views" begin
         odds(z) = sum(abs2, view(z, 1:2:length(z)))
         backwards(z) = mapreduce(abs2, +, view(z, length(z):-3:1))
         b = AutoIRDiffForward()
@@ -257,6 +257,23 @@ gpu_mul(x) = sum(abs2, mul!(similar(x, 2), reshape(x, 2, 2), x[1:2]))
                 y, (dy,) = DI.value_and_pushforward(f, p, b, z, (dz,))
                 @test y ≈ f(z)
                 @test dy ≈ 2 * dot(z[idx], dz[idx])
+            end
+        end
+    end
+
+    @testset "Mapped sums with user functions" begin
+        cube(t) = t * t * t
+        poly(t) = t * (t + 1)
+        cubes(z) = sum(cube, view(z, 1:2:length(z)))
+        polys(z) = mapreduce(poly, +, view(z, length(z):-3:1))
+        for T in (Float32, Float64)
+            z = T.(range(-1, 2; length = 1025))
+            dz = reverse(z)
+            for (f, idx, df) in ((cubes, 1:2:length(z), t -> 3 * t^2),
+                (polys, length(z):-3:1, t -> 2 * t + 1))
+                y, dy = value_and_pushforward(f, z, dz)
+                @test y ≈ f(z)
+                @test dy ≈ dot(df.(z[idx]), dz[idx])
             end
         end
     end
