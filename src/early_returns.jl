@@ -83,7 +83,7 @@ function _take_after!(block::Block, idx::Int)
     # Keep result projections in the producer's region. Reverse mode collects
     # their adjoints there, before seeding the two branches.
     while p < length(m.stmts)
-        field = _field_of(m.stmts[p + 1])
+        field = _field_of(_statement(m.stmts[p + 1]))
         (field === nothing || first(field) != idx) && break
         p += 1
     end

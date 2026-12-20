@@ -2266,12 +2266,12 @@ end
 
 # Resolve the exact annotations only once the argument tangents are known.
 # Method discovery alone cannot tell Const and Duplicated arguments apart.
-function _select_enzyme_forward(f, tt, R, active, width, world)
-    kw = f === Core.kwcall ? tt.parameters[1] : Nothing
-    if f === Core.kwcall
-        f = tt.parameters[2].instance
-        tt = Tuple{tt.parameters[3:end]...}
-        active = (false, active[4:end]...)
+function _select_enzyme_forward(callee, types, R, activity, width, world)
+    f, tt, active, kw = if callee === Core.kwcall
+        (types.parameters[2].instance, Tuple{types.parameters[3:end]...},
+            (false, activity[4:end]...), types.parameters[1])
+    else
+        (callee, types, activity, Nothing)
     end
     function signature(n)
         cfg = EnzymeRules.FwdConfig{R !== Nothing,!_is_fwd_inactive(R),n,false,false}

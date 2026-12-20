@@ -596,7 +596,8 @@ function _auto_gradient_prep(strict, sig, settings, f::F, backend, x, contexts) 
                 intersect!(remaining, err.available)
             end
             isempty(remaining) && throw(ArgumentError(
-                "No common automatic batch width for this gradient. " * sprint(showerror, err)))
+                "No common automatic batch width for this gradient. " *
+                sprint(showerror, err)))
             settings = DI.BatchSizeSettings(popfirst!(remaining), n)
         end
     end
