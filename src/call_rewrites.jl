@@ -302,8 +302,14 @@ function _has_struct_elements(T::TypeRef, numbers::TypeRef)::Bool
         T.type <: Base.Broadcast.Broadcasted{<:Base.Broadcast.DefaultArrayStyle} ||
         return false
     R = TypeRef(infer_return_type(FuncRef(Base.Broadcast.materialize), Tuple{T.type}))
-    R.type isa DataType && R.type <: AbstractArray || return false
-    E = TypeRef(_eltype(R.type))
+    E = if R.type isa DataType && R.type <: AbstractArray
+        TypeRef(_eltype(R.type))
+    elseif T.type <: Base.Broadcast.Broadcasted{<:Base.Broadcast.DefaultArrayStyle{0}}
+        # A broadcast over scalars returns the element itself, not a zero-dimensional array.
+        R
+    else
+        return false
+    end
     return Base.isconcretetype(E.type) && _activity(E.type) != ACT_CONST &&
            !_is_number(E, numbers)
 end

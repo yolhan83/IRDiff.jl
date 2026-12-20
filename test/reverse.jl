@@ -105,6 +105,7 @@ const LOOPS = [
 
 const BROADCASTS = [
     "scalars" => x -> x[1] .* x[2],
+    "scalar immutable struct" => x -> (m = Affine.(x[1], x[2]); m.a^2 + 3m.b),
     "nested scalars" => x -> (x[1] .+ 1.0) .* x[2],
     "active scalar" => x -> sum(x .* x[1]),
     "active scalars" => x -> sum(tanh.(x .* x[1]) .* x[2] .+ x[3]),
