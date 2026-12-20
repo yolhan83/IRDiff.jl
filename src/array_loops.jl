@@ -387,14 +387,30 @@ end
 # there are no loop results, capture the outer bindings directly.
 function _capture_invariant_args!(sci::StructuredIRCode, verify::Bool)
     changed = Ref(false)
-    IRStructurizer.walk(sci) do inst, _
+    IRStructurizer.walk(sci) do inst, block
         op = _statement(inst)
-        op isa ForOp && !isempty(op.init_values) && _result_type(inst).type === Tuple{} ||
-            return
+        op isa ForOp || return
+        bound = _loop_args(block, Operand(op.upper), FuncRef(Base.add_int), 2)
+        if bound !== nothing && all(a -> _raw(a) isa Int, bound)
+            op.upper = _int(bound[1]) + _int(bound[2])
+            changed[] = true
+        end
+        isempty(op.init_values) && return
         cs = carries(op)
         length(cs.terminators) == 1 || return
         term = only(cs.terminators)
         term isa ContinueOp && length(term.values) == length(cs) || return
+        if _result_type(inst).type !== Tuple{}
+            for c in cs
+                arg, src = body_arg(c), Operand(init_value(c))
+                arg.type === Int && _raw(src) isa BlockArgument &&
+                    _barg_type(src).type === Int || continue
+                _ir_key(Operand(term_value(c, term))) === _barg_key(arg.id) || continue
+                _count_uses!(op.body, _barg_key(arg.id), src, true)
+                changed[] = true
+            end
+            return
+        end
         for c in cs
             arg, src = body_arg(c), Operand(init_value(c))
             _raw(src) isa BlockArgument && _barg_type(src).type === arg.type || return

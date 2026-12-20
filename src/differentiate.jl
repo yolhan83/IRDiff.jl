@@ -591,6 +591,54 @@ function _count_slots!(counts::Dict{Int,Int}, block::Block)
     return counts
 end
 
+# A reservation made by an inner counted loop can be lifted one level
+# when its width is constant. Only inspect counts emitted by this builder.
+function _fixed_width(block::Block, val::Operand)::Int
+    _raw(val) isa Int && return _int(val)
+    st = _loop_stmt(block, val)
+    st isa Expr && st.head === :call || return 0
+    if _is_own_call(st, :_for_n_iter) &&
+       all(x -> _raw(x) isa Int, _operands(st.args[2:end]))
+        lo, hi, step = st.args[2]::Int, st.args[3]::Int, st.args[4]::Int
+        step > 0 && return _for_n_iter(lo, hi, step)
+    end
+    return 0
+end
+
+@inline _forward_base(base, width, lo, iv, step) = base + width * div(iv - lo, step)
+@inline _reverse_base(base, width, n, k) = base + width * (n - 1 - k)
+
+function _lift_tape_block!(b::SCIBuilder, block::Block, body::Block, slot::Int,
+        ids::Vector{Int}, op::Symbol, n::SSAValue, extra::Vector{Operand})
+    forward = op === :push_tape!
+    length(ids) == (forward ? 3 : 2) || return false
+    forward &&
+        !_is_own_call(_statement(body.body[first(ids)].stmt)::Expr,
+            :sizehint_tape!) && return false
+    move = forward ? :_advance_tape! : :_retreat_tape!
+    cursor = _statement(body.body[ids[end - 1]].stmt)::Expr
+    _is_own_call(cursor, move) || return false
+    _is_own_call(_statement(body.body[last(ids)].stmt)::Expr, :_tape_data) || return false
+    width = _fixed_width(body, Operand(cursor.args[3]))
+    width > 0 || return false
+    et = TypeRef(b.tape_layout.slots[slot].eltype.type)
+    stk = emit_get_stack!(b, block, slot, et)
+    count = _fixed_width(block, Operand(n))
+    total = count > 0 ? Base.Checked.checked_mul(count, width) :
+            emit!(b, block, Expr(:call, Base.checked_mul, n, width), TypeRef(Int))
+    reserve = _mark_record!(Expr(:call, GlobalRef(IRDiff, move), stk, total), et)
+    base = emit!(b, block, reserve, TypeRef(Int))
+    data = emit!(b, block, Expr(:call, GlobalRef(IRDiff, :_tape_data), stk),
+        TypeRef(Vector{et.type}))
+    offset = forward ? :_forward_base : :_reverse_base
+    body.body[ids[end - 1]] = (;
+        stmt = Expr(:call, GlobalRef(IRDiff, offset),
+            base, width, _raws(extra)...))
+    body.body[last(ids)] = (; stmt = data)
+    forward && delete!(body.body, first(ids))
+    return true
+end
+
 """
     _index_tape!(b, block, body, op, n_iter, access)
 
@@ -616,7 +664,13 @@ function _index_tape!(
         end
     end
     for id in sort!(collect(keys(stacks)))
-        length(uses[id]) == 1 || continue
+        if length(uses[id]) != 1
+            _lift_tape_block!(b, block, body, stacks[id], uses[id], op, n_iter,
+                extra) || continue
+            delete!(body.body, id)
+            delete!(b.stack_cache, (objectid(body), stacks[id]))
+            continue
+        end
         call = _statement(body.body[uses[id][1]].stmt)::Expr
         _is_own_call(call, op) || continue
         et = TypeRef(b.tape_layout.slots[stacks[id]].eltype.type)
@@ -1222,8 +1276,8 @@ function _remat_cost(ctx::DiffContext, a::Operand)::Int
             return _remat_cost(ctx, ctx.remat_getindex[id].indices, 2)
         end
         return typemax(Int)
-    elseif _raw(a) isa BlockArgument
-        return _id(a) in ctx.index.ivs ? 0 : typemax(Int)
+    elseif _raw(a) isa BlockArgument || _raw(a) isa Argument
+        return _index_leaf(ctx, a) ? 0 : typemax(Int)
     end
     return _raw(a) isa Union{Int,Float64,Float32,Float16} ? 0 : typemax(Int)
 end
@@ -1243,9 +1297,53 @@ function _remat_budget(depth::Int, uses::Int)
     _MAX_REMAT_SIZE + 2 * min(depth, 2) - clamp(uses - 1, 0, 2)
 end
 
+# Loop indices, integer arguments and total arithmetic on them are available
+# in reverse, even inside a branch that was inactive in the primal.
+function _index_leaf(ctx::DiffContext, a::Operand)
+    _raw(a) isa Int && return true
+    _raw(a) isa Argument && return ctx.arg_types[_id(a)].type === Int
+    return _raw(a) isa BlockArgument && _id(a) in ctx.index.ivs
+end
+
+function _index_select!(ctx::DiffContext, idx::Int, obj::Operand, fld::Int)
+    inst = IRStructurizer.def(ctx.index.defs, SSAValue(_id(obj)))::Instruction
+    op = _statement(inst)
+    op isa IfOp && op.condition isa SSAValue || return false
+    _is_inactive_if(ctx, _id(obj), op) || return false
+    cond = Operand(op.condition)
+    haskey(ctx.remat_ops, _id(cond)) || return false
+    args = Operand[cond]
+    for b in (op.then_region, op.else_region)
+        t = terminator(b)
+        t isa YieldOp && 1 <= fld <= length(t.values) || return false
+        v = Operand(t.values[fld])
+        if !_index_leaf(ctx, v)
+            _raw(v) isa SSAValue && haskey(b.body, _id(v)) || return false
+            call = _extract_call(_loop_stmt(b, v))
+            _among(call.fn.f, _REMAT_INT_OPS) && length(call.args) == 2 &&
+                all(a -> _index_leaf(ctx, a), call.args) || return false
+            ctx.remat_ops[_id(v)] = _RematOp(call.fn, call.args, TypeRef(Int))
+        end
+        push!(args, v)
+    end
+    ctx.remat_ops[idx] = _RematOp(FuncRef(Core.ifelse), args, TypeRef(Int))
+    return true
+end
+
 function _record_remat_op!(
         ctx::DiffContext, idx::Int, fn::FuncRef, args::Vector{Operand}, typ::TypeRef, depth::Int)::Bool
     T = TypeRef(widen_type(typ.type))
+    if fn.f === Base.sitofp && length(args) == 2 &&
+       (T.type === Float64 || T.type === Float32) && _raw(args[1]) === T.type &&
+       _is_remat_index(ctx, args[2]) &&
+       _orig_type(args[2], ctx.arg_types, ctx.ssa_types).type === Int
+        ctx.remat_ops[idx] = _RematOp(fn, copy(args), T)
+        return true
+    end
+    if T.type === Bool && fn.f === (===) && all(a -> _index_leaf(ctx, a), args)
+        ctx.remat_ops[idx] = _RematOp(fn, copy(args), T)
+        return true
+    end
     (T.type === Int && _among(fn.f, _REMAT_INT_OPS)) ||
         (_among(T.type, (Float64, Float32, Float16)) && _among(fn.f, _REMAT_FLOAT_OPS)) ||
         return false
@@ -2366,7 +2464,9 @@ function _differentiate_block_fwd!(
                 end
             end
             if record_tbr && !haskey(ctx.remat_getfield, idx) &&
-               _needs_tbr_push(ctx, idx, typ, extra_tbr)
+               _needs_tbr_push(ctx, idx, typ, extra_tbr) &&
+               !(typ.type === Int && _raw(obj) isa SSAValue && _raw(fld) isa Int &&
+                 haskey(cf_getfields, _id(obj)) && _index_select!(ctx, idx, obj, _int(fld)))
                 slot, et = _ensure_tbr_slot!(ctx, fwd_b, idx, typ)
                 emit_push!(fwd_b, fwd_block, slot, et, am_fwd.val_map[orig_ssa])
             end
@@ -3189,7 +3289,8 @@ function _diff_if_fwd!(
 )
     fcond = resolve_val(am_fwd, Operand(op.condition))
     inactive_if = _is_inactive_if(ctx, idx, op)
-    if record_tbr && !inactive_if && !(_raw(fcond) isa Bool)
+    if record_tbr && !inactive_if && !(_raw(fcond) isa Bool) &&
+       !(op.condition isa SSAValue && haskey(ctx.remat_ops, _id(Operand(op.condition))))
         slot = add_slot!(fwd_b.tape_layout, TypeRef(Bool), :cond)
         ctx.cond_slots[idx] = slot
         emit_push!(fwd_b, fwd_block, slot, TypeRef(Bool), fcond)
@@ -3245,12 +3346,13 @@ function _diff_for_fwd!(
     # A literal bound or step is not recorded. The compiler then knows the step of the reverse loop: without it, the
     # entries that two iterations share go through memory.
     lo_slot = op.lower isa Int ? 0 : add_slot!(fwd_b.tape_layout, TypeRef(Int), :counter)
-    n_slot = add_slot!(fwd_b.tape_layout, TypeRef(Int), :counter)
+    n_slot = op.lower isa Int && op.upper isa Int && op.step isa Int ?
+             0 : add_slot!(fwd_b.tape_layout, TypeRef(Int), :counter)
     st_slot = op.step isa Int ? 0 : add_slot!(fwd_b.tape_layout, TypeRef(Int), :counter)
     ctx.for_slots[idx] = (lo_slot, n_slot, st_slot)
     if record_tbr
         lo_slot == 0 || emit_push!(fwd_b, fwd_block, lo_slot, TypeRef(Int), flo)
-        emit_push!(fwd_b, fwd_block, n_slot, TypeRef(Int), Operand(fn_iter))
+        n_slot == 0 || emit_push!(fwd_b, fwd_block, n_slot, TypeRef(Int), Operand(fn_iter))
         st_slot == 0 || emit_push!(fwd_b, fwd_block, st_slot, TypeRef(Int), fst)
     end
 
@@ -3519,6 +3621,37 @@ end
  Reverse Pass Emitter
 =============================================================================#
 
+# Recover the strides of a dense reshape from its dimensions. The primal
+# getindex has already checked the Cartesian index against this shape.
+function _linear_reshape_index!(ctx::DiffContext, b::SCIBuilder, block::Block,
+        am::AdjointMap, array::Operand, indices::Vector{Operand}, resolved::Vector{Operand})
+    _raw(array) isa SSAValue && length(indices) > 1 || return resolved
+    A = _orig_type(array, ctx.arg_types, ctx.ssa_types)
+    A.type isa DataType && isconcretetype(A.type) && A.type <: Array &&
+        _params(A.type)[2] === length(indices) || return resolved
+    inst = IRStructurizer.def(ctx.index.defs, SSAValue(_id(array)))::Instruction
+    call = _extract_call(_statement(inst))
+    call.fn.f === Base.reshape && length(call.args) == length(indices) + 1 ||
+        return resolved
+    _orig_type(call.args[1], ctx.arg_types, ctx.ssa_types).type <: Array || return resolved
+    all(i -> _orig_type(i, ctx.arg_types, ctx.ssa_types).type === Int, indices) ||
+        return resolved
+    dims = call.args[2:end]
+    all(
+        d -> _raw(d) isa Int || (_raw(d) isa Argument &&
+                                 ctx.arg_types[_id(d)].type === Int),
+        dims) || return resolved
+    offset = last(resolved)
+    for k in (length(indices) - 1):-1:1
+        z = emit!(b, block, Expr(:call, Base.sub_int, _raw(offset), 1), TypeRef(Int))
+        stride = resolve_val(am, dims[k])
+        p = emit!(b, block, Expr(:call, Base.mul_int, z, _raw(stride)), TypeRef(Int))
+        offset = Operand(emit!(b, block, Expr(:call, Base.add_int, p, _raw(resolved[k])),
+            TypeRef(Int)))
+    end
+    return Operand[offset]
+end
+
 function _differentiate_block_rev!(
         ctx::DiffContext,
         rev_b::SCIBuilder,
@@ -3747,6 +3880,8 @@ function _differentiate_block_rev!(
                                 _raw(d_eff), _raws(ridxs)...),
                             TypeRef(Any))
                     else
+                        ridxs = _linear_reshape_index!(
+                            ctx, rev_b, rev_block, am_rev, A, idxs, ridxs)
                         emit!(
                             rev_b, rev_block,
                             Expr(
@@ -4748,7 +4883,7 @@ function _diff_if_rev!(
     rcond = if haskey(ctx.cond_slots, idx)
         Operand(emit_pop!(rev_b, rev_block, ctx.cond_slots[idx], TypeRef(Bool)))
     else
-        resolve_val(am_rev, Operand(op.condition))
+        _remat_val!(ctx, rev_b, rev_block, am_rev, Operand(op.condition), _RematLoads())
     end
 
     then_term = terminator(op.then_region)
@@ -4839,7 +4974,14 @@ function _diff_for_rev!(
 )
     lo_slot, n_slot, st_slot = ctx.for_slots[idx]
     rst = st_slot == 0 ? op.step::Int : emit_pop!(rev_b, rev_block, st_slot, TypeRef(Int))
-    rn_iter = emit_pop!(rev_b, rev_block, n_slot, TypeRef(Int))
+    rn_iter = if n_slot == 0
+        emit!(rev_b, rev_block,
+            Expr(:call, GlobalRef(IRDiff, :_for_n_iter),
+                op.lower, op.upper, op.step),
+            TypeRef(Int))
+    else
+        emit_pop!(rev_b, rev_block, n_slot, TypeRef(Int))
+    end
     rlo = lo_slot == 0 ? op.lower::Int : emit_pop!(rev_b, rev_block, lo_slot, TypeRef(Int))
 
     cont_term = terminator(op.body)::ContinueOp

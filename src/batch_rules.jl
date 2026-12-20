@@ -3441,13 +3441,13 @@ end
     return (@inbounds(a[i]), TangentBatch(ntuple(b -> @inbounds(a[i + b]), w)))
 end
 
-# The cursor counts physical elements. Each block starts at the same
-# base on both passes, including repeated invocations from an outer loop.
+# The stack cursor counts physical elements. Return a logical record index
+# so offsets of nested blocks are independent of the batch width.
 for f in (_advance_tape!, _retreat_tape!)
     @eval @inline function jvp_batch(::Val{B}, ::typeof($f),
             xs::Tuple{Stack,Int,_Interleaved}, ds::Tuple) where {B}
-        n = ds[1] === nothing ? xs[2] : xs[2] * (B + 1)
-        return ($f(xs[1], n), nothing)
+        width = ds[1] === nothing ? 1 : B + 1
+        return (div($f(xs[1], xs[2] * width), width), nothing)
     end
 end
 
@@ -3458,7 +3458,7 @@ end
         _store_entry!(xs...)
     else
         a, base, lo, iv, st, x = xs
-        i = base + 1 + div(iv - lo, st) * (B + 1)
+        i = 1 + (base + div(iv - lo, st)) * (B + 1)
         @inbounds a[i] = x
         @inbounds for b in 1:B
             a[i + b] = to_component(x, _lane(ds[6], b))
@@ -3471,7 +3471,7 @@ end
         xs::Tuple{Vector,Int,Int,Int,_Interleaved}, ds::Tuple) where {B}
     ds[1] === nothing && return (_load_entry(xs...), nothing)
     a, base, n, k = xs
-    i = base + 1 + (n - k - 1) * (B + 1)
+    i = 1 + (base + n - k - 1) * (B + 1)
     return (@inbounds(a[i]), TangentBatch(ntuple(b -> @inbounds(a[i + b]), w)))
 end
 

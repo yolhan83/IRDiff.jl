@@ -1030,4 +1030,43 @@ end
         @test DI.hvp(f, b, x, (x,))[1] ≈ ForwardDiff.hessian(f, x) * x
     end
 end
+
+function cell_energy(x, nx, ny)
+    u = reshape(x, 2, 2, nx, ny)
+    s = zero(eltype(x))
+    for j in 1:ny, i in 1:nx, b in 1:2, a in 1:2
+        il = i == 1 ? nx : i - 1
+        jl = j == 1 ? ny : j - 1
+        dx = (u[2, b, i, j] - u[1, b, i, j]) / 2
+        dy = (u[a, 2, i, j] - u[a, 1, i, j]) / 2
+        rx = a == 1 ? u[1, b, i, j] - u[2, b, il, j] : zero(dx)
+        ry = b == 1 ? u[a, 1, i, j] - u[a, 2, i, jl] : zero(dy)
+        s += abs2(-2nx * (dx + 0.7dy + rx + 0.7ry))
+    end
+    return s
+end
+
+@testset "Static inner loops and periodic indices" begin
+    backend = DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff())
+    for (nx, ny) in ((1, 1), (2, 3), (4, 2))
+        x = sin.(1.0:(4 * nx * ny))
+        f = z -> cell_energy(z, nx, ny)
+        p = D.prepare_gradient(f, x)
+        for z in (x, reverse(x))
+            y, g = D.value_and_gradient(p, f, z)
+            @test y ≈ f(z)
+            @test g ≈ ForwardDiff.gradient(f, z)
+            @test all(s -> s.ptr == 0, p.tape.stacks)
+            H = ForwardDiff.hessian(f, z)
+            for dirs in ((x,), (x, reverse(x)))
+                hv = DI.hvp(f, backend, z, dirs)
+                @test all(h ≈ H * d for (h, d) in zip(hv, dirs))
+            end
+        end
+    end
+    p = D.prepare_gradient(cell_energy, zeros(256), 8, 8)
+    D.value_and_gradient(p, cell_energy, zeros(256), 8, 8)
+    @test all(s -> s.ptr == 0, p.tape.stacks)
+    @test all(s -> !(eltype(s.data) <: Integer) || length(s.data) < 256, p.tape.stacks)
+end
 end
