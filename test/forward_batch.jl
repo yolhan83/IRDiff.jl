@@ -346,6 +346,20 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
         end
     end
 
+    @testset "Mapped folds and numeric views" begin
+        function folded(x)
+            v = map(t -> log(cosh(t)), view(x, 1:length(x)))
+            return sum(Iterators.drop(enumerate(1:length(x)), 1)) do (i, j)
+                (x[1] - i) * v[j]
+            end
+        end
+        x = collect(range(0.1, 0.9; length = 10))
+        for b in (single_backend, auto_backend)
+            p = DI.prepare_gradient(folded, b, x)
+            @test DI.gradient(folded, p, b, x) ≈ ForwardDiff.gradient(folded, x)
+        end
+    end
+
     @testset "Dense forward gradients" begin
         loss(x, a) = a * sum(abs2, x)
         function check_gradient(p, b, x, c)

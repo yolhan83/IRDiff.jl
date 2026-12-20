@@ -9,6 +9,18 @@
 # Stands for the call of a value: `f` becomes an ordinary argument, with its own derivative
 @inline _call_value(f::F, args::Vararg{Any,N}) where {F,N} = f(args...)
 
+# A value array has no writable shadow. Avoid taping broadcast index
+# expansion at every iteration when both vectors share their axes.
+function _value_vector_broadcast(bc)
+    a, b = bc.args
+    axes(a) == axes(b) && axes(a, 1) isa Base.OneTo || return _broadcast_loop(bc)
+    y = Vector{Base.Broadcast.combine_eltypes(bc.f, bc.args)}(undef, length(a))
+    @inbounds for i in 1:length(a)
+        y[i] = bc.f(a[i], b[i])
+    end
+    return y
+end
+
 function _broadcast_loop(bc::Base.Broadcast.Broadcasted{<:Base.Broadcast.AbstractArrayStyle})
     T = Base.Broadcast.combine_eltypes(bc.f, bc.args)
     ax = Base.Broadcast.combine_axes(bc.args...)
@@ -340,7 +352,12 @@ function _rewritten_call(
         new === nothing || return new
     end
     if f.f === Base.Broadcast.materialize && n == 1 &&
-       (_has_active_function(types[1]) || _has_struct_elements(types[1], numbers))
+       types[1].type <: Base.Broadcast.Broadcasted{Base.Broadcast.DefaultArrayStyle{1},
+           Nothing,<:Any,<:Tuple{AbstractVector,AbstractVector}} &&
+       _has_value_array(types[1]) && !_type_contains_gpu(types[1])
+        return Expr(:call, _value_vector_broadcast, _raw(args[1]))
+    elseif f.f === Base.Broadcast.materialize && n == 1 &&
+           (_has_active_function(types[1]) || _has_struct_elements(types[1], numbers))
         return Expr(:call, _broadcast_loop, _raws(args)...)
     elseif _is_gpu_reduction(f, types)
         return Expr(:call, _gpu_reduce, _raws(args)...)

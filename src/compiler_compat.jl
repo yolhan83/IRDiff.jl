@@ -175,6 +175,7 @@ function make_misty_closure(
         verify::Bool = true,
         do_compile::Bool = true,
         optimize::Bool = true,
+        narrow_return::Bool = false,
         @nospecialize(rettype::Union{Nothing,Type}=nothing)
 )
     ir = CC.copy(ir)
@@ -218,7 +219,7 @@ function make_misty_closure(
     sig = Tuple{_raw_types(_map_types(i -> widen_type(ir_ci.argtypes[i]), 2:nargtypes))...}
     rt = rettype === nothing ? CC.compute_ir_rettype(ir_ci) : rettype
     # An explicit `rettype` is also the lower bound: the type of the closure then does not depend on inference
-    rt_lb = rettype === nothing ? Union{} : rettype
+    rt_lb = rettype === nothing || narrow_return ? Union{} : rettype
     oc = Base.Experimental.generate_opaque_closure(
         sig, rt_lb, rt, src, nargtypes - 1, false, env...;
         mod = IRDiff, do_compile = do_compile, isinferred = false
