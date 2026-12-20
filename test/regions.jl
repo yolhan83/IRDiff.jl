@@ -962,4 +962,72 @@ Base.setindex!(x::ObservedVector, v, i::Int) = setindex!(x.data, v, i)
     @test observed_reads[] == 2
     @test g == [6.0, 0.0]
 end
+
+@noinline function stencil_buffer(x)
+    y = similar(x)
+    y[1] = x[1]
+    y[end] = x[end]
+    for i in 2:(length(x) - 1)
+        y[i] = (x[i - 1] + 2 * x[i] + x[i + 1]) / 4
+    end
+    return y
+end
+stencil_norm(x) = sum(abs2, stencil_buffer(x))
+stencil_sum(x) = sum(stencil_buffer(x))
+stencil_max(x) = maximum(stencil_buffer(x))
+stencil_min(x) = minimum(stencil_buffer(x))
+@noinline function nonlinear_buffer(x)
+    y = similar(x)
+    for i in eachindex(x)
+        y[i] = sin(x[i]) * x[i]
+    end
+    return y
+end
+nonlinear_norm(x) = sum(abs2, nonlinear_buffer(x))
+function overwrite_norm(x)
+    y = copy(x)
+    s = sum(abs2, y)
+    y[1] = x[2]
+    return s * sum(abs2, y)
+end
+function stencil_allocations(H, p, b, x)
+    DI.hessian!(stencil_norm, H, p, b, x)
+    return @allocated DI.hessian!(stencil_norm, H, p, b, x)
+end
+@testset "Prepared squared norm derivatives" begin
+    b = DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff())
+    for T in (Float32, Float64), n in (8, 32)
+        x = T.(1:n) ./ n
+        H = similar(x, n, n)
+        p = DI.prepare_hessian(stencil_norm, b, x)
+        J = ForwardDiff.jacobian(stencil_buffer, x)
+        @test stencil_allocations(H, p, b, x) == 0
+        for z in (x, reverse(x))
+            @test DI.hessian!(stencil_norm, H, p, b, z) ≈ 2J' * J
+            @test DI.gradient(stencil_norm, AutoIRDiff(), z) ≈ 2J' * (J * z)
+        end
+    end
+    x = [0.2, 0.3, 0.7]
+    for f in (stencil_sum, stencil_max, stencil_min, nonlinear_norm)
+        @test DI.gradient(f, AutoIRDiff(), x) ≈ ForwardDiff.gradient(f, x)
+    end
+    p = DI.prepare_hessian(nonlinear_norm, b, x)
+    H = similar(x, length(x), length(x))
+    for z in (x, -2x, reverse(x))
+        @test DI.hessian!(nonlinear_norm, H, p, b, z) ≈
+              ForwardDiff.hessian(nonlinear_norm, z)
+    end
+    # The same callee used as a public map must return independent arrays.
+    seeds = (ones(3),)
+    pb = DI.prepare_pullback(stencil_buffer, AutoIRDiff(), x, seeds)
+    y, _ = DI.value_and_pullback(stencil_buffer, pb, AutoIRDiff(), x, seeds)
+    z, _ = DI.value_and_pullback(stencil_buffer, pb, AutoIRDiff(), 2x, seeds)
+    @test y !== z
+    @test y == stencil_buffer(x)
+    @test z == stencil_buffer(2x)
+    for f in (overwrite_norm, z -> sin(sum(abs2, z)))
+        @test DI.hessian(f, b, x) ≈ ForwardDiff.hessian(f, x)
+        @test DI.hvp(f, b, x, (x,))[1] ≈ ForwardDiff.hessian(f, x) * x
+    end
+end
 end

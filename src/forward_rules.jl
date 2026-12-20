@@ -482,6 +482,20 @@ end
     return (prim_setindex_rev!(xs...), _take_index_tangent(xs, dxs[2]))
 end
 
+@inline function _sum_abs2_tangent!(xs, ddx, tx, tdy)
+    _, x, dy = xs
+    ddx === nothing && return _check_const_write(tx, tdy)
+    tx === nothing || _sum_abs2_rev!(ddx, tx, dy)
+    tdy === nothing || _sum_abs2_rev!(ddx, x, tdy)
+    return nothing
+end
+
+@inline function jvp(::typeof(_sum_abs2_rev!), xs::Tuple, dxs::Tuple)
+    _sum_abs2_rev!(xs...)
+    _sum_abs2_tangent!(xs, dxs...)
+    return (nothing, nothing)
+end
+
 const _ScalarSumUpdate = Tuple{Array{T},Any,T} where {T<:_FloatScalar}
 @inline function _add_sum_tangent!(dx, dv)
     dv === nothing && return nothing

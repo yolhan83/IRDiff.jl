@@ -3331,6 +3331,16 @@ end
     return (y, TangentBatch(ntuple(b -> _take_index_tangent(xs, _lane(dxs[2], b)), Val(B))))
 end
 
+@inline function jvp_batch(
+        ::Val{B}, ::typeof(_sum_abs2_rev!), xs::Tuple, dxs::Tuple) where {B}
+    _sum_abs2_rev!(xs...)
+    ntuple(
+        b -> _sum_abs2_tangent!(xs, _lane(dxs[1], b), _lane(dxs[2], b),
+            _lane(dxs[3], b)),
+        Val(B))
+    return (nothing, nothing)
+end
+
 @inline function jvp_batch(::Val{B}, ::typeof(prim_sum_rev!),
         xs::_ScalarSumUpdate, dxs::Tuple) where {B}
     prim_sum_rev!(xs...)

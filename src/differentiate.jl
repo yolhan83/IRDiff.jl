@@ -1818,6 +1818,39 @@ function _ensure_shadow_tbr_slot!(ctx::DiffContext, fwd_b::SCIBuilder, ssa_idx::
     return entry
 end
 
+# Only an unaliased scratch array can be reused across prepared executions.
+# Count every use, including region terminators. A used setindex! result would
+# introduce an alias that we do not track here.
+function _local_result_buffer(block::Block, idx::Int)::Bool
+    key = _ssa_key(idx)
+    uses = 0
+    reduced = false
+    for region in IRStructurizer.eachblock(block)
+        body = region.body
+        for j in eachindex(body.stmts)
+            stmt = _statement(body.stmts[j])
+            call = _extract_call(stmt)
+            if _array_reduction(call, key)
+                uses += 1
+                reduced = true
+                continue
+            end
+            isempty(call.args) && continue
+            _ir_key(call.args[1]) === key || continue
+            if call.fn.f === Core.getfield && length(call.args) == 2 &&
+               _raw(call.args[2]) isa QuoteNode && _quote_value(call.args[2]) === :size
+                uses += 1
+            elseif _is_entry_call(stmt, true)
+                _count_uses(block, _ssa_key(body.ssa_idxes[j])) == 0 || return false
+                uses += 1
+            else
+                return false
+            end
+        end
+    end
+    return reduced && uses == _count_uses(block, key)
+end
+
 # Only reuse a broadcast destination if the array cannot escape to the caller.
 function _reduced_broadcast(block::Block, idx::Int, tt::TypeRef, typ::TypeRef)::Bool
     typ.type <: Array{<:Base.IEEEFloat} && Base.isconcretetype(typ.type) || return false
@@ -2666,6 +2699,7 @@ function _differentiate_block_fwd!(
         # which gives an array and not a `Broadcasted`: it cannot replace the call
         rule_kind === :chainrule && _check_rrule_type(ctx, fn, call_argtypes, typ)
 
+        buffered = false
         if rule_kind === :enzyme
             idx in ctx.analysis.overwritten_stmts &&
                 _save_rule_arrays!(ctx, fwd_b, fwd_block, am_fwd, idx, args)
@@ -2964,6 +2998,17 @@ function _differentiate_block_fwd!(
                         Expr(
                 :invoke, mi, _raw(resolve_val(am_fwd, fn_raw)), _raws(fargs)...) :
                         Expr(:call, _raw(resolve_val(am_fwd, fn_raw)), _raws(fargs)...)
+            # The tape owns the array until reverse consumes it. Acquisition already
+            # pushes the entry, including each tangent when differentiated in batch.
+            if record_tbr && fn.f === similar &&
+               call_argtypes.type === Tuple{typ.type} && typ.type <: _NormArray &&
+               _needs_tbr_push(ctx, idx, typ, extra_tbr) &&
+               _local_result_buffer(orig_block, idx)
+                slot, et = _ensure_tbr_slot!(ctx, fwd_b, idx, typ)
+                stk = emit_get_stack!(fwd_b, fwd_block, slot, et)
+                call_expr = Expr(:call, _acquire_shadow!, stk, _raw(fargs[1]))
+                buffered = true
+            end
             fwd_res = emit!(fwd_b, fwd_block, call_expr, typ)
             am_fwd.val_map[orig_ssa] = Operand(fwd_res)
             if is_mut_prim && mut_target_i <= length(args)
@@ -2987,10 +3032,10 @@ function _differentiate_block_fwd!(
             end
         end
 
-        if record_tbr &&
+        if !buffered && record_tbr &&
            _record_remat_op!(ctx, idx, fn, args, typ, ctx.index.regions[orig_block].depth)
             nothing
-        elseif record_tbr && _needs_tbr_push(ctx, idx, typ, extra_tbr)
+        elseif !buffered && record_tbr && _needs_tbr_push(ctx, idx, typ, extra_tbr)
             slot, et = _ensure_tbr_slot!(ctx, fwd_b, idx, typ)
             emit_push!(fwd_b, fwd_block, slot, et, am_fwd.val_map[orig_ssa])
         end
@@ -4085,6 +4130,17 @@ function _differentiate_block_rev!(
                         rx = resolve_val(am_rev, args[1])
                         emit!(rev_b, rev_block,
                             Expr(:call, prim_sum_rev!, _raw(dx), _raw(rx), _raw(d_eff)), TypeRef(Nothing))
+                    elseif fn.f === Base.sum &&
+                           call_argtypes.type <: Tuple{typeof(abs2),_NormArray} &&
+                           _raw(d_eff) !== nothing
+                        dx = get_shadow(am_rev, args[2])
+                        rx = resolve_val(am_rev, args[2])
+                        if _raw(dx) !== nothing
+                            emit!(rev_b, rev_block,
+                                Expr(
+                                    :call, _sum_abs2_rev!, _raw(dx), _raw(rx), _raw(d_eff)),
+                                TypeRef(Nothing))
+                        end
                     elseif (fn.f === Base.maximum || fn.f === Base.minimum) &&
                            length(args) == 1 && _raw(d_eff) !== nothing
                         dx = get_shadow(am_rev, args[1])

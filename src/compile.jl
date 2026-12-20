@@ -97,6 +97,64 @@ function _capture_reverse(tt::TypeRef, config::IRDiffConfig, world::UInt,
         tt.type, config; world, f, argtypes = argtypes.type)
 end
 
+function _array_reduction(call::CallParts, key::IRKey)::Bool
+    args = call.args
+    if length(args) == 1
+        return _among(call.fn.f, (sum, maximum, minimum)) && _ir_key(args[1]) === key
+    end
+    return call.fn.f === sum && length(args) == 2 && _ir_key(args[2]) === key &&
+           _resolve_fn_obj(_raw(args[1])).f === abs2
+end
+
+# A wrapper that passes its arguments straight through to an array producer
+# and reduces the result can share the producer's structured body. This keeps
+# the intermediate array local and avoids a second tape for each direction.
+function _fold_array_reduction(sci::StructuredIRCode, config::IRDiffConfig, world::UInt)
+    body = sci.entry.body
+    length(body.stmts) == 2 || return sci
+    term = terminator(sci.entry)
+    term isa ReturnNode && isdefined(term, :val) &&
+        _ir_key(Operand(term.val)) === _ssa_key(body.ssa_idxes[2]) || return sci
+    array = TypeRef(body.types[1])
+    array.type <: _NormArray && isconcretetype(array.type) || return sci
+    reduce = _extract_call(_statement(body.stmts[2]))
+    _array_reduction(reduce, _ssa_key(body.ssa_idxes[1])) || return sci
+    producer = _extract_call(_statement(body.stmts[1]))
+    producer.is_invoke && producer.fn.f isa Function &&
+        Base.issingletontype(typeof(producer.fn.f)) || return sci
+    length(producer.args) + 1 == length(sci.argtypes) || return sci
+    for i in eachindex(producer.args)
+        _ir_key(producer.args[i]) === _arg_key(i + 1) || return sci
+    end
+    types = _map_types(widen_type, sci.argtypes[2:end])
+    tt = TypeRef(Tuple{typeof(producer.fn.f),_raw_types(types)...})
+    args = TypeRef(_tuple_type(types))
+    _safe_resolve_call_rule(producer.fn, args, config) === :recurse || return sci
+    # A deliberate invoke of a less specific method must keep its target.
+    target = producer.mi
+    target isa Core.CodeInstance && !(target.def isa MethodInstance) && return sci
+    mi = target isa Core.CodeInstance ? (target.def::MethodInstance) : target
+    mi isa MethodInstance && mi.specTypes === tt.type || return sci
+    captured, child, result = _capture_reverse(tt, config, world, producer.fn, args)
+    captured === mi && result.type === array.type || return sci
+    length(child.argtypes) == length(sci.argtypes) || return sci
+    ret = terminator(child.entry)
+    ret isa ReturnNode && isdefined(ret, :val) && ret.val isa SSAValue || return sci
+    _count_uses(child.entry, _arg_key(1)) == 0 || return sci
+    child.argtypes[1] = sci.argtypes[1]
+    # Preserve the selected reduction method and the caller's result type.
+    stmt = _statement(body.stmts[2])
+    stmt isa Expr || return sci
+    op = copy(stmt)
+    op.args[end] = ret.val
+    child.max_ssa_idx += 1
+    _add_statement!(
+        child.entry.body, child.max_ssa_idx, op, TypeRef(body.types[2]), body.flags[2])
+    child.entry.terminator = ReturnNode(SSAValue(child.max_ssa_idx))
+    config.verify_ir && _verify_structured_ir(child)
+    return child
+end
+
 """
     compile_ad_plan_by_type(tt, full_acts, config; world)::CompiledADPlan
 
@@ -114,6 +172,7 @@ function compile_ad_plan_by_type(
     discard = config.discard_result
     config = _with_discarded_result(config, false)
     mi, sci, ret_type = _capture_reverse(TypeRef(tt), config, world, f, TypeRef(argtypes))
+    discard || (sci = _fold_array_reduction(sci, config, world))
     if discard && sci.entry.terminator isa ReturnNode
         sci.entry.terminator = ReturnNode(nothing)
         ret_type = TypeRef(Nothing)

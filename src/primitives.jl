@@ -17,6 +17,8 @@
 
 @inline _is_memoryref_type(T::TypeRef)::Bool = T.type isa Type && T.type <: Core.MemoryRef
 
+const _NormArray = Union{Array{Float32},Array{Float64}}
+
 """
     has_primitive_rule(f, argtypes)::Bool
 
@@ -58,6 +60,8 @@ function has_primitive_rule(f::FuncRef, @nospecialize(argtypes))::Bool
     if n == 2
         t1 = types[1]
         t2 = types[2]
+        f.f === sum && t1.type === typeof(abs2) &&
+            t2.type <: _NormArray && return true
 
         if f.f === Core.Intrinsics.fpext || f.f === Core.Intrinsics.fptrunc ||
            f.f === Core.Intrinsics.sitofp
@@ -670,6 +674,14 @@ end
 
 @inline _add_scaled!(dx, a, y) = (dx .+= a .* y; dx)
 @inline _add_scaled!(dx::PartialMatrix, a, y) = accumulate_natural!(dx, a * y)
+
+# Accumulate the squared-norm pullback directly into the input shadow.
+@inline function _sum_abs2_rev!(dx, x, dy)
+    @inbounds @simd for i in eachindex(dx, x)
+        dx[i] += (2 * x[i]) * dy
+    end
+    return nothing
+end
 
 """
     prim_sum_rev!(dx, x, dret)
