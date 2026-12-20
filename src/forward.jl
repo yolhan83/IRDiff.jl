@@ -1865,10 +1865,15 @@ function _rewrite_forward_block!(
         elseif f.f === Base.sum && length(args) == 2 &&
                _is_sum_over_arrays(types[1], types[2])
             Expr(:call, _sum_loop, _raws(args)...)
+        elseif f.f === Base.Broadcast.materialize && length(args) == 1 &&
+               _is_array_broadcast(types[1]) && _has_struct_elements(types[1], TypeRef(Number))
+            # Differentiate the element constructor once for the whole batch.
+            Expr(:call, _broadcast_loop, _raw(args[1]))
         elseif f.f === Base.map && length(args) in (2, 3) &&
-               _is_active_function(types[1]) &&
-               all(_is_plain_array, @view types[2:end])
-            # A loop calls the plan of the closure directly, the rule of `map` would look for it at run time
+               ((_is_active_function(types[1]) && all(_is_plain_array, @view types[2:end])) ||
+                (length(args) == 2 && types[2].type <: Array &&
+                 _is_struct_array(types[2], TypeRef(Number))))
+            # A loop calls the plan directly. The generic map rule looks it up per lane.
             Expr(:call, _map_loop, _raws(args)...)
         else
             nothing

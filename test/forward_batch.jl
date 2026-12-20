@@ -321,6 +321,31 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
               AutoIRDiffForward(Val(false), 3)
     end
 
+    @testset "Broadcast of a struct constructor" begin
+        function scalar_pair(x)
+            p = Pair2.(x[1], sqrt(x[2]))
+            return p.a * p.b
+        end
+        function array_pair(x)
+            ps = Pair2.(x[1], sqrt.(x))
+            return ps[1].a * ps[2].b + ps[2].a * ps[1].b
+        end
+        function mapped_pair(x)
+            ps = Pair2.(x[1], sqrt.(x))
+            return sum(map(p -> p.a * p.b, ps))
+        end
+        function check_pair(f, b, x)
+            p = DI.prepare_gradient(f, b, x)
+            g = similar(x)
+            DI.gradient!(f, g, p, b, x)
+            @test g ≈ ForwardDiff.gradient(f, x)
+            @test (@allocated DI.gradient!(f, g, p, b, x)) <= 2048
+        end
+        for f in (scalar_pair, array_pair, mapped_pair), k in (1, 2, 4)
+            check_pair(f, AutoIRDiffForward(chunksize = k), [1.0, 4.0, 9.0, 16.0])
+        end
+    end
+
     @testset "Dense forward gradients" begin
         loss(x, a) = a * sum(abs2, x)
         function check_gradient(p, b, x, c)
