@@ -245,6 +245,22 @@ gpu_mul(x) = sum(abs2, mul!(similar(x, 2), reshape(x, 2, 2), x[1:2]))
         @test check(f, x, dx)
     end
 
+    @testset "Squared norms of strided views" begin
+        odds(z) = sum(abs2, view(z, 1:2:length(z)))
+        backwards(z) = mapreduce(abs2, +, view(z, length(z):-3:1))
+        b = AutoIRDiffForward()
+        for T in (Float32, Float64), n in (0, 1, 17, 1024, 16384)
+            z = T.(1:n) ./ max(n, 1)
+            dz = reverse(z)
+            for (f, idx) in ((odds, 1:2:n), (backwards, n:-3:1))
+                p = DI.prepare_pushforward(f, b, z, (dz,))
+                y, (dy,) = DI.value_and_pushforward(f, p, b, z, (dz,))
+                @test y ≈ f(z)
+                @test dy ≈ 2 * dot(z[idx], dz[idx])
+            end
+        end
+    end
+
     @testset "precision and matrices" begin
         y, dy = value_and_pushforward(v -> sum(Float32.(v)), x, dx)
         @test dy isa Float32 && dy ≈ sum(dx)

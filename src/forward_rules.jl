@@ -1628,8 +1628,26 @@ end
 @inline Base.typemin(::Type{_ScalarDual{T}}) where {T<:Real} = _ScalarDual{T}(
     typemin(T), zero(T))
 
+# Keep both accumulators visible to SIMD and preserve the stride of each view.
+@inline function _strided_abs2_jvp(x, dx)
+    y = dy = zero(eltype(x))
+    @inbounds @simd for i in eachindex(x, dx)
+        v = x[i]
+        y += abs2(v)
+        dy += (2 * v) * dx[i]
+    end
+    return y, dy
+end
+
 # Elements carry both value and derivative through the reduction operator
 @inline function _jvp_mapreduce(f, df, op, x, dx, nt::NamedTuple)
+    # StridedVector also includes device arrays that forbid scalar indexing.
+    if f === abs2 && df === nothing && (op === Base.add_sum || op === (+)) &&
+       isempty(nt) && x isa StridedVector{<:Union{Float32,Float64}} &&
+       dx isa StridedVector{eltype(x)} && _is_host_array(typeof(x)) &&
+       _is_host_array(typeof(dx))
+        return _strided_abs2_jvp(x, dx)
+    end
     k = elementwise_kernel(f, df, (x,), (dx,))
     bc = Base.Broadcast.instantiate(Base.Broadcast.broadcasted(
         k, x, _drop_nothing((dx,))...))
