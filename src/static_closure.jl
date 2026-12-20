@@ -42,8 +42,10 @@ end
 Trim-compatible reverse-mode AD plan produced by [`static_prep`](@ref). Holds ordinary
 `@generated`-backed closures instead of `Core.OpaqueClosure`s and drops compiler metadata.
 """
-struct StaticADPlan{F<:_StaticClosure,R<:_StaticClosure,TL} <: AbstractReverseADPlan
+struct StaticADPlan{F<:_StaticClosure,G<:_StaticClosure,R<:_StaticClosure,TL} <:
+       AbstractReverseADPlan
     fwds_mc::F
+    gradient_mc::G
     rev_mc::R
     tape_layout::TL
     ret_activity::ActivityKind
@@ -56,8 +58,10 @@ end
 Trim-compatible forward-mode AD plan produced by [`static_prep`](@ref). Holds an ordinary
 `@generated`-backed closure instead of a `Core.OpaqueClosure`.
 """
-struct StaticForwardADPlan{C<:_StaticForwardClosure} <: AbstractForwardADPlan
+struct StaticForwardADPlan{C<:_StaticForwardClosure,D<:_StaticForwardClosure} <:
+       AbstractForwardADPlan
     closure::C
+    tangent_closure::D
 end
 
 @inline _call_ad(sc::_StaticClosure, args::Vararg{Any,N}) where {N} = sc(args...)
@@ -189,7 +193,8 @@ function static_prep(prep::ADPrep{<:CompiledADPlan})
     p = prep.plan
     fw = _to_static_closure(p.fwds_mc.oc)
     rv = _to_static_closure(p.rev_mc.oc)
-    plan = StaticADPlan(fw, rv, p.tape_layout, p.ret_activity, p.has_overwrites)
+    plan = StaticADPlan(fw, _to_static_closure(p.gradient_mc.oc), rv,
+        p.tape_layout, p.ret_activity, p.has_overwrites)
     return ADPrep(plan, prep.shadows, prep.tape, Val(_is_inplace(prep)))
 end
 static_prep(prep::ADPrep{<:StaticADPlan}) = prep
@@ -200,7 +205,8 @@ function static_prep(prep::ForwardADPrep{I,<:ForwardADPlan}) where {I}
         return static_prep(_static_outer(prep, tangents))
     end
     fc = _StaticForwardClosure(_to_static_closure(prep.plan.closure.oc))
-    plan = StaticForwardADPlan(fc)
+    plan = StaticForwardADPlan(
+        fc, _StaticForwardClosure(_to_static_closure(prep.plan.tangent_closure.oc)))
     return ForwardADPrep{I}(plan, prep.context_tangents)
 end
 static_prep(prep::ForwardADPrep{I,<:StaticForwardADPlan}) where {I} = prep
@@ -244,6 +250,9 @@ function _static_argument(x::ADPrep{<:CompiledADPlan}, t::ADPrep{<:StaticADPlan}
         throw(ArgumentError("inner preparation does not match the static plan"))
     return ADPrep(t.plan, x.shadows, x.tape, Val(_is_inplace(x)))
 end
-function _forward_contexts(p::ForwardADPrep{I,<:StaticForwardADPlan}, ctx) where {I}
+function _forward_contexts(
+        p::ForwardADPrep{
+            I,<:Union{StaticForwardADPlan,_TangentOnly{<:_StaticForwardClosure}}},
+        ctx) where {I}
     map(_static_argument, ctx, p.context_tangents)
 end

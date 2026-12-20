@@ -217,6 +217,7 @@ function compile_ad_plan_by_type(
     register_closure_source!(fwds_mc.oc, sci_fwd)
     register_closure_source!(rev_mc.oc, sci_rev)
 
+    gradient_mc = _derivative_closure(sci_fwd, FuncRef(fwds_mc), ret_type, false, config)
     act_tup = full_acts
     return _construct(
         CompiledADPlan,
@@ -226,6 +227,7 @@ function compile_ad_plan_by_type(
         outer_config,
         sci,
         fwds_mc,
+        gradient_mc.f,
         rev_mc,
         tape_layout,
         TypeRef(sci_fwd.argtypes[2]), # first argument after the closure itself
@@ -375,9 +377,14 @@ Execute forward and reverse AD passes on `prep` with zero heap allocations.
 Returns `(y, grads, prep.shadows)`.
 """
 @inline function execute_ad!(prep::ADPrep, dret_in, f::F, args::Vararg{Any,N}) where {F,N}
+    return _execute_ad!(prep.plan.fwds_mc, prep, dret_in, f, args...)
+end
+
+@inline function _execute_ad!(
+        fw, prep::ADPrep, dret_in, f::F, args::Vararg{Any,N}) where {F,N}
     reset!(prep.tape)
     zero_shadow!(prep.shadows)
-    y = _call_ad(prep.plan.fwds_mc, prep.tape, f, args..., prep.shadows...)
+    y = _call_ad(fw, prep.tape, f, args..., prep.shadows...)
     dret = _resolve_dret(prep.plan, y, dret_in)
     rev = prep.plan.rev_mc
     grads = _call_ad(rev, prep.tape, _fit_dret(rev, dret), f, args..., prep.shadows...)
@@ -626,14 +633,22 @@ function value_and_gradient(f, x, contexts...; backend::AutoIRDiff = AutoIRDiff(
     return value_and_gradient(prep, f, x, contexts...)
 end
 
-@inline gradient(prep::ADPrep, f, x, contexts...) = value_and_gradient(
-    prep, f, x, contexts...)[2]
+@inline function gradient(prep::ADPrep, f::F, x, contexts::Vararg{Any,C}) where {F,C}
+    _, grads, shadows = _execute_ad!(
+        prep.plan.gradient_mc, prep, nothing, f, x, contexts...)
+    return _extract_arg_grad(grads[2], shadows[2], x)
+end
 
-@inline gradient!(prep::ADPrep, grad, f, x, contexts...) = value_and_gradient!(
-    prep, grad, f, x, contexts...)[2]
+@inline function gradient!(prep::ADPrep, grad, f::F, x, contexts::Vararg{Any,C}) where {F,C}
+    _, grads, shadows = _execute_ad!(
+        prep.plan.gradient_mc, prep, nothing, f, x, contexts...)
+    _store_grad!(grad, grads[2], shadows[2])
+    return grad
+end
 
 function gradient(f, x, contexts...; backend::AutoIRDiff = AutoIRDiff())
-    return value_and_gradient(f, x, contexts...; backend = backend)[2]
+    prep = prepare_gradient(f, x, contexts...; backend = backend)
+    return gradient(prep, f, x, contexts...)
 end
 
 function gradient!(grad, f, x, contexts...; backend::AutoIRDiff = AutoIRDiff())

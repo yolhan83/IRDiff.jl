@@ -167,6 +167,8 @@ const _PLAN_CACHE = Dict{_Key,_CachedPlan}()
 # Structured IR of the generated closures, so that they can be differentiated again. Keyed by the `Method`
 # of the closure, which lives as long as the closure does.
 const _CLOSURE_SOURCES = WeakKeyDict{Method,StructuredIRCode}()
+# Used only during compilation, to propagate demand through a tail call.
+const _DERIVATIVE_CALLS = WeakKeyDict{Method,FuncRef}()
 
 function register_closure_source!(
         @nospecialize(oc::Core.OpaqueClosure), sci::StructuredIRCode)
@@ -211,6 +213,7 @@ function clear_plan_cache!()
         empty!(_FWD_RULE_CACHE)
         empty!(_CALL_PARAMS_CACHE)
         empty!(_CLOSURE_SOURCES)
+        empty!(_DERIVATIVE_CALLS)
         lock(_STATIC_LOCK) do
             empty!(_STATIC_MEMO)
         end

@@ -1069,4 +1069,52 @@ end
     @test all(s -> s.ptr == 0, p.tape.stacks)
     @test all(s -> !(eltype(s.data) <: Integer) || length(s.data) < 256, p.tape.stacks)
 end
+
+@noinline function reduced_energy(x, n)
+    s = zero(eltype(x))
+    for i in 1:n
+        s += x[i]^3
+    end
+    return s
+end
+
+@testset "Derivative-only entry points share a preparation" begin
+    for T in (Float32, Float64)
+        x = T[1, 2, -3, 4]
+        n = length(x)
+        f = z -> reduced_energy(z, n)
+        g = 3 .* x .^ 2
+        v = reverse(x)
+        p = D.prepare_gradient(f, x)
+        q = D.prepare_pushforward(f, x)
+        @test p.plan.gradient_mc.oc !== p.plan.fwds_mc.oc
+        @test q.plan.tangent_closure.oc !== q.plan.closure.oc
+        for (r, t) in ((p, q), (D.static_prep(p), D.static_prep(q)))
+            @test D.gradient(r, f, x) ≈ g
+            @test D.value_and_gradient(r, f, x)[1] == f(x)
+            @test D.gradient!(r, similar(x), f, -x) ≈ g
+            @test D.pushforward(t, f, x, v) ≈ sum(g .* v)
+            @test D.value_and_pushforward(t, f, x, v) == (f(x), sum(g .* v))
+        end
+        b = AutoIRDiffForward()
+        dirs = (x, v)
+        pf = DI.prepare_pushforward(f, b, x, dirs)
+        expected = map(d -> sum(g .* d), dirs)
+        @test DI.pushforward(f, pf, b, x, dirs) == expected
+        @test DI.value_and_pushforward(f, pf, b, x, dirs) == (f(x), expected)
+        @test D.pushforward_batch(f, x, dirs) == expected
+        @test DI.gradient(f, b, x) ≈ g
+        @test DI.value_and_gradient(f, b, x)[1] == f(x)
+        nested = z -> sin(reduced_energy(z, n))
+        @test D.gradient(nested, x) ≈ cos(f(x)) .* g
+        @test D.pushforward(nested, x, v) ≈ cos(f(x)) * sum(g .* v)
+        array = z -> z .* z
+        a = DI.prepare_pushforward(array, b, x, dirs)
+        ty = (similar(x), similar(x))
+        @test DI.pushforward!(array, ty, a, b, x, dirs) == map(d -> 2 .* x .* d, dirs)
+        @test DI.value_and_pushforward(array, a, b, x, dirs) == (x .* x, ty)
+        constant = z -> zeros(T, length(z))
+        @test D.pushforward(constant, x, v) == zeros(T, n)
+    end
+end
 end

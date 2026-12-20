@@ -535,6 +535,7 @@ struct CompiledADPlan{F,R,TL,Act<:Tuple} <: AbstractReverseADPlan
     config::IRDiffConfig
     sci::IRStructurizer.StructuredIRCode
     fwds_mc::F                 # MistyClosure
+    gradient_mc::F             # same tape, scalar result not demanded
     rev_mc::R                  # MistyClosure
     tape_layout::TL            # TapeLayout
     tape_type::TypeRef

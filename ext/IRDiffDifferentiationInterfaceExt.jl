@@ -514,7 +514,9 @@ function DI.gradient(
         x,
         contexts::Vararg{DI.Context,C}
 ) where {F,C}
-    return DI.value_and_gradient(f, prep, backend, x, contexts...)[2]
+    DI.check_prep(f, prep, backend, x, contexts...)
+    return IRDiff.gradient(_gradient_workspace(prep.adprep, x), f, x,
+        _unwrap_contexts(contexts...)...)
 end
 
 function DI.gradient!(
@@ -525,7 +527,9 @@ function DI.gradient!(
         x,
         contexts::Vararg{DI.Context,C}
 ) where {F,C}
-    return DI.value_and_gradient!(f, grad, prep, backend, x, contexts...)[2]
+    DI.check_prep(f, prep, backend, x, contexts...)
+    return IRDiff.gradient!(_gradient_workspace(prep.adprep, x), grad, f, x,
+        _unwrap_contexts(contexts...)...)
 end
 
 #=============================================================================
@@ -597,7 +601,8 @@ function _gradient_batch(f::F, p, backend, x, seeds::NTuple{B}, offset, ctx,
 end
 
 function _forward_gradient(
-        f::F, dest, prep::IRDiffForwardGradientPrep, backend, x, ctx) where {F}
+        f::F, dest, prep::IRDiffForwardGradientPrep,
+        backend, x, ctx, ::Val{need_value} = Val(true)) where {F,need_value}
     DI.check_prep(f, prep, backend, x, ctx...)
     seeds = prep.seeds
     axes(first(seeds)) == axes(x) || throw(DimensionMismatch("input size changed"))
@@ -617,13 +622,15 @@ function _forward_gradient(
     end
     p = prep.pushforward_prep
     B = length(seeds)
-    y, dy = _gradient_batch(f, p, backend, x, seeds, 0, ctx, prep.pending)
+    tangent = _tangent_prep(p)
+    y, dy = _gradient_batch(
+        f, need_value ? p : tangent, backend, x, seeds, 0, ctx, prep.pending)
     grad = dest === nothing ? similar(x, typeof(first(dy))) : dest
     for i in 1:min(B, length(x))
         grad[i] = dy[i]
     end
     for offset in B:B:(length(x) - 1)
-        _, batch = _gradient_batch(f, p, backend, x, seeds, offset, ctx, prep.pending)
+        _, batch = _gradient_batch(f, tangent, backend, x, seeds, offset, ctx, prep.pending)
         for i in 1:min(B, length(x) - offset)
             grad[offset + i] = batch[i]
         end
@@ -641,11 +648,11 @@ function DI.value_and_gradient!(f::F, grad, prep::IRDiffForwardGradientPrep,
 end
 function DI.gradient(f::F, prep::IRDiffForwardGradientPrep,
         backend::IRDiff.AutoIRDiffForward, x, ctx::Vararg{DI.Context,C}) where {F,C}
-    return DI.value_and_gradient(f, prep, backend, x, ctx...)[2]
+    return _forward_gradient(f, nothing, prep, backend, x, ctx, Val(false))[2]
 end
 function DI.gradient!(f::F, grad, prep::IRDiffForwardGradientPrep,
         backend::IRDiff.AutoIRDiffForward, x, ctx::Vararg{DI.Context,C}) where {F,C}
-    return DI.value_and_gradient!(f, grad, prep, backend, x, ctx...)[2]
+    return _forward_gradient(f, grad, prep, backend, x, ctx, Val(false))[2]
 end
 
 # Contexts which `f` may write into come with a tangent buffer, the others have no tangent
@@ -680,6 +687,10 @@ function DI.prepare_pushforward_nokwarg(
     fwdprep = IRDiff.prepare_pushforward(
         f, x, map(_forward_context, contexts)...; backend = backend, width = W)
     return IRDiffOneArgPushforwardPrep(_sig, Val(W), fwdprep)
+end
+
+@inline function _tangent_prep(p::IRDiffOneArgPushforwardPrep{SIG,W}) where {SIG,W}
+    return IRDiffOneArgPushforwardPrep(p._sig, Val(W), IRDiff._tangent_prep(p.fwdprep))
 end
 
 @inline function _pushforward_step(
@@ -765,7 +776,7 @@ function DI.pushforward(
         tx::NTuple,
         contexts::Vararg{DI.Context,C}
 ) where {F,C}
-    return DI.value_and_pushforward(f, prep, backend, x, tx, contexts...)[2]
+    return DI.value_and_pushforward(f, _tangent_prep(prep), backend, x, tx, contexts...)[2]
 end
 
 function DI.pushforward!(
@@ -777,7 +788,8 @@ function DI.pushforward!(
         tx::NTuple,
         contexts::Vararg{DI.Context,C}
 ) where {F,C}
-    return DI.value_and_pushforward!(f, ty, prep, backend, x, tx, contexts...)[2]
+    return DI.value_and_pushforward!(
+        f, ty, _tangent_prep(prep), backend, x, tx, contexts...)[2]
 end
 
 struct IRDiffTwoArgPushforwardPrep{SIG,W,P<:IRDiff.ForwardADPrep} <: DI.PushforwardPrep{SIG}

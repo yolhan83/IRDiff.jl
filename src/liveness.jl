@@ -232,3 +232,96 @@ function _prune_ad!(sci::StructuredIRCode)
     end
     return sci
 end
+
+# For a wrapper that just forwards a child's result, the work is in the
+# child. Only redirect a direct return or its two exclusive projections.
+function _redirect_tail!(block::Block, value::Operand, forward::Bool)
+    _raw(value) isa SSAValue || return
+    id = _id(value)
+    _count_uses(block, _ssa_key(id)) == 1 || return
+    if forward
+        field = _field_of(_loop_stmt(block, value))
+        field === nothing && return
+        id, k = field
+        k == 1 && _count_uses(block, _ssa_key(id)) == 2 || return
+        t = terminator(block)::ReturnNode
+        ret = _loop_stmt(block, Operand(t.val))::Expr
+        _field_of(_loop_stmt(block, Operand(last(ret.args)))) === (id, 2) || return
+    end
+    call = _loop_stmt(block, Operand(SSAValue(id)))
+    call isa Expr && call.head === :call || return
+    f = FuncRef(call.args[1])
+    if forward
+        f.f isa _ForwardClosure || return
+        f = FuncRef(getfield(f.f::_ForwardClosure, :oc))
+    end
+    f.f isa Core.OpaqueClosure || return
+    m = getfield(f.f::Core.OpaqueClosure, :source)::Method
+    alt = get(_DERIVATIVE_CALLS, m, nothing)
+    alt === nothing && return
+    block.body[id] = (; stmt = Expr(:call, alt.f, call.args[2:end]...))
+    return
+end
+
+# Only use a materialized array tangent as a stand-in when its type
+# already matches. A lazy or zero tangent may still need the primal shape.
+@inline _tangent_pair(d) = (d, d)
+@inline _tangent_pair(d::TangentBatch) = (first(d.vals), d)
+
+function _drop_forward_value!(sci::StructuredIRCode, result::Operand, R::TypeRef,
+        zero_result::Operand)
+    call = _loop_stmt(sci.entry, result)
+    call isa Expr && call.head === :call &&
+        (call.args[1] === _forward_return || call.args[1] === _forward_return_batch) ||
+        return false
+    d = Operand(last(call.args))
+    if _raw(zero_result) === nothing
+        R.type <: Array && _raw(d) isa SSAValue || return false
+        haskey(sci.entry.body, _id(d)) || return false
+        T = TypeRef(sci.entry.body[_id(d)].type)
+        out = TypeRef(sci.entry.body[_id(result)].type)
+        T.type !== Nothing && isconcretetype(T.type) && T.type === _params(out.type)[2] ||
+            return false
+        expr = Expr(:call, _tangent_pair, _raw(d))
+    else
+        expr = Expr(:call, call.args...)
+        expr.args[end - 1] = _raw(zero_result)
+    end
+    _redirect_tail!(sci.entry, Operand(call.args[end - 1]), true)
+    _replace_statement!(sci.entry, _id(result), expr)
+    return true
+end
+
+# Drop demand for the primal only after AD. The seed of a floating-point
+# gradient and the representation of its tangent depend on the type alone.
+# A typed zero preserves the closure ABI, including nested calls. Keep all
+# effects, checks, tape writes and values that feed the derivative.
+function _derivative_closure(sci::StructuredIRCode, mc::FuncRef, R::TypeRef,
+        forward::Bool, config::IRDiffConfig)::FuncRef
+    scalar = R.type === Float64 || R.type === Float32 || R.type === Float16
+    scalar || (forward && R.type <: Array && isconcretetype(R.type)) || return mc
+    t = terminator(sci.entry)
+    t isa ReturnNode && isdefined(t, :val) && t.val isa SSAValue || return mc
+    result = Operand(t.val)
+    alt = copy(sci)
+    zero_result = Operand(!scalar ? nothing :
+                          R.type === Float64 ? 0.0 :
+                          R.type === Float32 ? 0.0f0 : Float16(0))
+    if forward
+        _drop_forward_value!(alt, result, R, zero_result) || return mc
+    else
+        _redirect_tail!(alt.entry, result, false)
+        alt.entry.terminator = ReturnNode(_raw(zero_result))
+    end
+    _prune_ad!(alt)
+    oc = FuncRef(_closure(mc.f::MistyClosure))
+    rt = TypeRef(_params(typeof(oc.f))[2])
+    variant = FuncRef(make_misty_closure(lower_to_ir(alt, config.verify_ir);
+        verify = config.verify_ir, rettype = rt.type))
+    child = FuncRef(_closure(variant.f::MistyClosure))
+    register_closure_source!(child.f::Core.OpaqueClosure, alt)
+    _DERIVATIVE_CALLS[getfield(oc.f::Core.OpaqueClosure, :source)::Method] = forward ?
+                                                                             FuncRef(_construct(
+        _ForwardClosure, child.f)) : child
+    return variant
+end

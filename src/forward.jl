@@ -56,6 +56,7 @@ struct ForwardADPlan{C<:_ForwardClosure,Mask<:Tuple} <: AbstractForwardADPlan
     mask::Mask
     config::IRDiffConfig
     closure::C
+    tangent_closure::C
     mc::MistyClosure          # `closure` with its IR, for inspection
     ret_type::TypeRef
 end
@@ -1997,8 +1998,10 @@ function _compile_forward_plan(
     _check_strict(mc, "forward plan", tt)
     closure = _construct(C.type, mc.oc)::_ForwardClosure
     Core.setfield!(rec, :closure, closure)
+    tangent_mc = _derivative_closure(sci_fwd, FuncRef(mc), R, true, config)
+    tangent_closure = FuncRef(_construct(C.type, _closure(tangent_mc.f::MistyClosure)))
     return _construct(
-        ForwardADPlan, tt, world, mask, config, closure, mc, R)::ForwardADPlan
+        ForwardADPlan, tt, world, mask, config, closure, tangent_closure.f, mc, R)::ForwardADPlan
 end
 
 function _fwd_cache_key(tt::TypeRef, world::UInt)
@@ -2235,6 +2238,15 @@ end
 function ForwardADPrep{I}(plan::P, s::S) where {I,P<:AbstractForwardADPlan,S<:Tuple}
     ForwardADPrep{I,P,S}(plan, s)
 end
+
+# Select a cached entry point without copying the context buffers.
+struct _TangentOnly{C<:_AbstractForwardClosure} <: AbstractForwardADPlan
+    closure::C
+end
+@inline _tangent_prep(p::ForwardADPrep{true}) = p
+@inline _tangent_prep(p::ForwardADPrep{false,<:_TangentOnly}) = p
+@inline _tangent_prep(p::ForwardADPrep{false}) = ForwardADPrep{false}(
+    _TangentOnly(p.plan.tangent_closure), p.context_tangents)
 
 # Contexts are constant, but a mutable one may be used as a scratch buffer and then needs a tangent
 @inline _context_tangent(c) = isbits(c) ? nothing : zero_tangent(c)
@@ -2568,10 +2580,13 @@ end
 Batched directional derivatives of `f` at `x` along `tx`; see [`value_and_pushforward_batch`](@ref).
 """
 @inline pushforward_batch(prep::ForwardADPrep, args::Vararg{Any,N}) where {N} = value_and_pushforward_batch(
-    prep, args...)[2]
+    _tangent_prep(prep), args...)[2]
 function pushforward_batch(
         f, x, tx, contexts...; backend::AutoIRDiffForward = AutoIRDiffForward())
-    return value_and_pushforward_batch(f, x, tx, contexts...; backend = backend)[2]
+    tx isa Tuple || throw(ArgumentError("expected a tuple of tangents, got $(typeof(tx))"))
+    isempty(tx) && return value_and_pushforward_batch(f, x, tx, contexts...; backend)[2]
+    prep = prepare_pushforward(f, x, contexts...; backend, width = length(tx))
+    return pushforward_batch(prep, f, x, tx, contexts...)
 end
 
 """
@@ -2580,7 +2595,7 @@ end
 In-place version of [`pushforward_batch`](@ref).
 """
 @inline pushforward_batch!(prep::ForwardADPrep, ty, args::Vararg{Any,N}) where {N} = value_and_pushforward_batch!(
-    prep, ty, args...)[2]
+    _tangent_prep(prep), ty, args...)[2]
 
 function value_and_pushforward(
         f, x, dx, contexts...; backend::AutoIRDiffForward = AutoIRDiffForward())
@@ -2595,11 +2610,12 @@ end
 Directional derivative of `f` at `x` along `dx`; see [`value_and_pushforward`](@ref).
 """
 @inline pushforward(prep::ForwardADPrep, args::Vararg{Any,N}) where {N} = value_and_pushforward(
-    prep, args...)[2]
+    _tangent_prep(prep), args...)[2]
 function pushforward(
         f, x, dx, contexts...; backend::AutoIRDiffForward = AutoIRDiffForward())
-    value_and_pushforward(
-        f, x, dx, contexts...; backend = backend)[2]
+    width = dx isa TangentBatch ? max(1, length(dx)) : 1
+    prep = prepare_pushforward(f, x, contexts...; backend, width)
+    return pushforward(prep, f, x, dx, contexts...)
 end
 
 """
@@ -2608,4 +2624,4 @@ end
 In-place version of [`pushforward`](@ref).
 """
 @inline pushforward!(prep::ForwardADPrep, dy, args::Vararg{Any,N}) where {N} = value_and_pushforward!(
-    prep, dy, args...)[2]
+    _tangent_prep(prep), dy, args...)[2]
