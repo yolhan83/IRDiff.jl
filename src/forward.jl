@@ -1326,7 +1326,7 @@ function _forward_function!(
     end
 
     rule = fn.f === nothing ? :recurse :
-           resolve_forward_rule(fn, Tuple{_raw_types(argts)...}, b.config)
+           resolve_forward_rule(fn, Tuple{_raw_types(argts)...}, b.config, b.world)
     # A rule of ChainRules for abstract types may hide a better one for the types met at run time
     rule === :chainrule && !Base.isdispatchtuple(tt.type) && (rule = :recurse)
     if !_is_nothing(precision)
@@ -1348,7 +1348,11 @@ function _forward_function!(
             _emit_rule!(
                 b, e, idx, unit ? _entry_jvp : jvp, Operand[fval], fargs, ds, typ, block)
         end
-    elseif rule === :enzyme || rule === :enzyme_scalar
+    elseif rule === :enzyme
+        active = Bool[!_is_nothing(df)]
+        append!(active, Bool[!_is_nothing(d) for d in ds])
+        rule = _enzyme_forward_dispatch(fn, TypeRef(Tuple{_raw_types(argts)...}),
+            typ, active, b.config.width, b.world)
         if _is_batched(b)
             _emit_rule!(
                 b, e, idx,
@@ -1617,7 +1621,9 @@ function _forward_call_jvp(config::IRDiffConfig, f, xs::Tuple, d::Tuple)
     _entry_jvp_batch(Val(config.width), f, xs, d)
 end
 function _forward_call_enzyme(
-        config::IRDiffConfig, f, dfm, R, xs::Tuple, d::Tuple, rule::Symbol)
+        config::IRDiffConfig, f, dfm, R, xs::Tuple, d::Tuple, world::UInt)
+    rule = _select_enzyme_forward(f, Tuple{map(Core.Typeof, xs)...},
+        R, (dfm !== nothing, map(!isnothing, d)...), config.width, world)
     rule === :enzyme_scalar &&
         return _enzyme_forward_lanes(Val(config.width), f, dfm, R, xs, d)
     config.width == 1 ? enzyme_forward(f, dfm, R, xs, d) :
@@ -1710,7 +1716,7 @@ function forward_call(config::IRDiffConfig, f, df, xs::Tuple, dxs::Tuple)
         return Base.invokelatest(_forward_call_jvp, config, f, xs, d)
     elseif rule === :enzyme || rule === :enzyme_scalar
         R = infer_return_type(FuncRef(f), Tuple{map(Core.Typeof, xs)...}, world)
-        return Base.invokelatest(_forward_call_enzyme, config, f, dfm, R, xs, d, rule)
+        return Base.invokelatest(_forward_call_enzyme, config, f, dfm, R, xs, d, world)
     elseif rule === :chainrule
         return Base.invokelatest(_forward_call_chainrule, config, f, dfm, xs, d)
     end
@@ -1880,7 +1886,7 @@ function _capture_forward(tt::TypeRef, config::IRDiffConfig, world::UInt)
          FuncRef(nothing))
     argt = TypeRef(Tuple{_raw_types(_params_from(tt.type, 2))...})
     if f.f isa Core.Builtin ||
-       (f.f !== nothing && resolve_forward_rule(f, argt.type, config) !== :recurse)
+       (f.f !== nothing && resolve_forward_rule(f, argt.type, config, world) !== :recurse)
         if !(f.f isa Core.Builtin)
             mi_rule = try
                 resolve_method_instance(tt.type, world)

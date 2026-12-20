@@ -540,7 +540,7 @@ DI.check_available(::IRDiff.AutoIRDiffForward) = true
 DI.inplace_support(::IRDiff.AutoIRDiffForward) = DI.InPlaceSupported()
 DI.pushforward_performance(::IRDiff.AutoIRDiffForward) = DI.PushforwardFast()
 
-const _DEFAULT_CHUNKSIZE = 12
+const _DEFAULT_CHUNKSIZE = IRDiff._AUTO_FORWARD_LIMIT
 
 function DI.pick_batchsize(backend::IRDiff.AutoIRDiffForward, N::Integer)
     n = Int(N)
@@ -574,6 +574,35 @@ function DI.prepare_gradient_nokwarg(strict::Val, f::F, backend::IRDiff.AutoIRDi
         x::Array{T}, contexts::Vararg{DI.Context,C}) where {F,T<:Union{Float32,Float64},C}
     sig = DI.signature(f, backend, x, contexts...; strict)
     settings = DI.pick_batchsize(backend, length(x))
+    if backend.chunksize === nothing
+        return _auto_gradient_prep(strict, sig, settings, f, backend, x, contexts)
+    end
+    return _gradient_prep(strict, sig, settings, f, backend, x, contexts)
+end
+
+# Only retry a failed preparation. No evaluations or seed writes are replayed.
+function _auto_gradient_prep(strict, sig, settings, f::F, backend, x, contexts) where {F}
+    remaining = nothing
+    while true
+        try
+            return _gradient_prep(strict, sig, settings, f, backend, x, contexts)
+        catch err
+            err isa IRDiff.EnzymeWidthError || rethrow()
+            n = length(x)
+            if remaining === nothing
+                remaining = filter(w -> w <= n, err.available)
+                sort!(remaining; by = w -> (cld(n, w), w))
+            else
+                intersect!(remaining, err.available)
+            end
+            isempty(remaining) && throw(ArgumentError(
+                "No common automatic batch width for this gradient. " * sprint(showerror, err)))
+            settings = DI.BatchSizeSettings(popfirst!(remaining), n)
+        end
+    end
+end
+
+function _gradient_prep(strict, sig, settings, f::F, backend, x, contexts) where {F}
     seeds = _gradient_seeds(settings, x)
     p = DI.prepare_pushforward_nokwarg(strict, f, backend, x, seeds, contexts...)
     return IRDiffForwardGradientPrep(sig, p, seeds, Ref(-1))

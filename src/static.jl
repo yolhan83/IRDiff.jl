@@ -253,6 +253,12 @@ function _return_type(@nospecialize(tt::Type))
 end
 
 # Rules defined by packages
+function _enzyme_forward_dispatch(f::FuncRef, tt::TypeRef, R::TypeRef,
+        active::Vector{Bool}, width::Int, world::UInt)::Symbol
+    return Base.invokelatest(_select_enzyme_forward, f.f, tt.type, R.type,
+        Tuple(active), width, world)::Symbol
+end
+
 _has_inactive_rule(@nospecialize(f))::Bool = Base.invokelatest(
     EnzymeRules.is_inactive, f)::Bool
 _is_registered_chainrule(@nospecialize(f), @nospecialize(tt))::Bool = Base.invokelatest(

@@ -831,6 +831,10 @@ function _forward_block!(
                     end
                     if src_active
                         for target in targets, r in _get_roots(target, ssa_roots, ba_roots)
+                            # A conservative call summary can list a whole aggregate
+                            # as writable. Its constant input fields have no shadow.
+                            mut_kind === :generic_mut! && _is_arg_key(r) &&
+                                arg_acts[r.id] == ACT_CONST && continue
                             _set_root_act!(w, root_acts, r, ACT_DUPLICATED)
                         end
                     end

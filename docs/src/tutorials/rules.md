@@ -125,8 +125,21 @@ keeps what it reads in its `reverse`.
 IRDiff passes keywords unchanged to `forward` or to both `augmented_primal` and `reverse`.
 The corresponding methods must accept the keyword names, explicitly or through `kwargs...`.
 For example, `f(x; size = (8, 8), align_corners = true)` needs no extra declaration because the
-integer tuple and the boolean cannot carry derivatives. A batched pushforward uses a compatible
-`BatchDuplicated` rule when available and otherwise calls the scalar rule for each direction.
+integer tuple and the boolean cannot carry derivatives.
+
+A batched pushforward first looks for a `BatchDuplicated` method that accepts the requested
+width and keywords. If only a scalar method matches, IRDiff checks whether Julia can prove
+that repeating it has no side effects. If so, preparation emits a warning and IRDiff applies
+the method once per direction. If that check fails or the rule supports only other widths,
+IRDiff reports an error for an explicit batch. A tuple of directions passed to
+`DI.pushforward` always specifies the width.
+
+For a dense gradient, `AutoIRDiffForward()` lets IRDiff choose the width. If a rule requires
+a different width, preparation retries with compatible widths up to 12 and at most the input
+length. It prefers fewer passes, then fewer unused directions. For example, with 12 inputs
+and methods for widths 4 and 8, IRDiff chooses 8 and pads the last four directions with zeros.
+If the rules have no common width, preparation fails. Setting `chunksize = 12` explicitly
+disables this automatic retry.
 
 For potentially active keywords such as `scale = 2.0`, IRDiff differentiates the Julia body by default,
 even when the value is a literal. Only if **all** keywords can safely be treated as constants, declare

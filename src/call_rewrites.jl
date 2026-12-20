@@ -264,7 +264,8 @@ function _is_mapped_sum(F::TypeRef, T::TypeRef)::Bool
     F.type <: Union{typeof(abs2),Type} && return false
     Base.isconcretetype(F.type) || return false
     E = TypeRef(_eltype(T.type))
-    _is_number(E, TypeRef(Union{})) && Base.isconcretetype(E.type) || return false
+    (T.type <: AbstractUnitRange{Int} || _is_number(E, TypeRef(Union{}))) &&
+        Base.isconcretetype(E.type) || return false
     R = TypeRef(_return_type(Tuple{F.type,E.type}))
     return _is_number(R, TypeRef(Union{})) && Base.isconcretetype(R.type)
 end
@@ -350,6 +351,8 @@ function _rewritten_call(
         return Expr(:call, _map_broadcast!, _raws(args)...)
     elseif f.f === Base.sum && n == 2 &&
            (_is_struct_array(types[2], numbers) ||
+            (types[2].type <: AbstractUnitRange{Int} && _is_active_function(types[1]) &&
+             _is_mapped_sum(types[1], types[2])) ||
             _is_sum_over_arrays(types[1], types[2]) ||
             _is_plain_array(types[2]) &&
             (_is_active_function(types[1]) || _is_mapped_sum(types[1], types[2])))

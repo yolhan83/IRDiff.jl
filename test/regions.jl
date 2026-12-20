@@ -5,6 +5,67 @@ import IRStructurizer as S
 import DifferentiationInterface as DI
 const D = IRDiff
 
+# The lower-only case goes through the continuation of the short-circuit
+# condition and projects its result after the early-return flag and value.
+@noinline function bounded_pair(a, b, y)
+    lower = isfinite(a)
+    upper = isfinite(b)
+    if lower && upper
+        y + a, y + b
+    elseif lower
+        y + a, y
+    elseif upper
+        b - y, y
+    else
+        y, zero(y)
+    end
+end
+
+@testset "Tuple projections after nested returns" begin
+    loss(x) = sum(bounded_pair(x[1], x[2], x[3]))
+    x = [0.0, Inf, 0.2]
+    dirs = ([1.0, 2.0, 3.0], [-2.0, 1.0, 0.5])
+    p = D.prepare_gradient(loss, x)
+    q = DI.prepare_pushforward(loss, AutoIRDiffForward(), x, dirs)
+    for (a, b, g) in ((0.0, Inf, [1, 0, 2]), (0.0, 1.0, [1, 1, 2]),
+        (-Inf, 1.0, [0, 1, 0]), (-Inf, Inf, [0, 0, 1]))
+        x .= (a, b, 0.2)
+        y, grad = D.value_and_gradient(p, loss, x)
+        @test y == loss(x)
+        @test grad == g
+        @test D.gradient(p, loss, x) == g
+        @test D.pushforward(loss, x, dirs[1]) == sum(g .* dirs[1])
+        @test DI.pushforward(loss, q, AutoIRDiffForward(), x, dirs) ==
+              map(d -> sum(g .* d), dirs)
+    end
+end
+
+struct RepeatedValue{T} <: AbstractVector{T}
+    value::T
+    n::Int
+end
+Base.size(x::RepeatedValue) = (x.n,)
+Base.getindex(x::RepeatedValue, i::Int) = x.value
+Base.map(f::Function, x::RepeatedValue) = RepeatedValue(f(x.value), x.n)
+Base.Broadcast.broadcasted(f, x::RepeatedValue) = map(f, x)
+
+@noinline function read_bundle(bundle, data)
+    bundle.params[1] * data[1] + bundle.params[2] * data[2]
+end
+
+@testset "Structured observations and specialized array maps" begin
+    x = [2.0, 3.0]
+    dirs = (x, reverse(x))
+    lazy(z) = map(sin, RepeatedValue(z[1], 3))[2]
+    @test D.pushforward(lazy, x, x) ≈ 2cos(x[1])
+    @test collect(D.pushforward_batch(lazy, x, dirs)) ≈ [2cos(x[1]), 3cos(x[1])]
+    mapped(z) = sum(i -> z[i]^2, 1:length(z))
+    @test D.gradient(mapped, x) == 2 .* x
+    obs = (data = [4.0, 5.0],)
+    loss(z, o) = read_bundle((params = z, observations = o), o.data)
+    @test DI.gradient(loss, AutoIRDiff(), x, DI.Constant(obs)) == obs.data
+end
+
 @testset "Loop exits follow nested branches but stop at inner loops" begin
     outer, inner = S.Block(), S.Block()
     S.StructuredIRCode(Any[], Any[], outer, 0)

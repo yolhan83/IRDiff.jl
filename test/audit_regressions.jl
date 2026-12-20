@@ -615,6 +615,108 @@ IRDiff.@ignore_rules _audit_rule_n
         IRDiff.FuncRef(_audit_rule_i), IRDiff.TypeRef(Tuple{Float64}))
 end
 
+struct _OrderedEndpoints
+    a::Float64
+    b::Float64
+    function _OrderedEndpoints(a, b)
+        a < b || throw(DomainError((a, b)))
+        return new(a, b)
+    end
+end
+
+@testset "Cotangents are independent of primal ordering" begin
+    endpoints = _OrderedEndpoints(0.0, 1.0)
+    d = ChainRulesCore.Tangent{_OrderedEndpoints}(; a = 2.0, b = -2.0)
+    dx = IRDiff._active_tangent_to_value(endpoints, d)
+    @test (dx.a, dx.b) == (2.0, -2.0)
+end
+
+for (name, widths) in ((:_audit_four, (4,)), (:_audit_eight, (8,)), (:_audit_both, (4, 8)))
+    @eval $name(x) = x^2
+    for w in widths
+        @eval function EnzymeCore.EnzymeRules.forward(
+                ::EnzymeCore.EnzymeRules.FwdConfig{A,B,$w},
+                ::EnzymeCore.Const{typeof($name)}, ::Type{<:EnzymeCore.BatchDuplicated},
+                x::EnzymeCore.BatchDuplicated{Float64,$w}) where {A,B}
+            return EnzymeCore.BatchDuplicated(x.val^2, map(d -> $w * d, x.dval))
+        end
+    end
+end
+
+@testset "Automatic gradient width respects all rules" begin
+    auto = AutoIRDiffForward()
+    fixed = AutoIRDiffForward(chunksize = 12)
+    loss(z) = _audit_both(sum(z))
+    common(z) = _audit_four(z[1]) + _audit_both(z[end])
+    conflict(z) = _audit_four(z[1]) + _audit_eight(z[end])
+    for (n, w) in ((6, 4), (12, 8), (17, 8))
+        x = ones(n)
+        p = DI.prepare_gradient(loss, auto, x)
+        @test length(p.seeds) == w
+        @test DI.gradient(loss, p, auto, x) == fill(w, n)
+        @test DI.gradient(loss, p, auto, -x) == fill(w, n)
+    end
+    x = ones(12)
+    @test DI.pick_batchsize(auto, 12) === DI.pick_batchsize(fixed, 12)
+    @test_throws IRDiff.EnzymeWidthError DI.prepare_gradient(loss, fixed, x)
+    @test DI.gradient(loss, AutoIRDiffForward(chunksize = 4), x) == fill(4, 12)
+    @test DI.gradient(common, auto, x) == [4; zeros(10); 4]
+    @test_throws "No common automatic batch width" DI.prepare_gradient(conflict, auto, x)
+    @test_throws IRDiff.EnzymeWidthError DI.pushforward(loss, auto, x, (x, x))
+end
+
+@noinline _audit_noinline_constant(x) = x * x
+function EnzymeCore.EnzymeRules.inactive_noinl(
+        ::typeof(_audit_noinline_constant), ::Float64)
+    nothing
+end
+
+@inline _audit_width_two(x) = x * x
+function EnzymeCore.EnzymeRules.forward(
+        ::EnzymeCore.EnzymeRules.FwdConfig{A,B,2},
+        ::EnzymeCore.Const{typeof(_audit_width_two)},
+        ::Type{<:EnzymeCore.BatchDuplicated},
+        x::EnzymeCore.BatchDuplicated{Float64,2}) where {A,B}
+    return EnzymeCore.BatchDuplicated(x.val^2, map(d -> 23d, x.dval))
+end
+
+@inline _audit_lane(x) = x * x
+function EnzymeCore.EnzymeRules.forward(
+        ::EnzymeCore.EnzymeRules.FwdConfig{A,B,1},
+        ::EnzymeCore.Const{typeof(_audit_lane)}, ::Type{<:EnzymeCore.Duplicated},
+        x::EnzymeCore.Duplicated{Float64}) where {A,B}
+    return EnzymeCore.Duplicated(x.val^2, 13 * x.dval)
+end
+
+@noinline _audit_writes(x) = (x[1] += 1; x[1])
+function EnzymeCore.EnzymeRules.forward(
+        config, ::EnzymeCore.Const{typeof(_audit_writes)},
+        ::Type{<:EnzymeCore.Duplicated}, x::EnzymeCore.Duplicated{Vector{Float64}})
+    return EnzymeCore.Duplicated(_audit_writes(x.val), x.dval[1])
+end
+
+@testset "EnzymeRules inlining and width" begin
+    x = [3.0]
+    dirs = ([1.0], [2.0])
+    f(z) = _audit_width_two(z[1])
+    g(z) = _audit_noinline_constant(z[1]) + z[1]
+    b = AutoIRDiffForward()
+    @test_throws IRDiff.EnzymeWidthError DI.pushforward(f, b, x, (dirs[1],))
+    @test DI.pushforward(f, b, x, dirs) == (23.0, 46.0)
+    @test_throws IRDiff.EnzymeWidthError DI.pushforward(f, b, x, (dirs..., x))
+    @test DI.pushforward(f, AutoIRDiffForward(enzyme_rules = false), x, dirs) == (6.0, 12.0)
+    @test DI.pushforward(g, b, x, dirs) == (1.0, 2.0)
+    @test DI.gradient(g, AutoIRDiff(), x) == [1.0]
+    h(z) = _audit_lane(z[1])
+    p = @test_logs (:warn, r"width 2.*scalar rule") DI.prepare_pushforward(h, b, x, dirs)
+    @test_logs begin
+        @test DI.pushforward(h, p, b, x, dirs) == (13.0, 26.0)
+        @test DI.pushforward(h, p, b, x, reverse(dirs)) == (26.0, 13.0)
+    end
+    @test_throws ArgumentError DI.pushforward(_audit_writes, b, x, dirs)
+    @test x == [3.0]
+end
+
 # A rule of `EnzymeRules` reads `overwritten(config)`: one entry for the function and for each argument, as in Enzyme
 _audit_ow(x, y) = x * y
 function EnzymeCore.EnzymeRules.augmented_primal(

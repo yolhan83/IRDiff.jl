@@ -226,14 +226,14 @@ const ALLOWED = mergewith(union,
         "_position_of_parameter" => "tv", "_has_foreigncall" => "s", "_calls_foreign_code" => "s",
         "_should_block_inlining_forward" => "u", "should_block_inlining" => "u", "_call_params" => "e",
         "_enzyme_arg_matches" => "target", "_enzyme_params_match_args" => "elem_p p sig", "_has_concrete_rrule" => "mm ms u",
-        "_is_concrete_rrule_method" => "pf", "has_enzyme_rule" => "p_cfg p_func", "is_enzyme_inactive" => "mm ms p2",
+        "_is_concrete_rrule_method" => "pf", "has_enzyme_rule" => "p_cfg p_func", "_matches_inactive" => "mm ms p2",
         "_has_concrete_frule" => "pf", "has_enzyme_forward_rule" => "p_func",
         "_replace_globals!" => "a args nv s stmts vals", "_resolve_gr_val" => "x", "_as_ir_value" => "v",
         "_is_const_partition" => "x", "_resolve_nested_partitions!" => "a args",
         "_push_if!" => "RT a b cond", "_lift_nested_returns!" => "RT", "_tail_needs_lift" => "st",
         "_if_slots" => "T", "_prefix_yield!" => "RT slots vals",
         "_lift_block!" => "G RT T inner s slots st tail",
-        "_nested_return" => "st", "_take_after!" => "t tail", "_root_block" => "p",
+        "_nested_return" => "st", "_take_after!" => "t tail",
         "_shift_getfields!" => "st", "_is_getfield_callee" => "f", "_set_parents!" => "op", "_child_blocks" => "op",
         "_walk_child_blocks" => "op"),
     # 8. The configuration of a rule of `EnzymeRules` (its type holds an entry of `overwritten` for each argument), and
@@ -241,7 +241,7 @@ const ALLOWED = mergewith(union,
     allowed("_differentiate_block_fwd!" => "er_cfg", "_kw_enzyme_rule" => "F"),
     # 7. Julia 1.14 no longer infers that `Core.Typeof` gives a type
     NEW_LOWERING ?
-    allowed("is_enzyme_inactive" => "FT", "has_enzyme_rule" => "FT",
+    allowed("has_enzyme_rule" => "FT",
         "has_enzyme_forward_rule" => "FT", "has_chainrule" => "FT", "has_frule" => "FT") :
     allowed())
 # Exceptions that Julia 1.14 does not need: it infers these types better

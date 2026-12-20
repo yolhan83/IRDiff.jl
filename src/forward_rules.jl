@@ -2203,11 +2203,11 @@ function has_enzyme_forward_rule(
     ts = _type_list(argtypes.type)
     FT = Core.Typeof(f.f)
     # Type{<:Duplicated} and Type{<:BatchDuplicated} intersect at Type{Union{}}.
-    # Restrict the positional annotations as well when selecting a keyword rule.
+    # Restrict the argument annotations to the requested width as well.
     anns = _map_types(ts) do t
         if !isconcretetype(t.type)
             EnzymeCore.Annotation{<:t.type}
-        elseif kw.type === Nothing
+        elseif width == 0
             EnzymeCore.Annotation{t.type}
         elseif width == 1
             Union{EnzymeCore.Const{t.type},EnzymeCore.Duplicated{t.type}}
@@ -2215,9 +2215,10 @@ function has_enzyme_forward_rule(
             Union{EnzymeCore.Const{t.type},EnzymeCore.BatchDuplicated{t.type,width}}
         end
     end
-    cfg = TypeRef(width == 1 ? _FwdRuleConfig :
+    cfg = TypeRef(width == 0 ? EnzymeRules.FwdConfig :
+                  width == 1 ? _FwdRuleConfig :
                   _BatchFwdRuleConfig{NP,NS,width} where {NP,NS})
-    ret = if kw.type === Nothing
+    ret = if kw.type === Nothing || width == 0
         TypeRef(Type)
     elseif width == 1
         TypeRef(Type{<:Union{EnzymeCore.Const,EnzymeCore.Duplicated}})
@@ -2241,6 +2242,69 @@ function has_enzyme_forward_rule(
         _enzyme_params_match_args(params, 5, ts, m.sig) && return true
     end
     return false
+end
+
+# Width zero searches all widths so a mismatched rule cannot silently disappear
+# through inlining. The call site resolves the exact method during preparation.
+function _uses_enzyme_forward(f::FuncRef, args::TypeRef, config::IRDiffConfig)
+    return has_enzyme_forward_rule(f, args, !config.enzyme_rules, TypeRef(Nothing), 0)
+end
+
+const _AUTO_FORWARD_LIMIT = 12
+
+# Expose compatible widths to the dense gradient planner. A pushforward
+# with explicit directions must never silently change its tuple length.
+struct EnzymeWidthError <: Exception
+    signature::String
+    requested::Int
+    available::Vector{Int}
+end
+function Base.showerror(io::IO, err::EnzymeWidthError)
+    print(io, "No compatible EnzymeRules.forward method for ", err.signature,
+        " at width ", err.requested, ". Define a matching method or explicitly ignore the rule.")
+end
+
+# Resolve the exact annotations only once the argument tangents are known.
+# Method discovery alone cannot tell Const and Duplicated arguments apart.
+function _select_enzyme_forward(f, tt, R, active, width, world)
+    kw = f === Core.kwcall ? tt.parameters[1] : Nothing
+    if f === Core.kwcall
+        f = tt.parameters[2].instance
+        tt = Tuple{tt.parameters[3:end]...}
+        active = (false, active[4:end]...)
+    end
+    function signature(n)
+        cfg = EnzymeRules.FwdConfig{R !== Nothing,!_is_fwd_inactive(R),n,false,false}
+        function ann(T, a)
+            !a ? EnzymeCore.Const{T} :
+            n == 1 ? EnzymeCore.Duplicated{T} : EnzymeCore.BatchDuplicated{T,n}
+        end
+        RT = ann(R, !_is_fwd_inactive(R))
+        args = map(ann, Tuple(tt.parameters), Base.tail(active))
+        return Tuple{cfg,ann(Core.Typeof(f), active[1]),Type{RT},args...}
+    end
+    function supported(sig)
+        m = Base._which(Tuple{typeof(EnzymeRules.forward),sig.parameters...};
+            world, raise = false)
+        return m !== nothing && (kw === Nothing || _accepts_keywords(m.method, TypeRef(kw)))
+    end
+    supported(signature(width)) && return :enzyme
+    scalar = signature(1)
+    name = _rule_signature(f, tt)
+    if width == 1 || !supported(scalar)
+        available = [n for n in 2:_AUTO_FORWARD_LIMIT if supported(signature(n))]
+        throw(EnzymeWidthError(name, width, available))
+    end
+    # Repeating the scalar rule is valid only when it has no observable effects.
+    fn, sig = kw === Nothing ? (EnzymeRules.forward, scalar) :
+              (Core.kwcall, Tuple{kw,typeof(EnzymeRules.forward),scalar.parameters...})
+    effects = Base.infer_effects(fn, sig; world)
+    CC.is_effect_free(effects) || throw(ArgumentError(
+        "Cannot repeat the scalar EnzymeRules.forward method for $name at width $width. " *
+        "It may have side effects. Define a BatchDuplicated method."))
+    @warn "No EnzymeRules.forward method for $name at width $width. Applying the scalar rule once per direction." maxlog=1 _id=hash(
+        (:irdiff_scalar_fallback, f, tt, kw, width))
+    return :enzyme_scalar
 end
 
 @inline _enzyme_fwd_ann(x, ::Nothing) = EnzymeCore.Const(x)
@@ -2376,10 +2440,23 @@ Select the forward strategy for `f(::argtypes...)` in strict priority: `:inactiv
 `:enzyme` (`EnzymeRules.forward`), `:chainrule` (`frule`), `:recurse` (differentiate its body).
 """
 function resolve_forward_rule(
-        f::FuncRef, @nospecialize(argtypes), config::IRDiffConfig)::Symbol
+        f::FuncRef, @nospecialize(argtypes), config::IRDiffConfig,
+        world::UInt = get_world_counter())::Symbol
     (f in _INACTIVE_CALLS || is_enzyme_inactive(f, TypeRef(argtypes))) && return :inactive
     kw_rule = _kw_enzyme_rule(f, TypeRef(argtypes), config, true)
     kw_rule === :recurse || return kw_rule
+    # A specialized map may return a lazy array, and its broadcasted
+    # counterpart need not return a Broadcasted object at all.
+    if f.f === map && argtypes <: Tuple{Any,AbstractArray} &&
+       !(argtypes <: Tuple{Any,Array})
+        match = Base._which(Tuple{typeof(map),argtypes.parameters...}; world,
+            raise = false)::Union{Nothing,Core.MethodMatch}
+        if match !== nothing && match.method.module !== Base
+            ignores_rules(f, TypeRef(argtypes)) && return :recurse
+            _uses_enzyme_forward(f, TypeRef(argtypes), config) && return :enzyme
+            return :recurse
+        end
+    end
     (f.f !== convert || argtypes <: Tuple{Type{<:Number},Number}) &&
         hasmethod(jvp, Tuple{Core.Typeof(f.f),Tuple{argtypes.parameters...},Tuple}) &&
         return :jvp
@@ -2388,7 +2465,7 @@ function resolve_forward_rule(
     is_imported_chainrule(f, TypeRef(argtypes)) &&
         has_frule(f, TypeRef(argtypes), config) &&
         return :chainrule
-    has_enzyme_forward_rule(f, TypeRef(argtypes), !config.enzyme_rules) && return :enzyme
+    _uses_enzyme_forward(f, TypeRef(argtypes), config) && return :enzyme
     has_frule(f, TypeRef(argtypes), config) && return :chainrule
     return :recurse
 end

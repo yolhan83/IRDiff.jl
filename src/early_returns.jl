@@ -80,6 +80,13 @@ end
 function _take_after!(block::Block, idx::Int)
     m = block.body
     p = m.pos_by_idx[idx]
+    # Keep result projections in the producer's region. Reverse mode collects
+    # their adjoints there, before seeding the two branches.
+    while p < length(m.stmts)
+        field = _field_of(m.stmts[p + 1])
+        (field === nothing || first(field) != idx) && break
+        p += 1
+    end
     tail = Tuple{Int,Any,Any,UInt32}[(m.ssa_idxes[j], m.stmts[j], m.types[j], m.flags[j])
                                      for j in (p + 1):length(m.ssa_idxes)]
     for t in tail
@@ -110,7 +117,8 @@ function _lift_block!(
         (e1 || e2) || continue
         e1 || _prefix_yield!(st.then_region, inner, RT, pre)
         e2 || _prefix_yield!(st.else_region, inner, RT, pre)
-        _shift_getfields!(_root_block(block), idx, 2)
+        # A continuation is still detached from the root while we lift it.
+        _shift_getfields!(block, idx, 2)
         block.body[idx] = (type = Tuple{Bool,RT,inner...},)
         # The code that follows runs when the `if` has not returned
         tail = _take_after!(block, idx)
@@ -146,15 +154,6 @@ end
 function _set_parents!(op::ControlFlowOp, parent::Block)
     _walk_child_blocks(b -> (b.parent = parent; nothing), op)
     return nothing
-end
-
-function _root_block(block::Block)::Block
-    p = block.parent
-    while p isa Block
-        block = p
-        p = block.parent
-    end
-    return block
 end
 
 function _push_if!(block::Block, @nospecialize(cond), @nospecialize(a),

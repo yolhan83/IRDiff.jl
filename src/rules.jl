@@ -130,7 +130,7 @@ end
 Safely query `EnzymeCore.EnzymeRules.inactive` for `(f, argtypes)` without
 throwing on missing or ambiguous methods.
 """
-function is_enzyme_inactive(f::FuncRef, argtypes::TypeRef)::Bool
+function is_enzyme_inactive(f::FuncRef, argtypes::TypeRef, inlining::Bool = false)::Bool
     # Text, formatting, and pure piecewise-constant/metadata queries have no derivative
     f in _PURE_INACTIVE_CALLS && return true
     isdefined(EnzymeCore.EnzymeRules, :inactive) || return false
@@ -138,8 +138,15 @@ function is_enzyme_inactive(f::FuncRef, argtypes::TypeRef)::Bool
     _among(f.f, (floor, ceil, trunc, round, sign)) && !isempty(ts) &&
         ts[1].type === BigFloat &&
         return true
-    FT = Core.Typeof(f.f)
-    full_sig = TypeRef(Tuple{typeof(EnzymeCore.EnzymeRules.inactive),FT,_raw_types(ts)...})
+    FT = TypeRef(Core.Typeof(f.f))
+    _matches_inactive(TypeRef(typeof(EnzymeRules.inactive)), FT, ts) && return true
+    # inactive_noinl only applies if the call survived normal inlining.
+    return !inlining &&
+           _matches_inactive(TypeRef(typeof(EnzymeRules.inactive_noinl)), FT, ts)
+end
+
+function _matches_inactive(rule::TypeRef, FT::TypeRef, ts::TypeList)::Bool
+    full_sig = TypeRef(Tuple{rule.type,FT.type,_raw_types(ts)...})
     full_sig.type === Union{} && return false
     ms = Base._methods_by_ftype(full_sig.type, -1, Base.get_world_counter())
     ms isa Vector || return false
@@ -150,7 +157,7 @@ function is_enzyme_inactive(f::FuncRef, argtypes::TypeRef)::Bool
             p2 = ps[2]
             if p2 !== Any && p2 !== Function &&
                !(Tuple{
-                   typeof(EnzymeCore.EnzymeRules.inactive),_IRDiffDummyCallable,Vararg{Any}} <:
+                   rule.type,_IRDiffDummyCallable,Vararg{Any}} <:
                  cand.sig)
                 return true
             end
@@ -316,14 +323,7 @@ function _kw_enzyme_rule(
     if !forward
         return has_enzyme_rule(inner, inner_tt, false, ts[1]) ? :enzyme : :recurse
     end
-    # A native batch method may accept fewer keywords than the scalar method.
-    # Choose the fallback here so no keyword reflection runs in the differentiated loop.
-    if config.width > 1 &&
-       has_enzyme_forward_rule(inner, inner_tt, false, ts[1], config.width)
-        return :enzyme
-    end
-    has_enzyme_forward_rule(inner, inner_tt, false, ts[1]) || return :recurse
-    return config.width > 1 ? :enzyme_scalar : :enzyme
+    return has_enzyme_forward_rule(inner, inner_tt, false, ts[1], 0) ? :enzyme : :recurse
 end
 # The configuration of the call of `kwcall` has an entry of `overwritten` for `kw` and `f`: not that of `f`
 @inline function _kw_config(::IRDiffRevConfig{NP,NS,W,OW}) where {NP,NS,W,OW}
@@ -490,6 +490,11 @@ end
         else
             exprs[i] = :(_zero_active_cotangent(getfield(x, $(QuoteNode(fn)))))
         end
+    end
+    # Cotangents of scalar fields need not obey primal constructor invariants
+    # (e.g. the derivatives of ordered endpoints can have opposite signs).
+    if isbitstype(T) && all(t -> t <: AbstractFloat, fieldtypes(T))
+        return Expr(:new, T, exprs...)
     end
     return :(ConstructionBase.constructorof($T)($(exprs...)))
 end
