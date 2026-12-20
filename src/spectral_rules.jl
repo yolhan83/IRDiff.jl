@@ -110,6 +110,7 @@ end
 end
 
 _dense_eigvals(A::_RealSymmetric) = _dense_eigen(A).values
+_dense_eigvals(A::_RealSymmetric, irange::UnitRange) = _dense_eigen(A).values[irange]
 _dense_svdvals(A::_SpectralMatrix) = _dense_svd(A).S
 # Differentiating values alone never needs the reciprocal singular values
 # or gaps used for the vectors. A simple largest singular value may coexist

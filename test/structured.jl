@@ -141,6 +141,8 @@ _spectral_cases = [
     sum(E.vectors[:, 1] .^ 4) +
     sum(abs2, E.values)),
     "eigvals" => A -> sum(abs2, eigvals(_symmetric(A))),
+    "eigvals range" => A -> sum(eigvals(_symmetric(A), 1:2)),
+    "eigvals Hermitian subset" => A -> sum(log, eigvals(Hermitian(A' * A), 2:2)),
     "svd tall" => _svd_loss,
     "svd wide" => A -> _svd_loss(permutedims(A)),
     "svdvals" => A -> sum(svdvals(A)),

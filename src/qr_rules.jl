@@ -174,6 +174,9 @@ function _rewritten_qr_call(
         f.f === sqrt && return Expr(:call, _matrix_sqrt, _raw(args[1]))
         f.f === eigen && return Expr(:call, _dense_eigen, _raw(args[1]))
         f.f === eigvals && return Expr(:call, _dense_eigvals, _raw(args[1]))
+    elseif n == 2 && f.f === eigvals && types[1].type <: _RealSymmetric &&
+           types[2].type <: UnitRange
+        return Expr(:call, _dense_eigvals, _raw(args[1]), _raw(args[2]))
     end
     if n >= 1 && types[1].type <: _SpectralMatrix
         n == 1 && f.f === exp && return Expr(:call, _matrix_exp, _raw(args[1]))
