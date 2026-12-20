@@ -31,12 +31,6 @@ The published CSV covers every operation and workload below: 135 cases and 514 c
 second order of the tanh network, Mooncake on the second order of the logistic regression and
 of the tanh network.
 
-The first process recorded 431 comparisons. A fresh process resumed at the tanh network HVP
-and recorded the remaining 83 with the same inputs and settings. The two parts share no rows.
-All 514 numerical check and exception statuses match the previous snapshot at `1ea994a`.
-Of the 344 timings for Enzyme, Mooncake and ForwardDiff, 19 changed by more than 10% on
-the same machine, with a maximum change of 27%.
-
 [Earlier JLArray results](https://github.com/yolhan83/IRDiff.jl/blob/5734e13/docs/src/index.md#benchmarks)
 use a different protocol.
 
@@ -71,7 +65,7 @@ an IRDiff reverse gradient with ForwardDiff.
 
 ## Measurement protocol
 
-The snapshot of 19–20 December 2026 uses IRDiff at `d18388d`, DifferentiationInterface 0.7.22, Enzyme 0.13.224,
+Measurements from 19–20 December 2026 use IRDiff at `d18388d` and `59bc551`, DifferentiationInterface 0.7.22, Enzyme 0.13.224,
 Mooncake 0.5.75, ForwardDiff 1.5.1 and BenchmarkTools 1.8.0 with Julia 1.13.5 on Apple Silicon (aarch64), with one Julia thread and one
 OpenBLAS thread. Inputs and directions come from fixed seeds. Each implementation uses
 a separate copy. Preparation, compilation, two numerical checks and BenchmarkTools tuning
