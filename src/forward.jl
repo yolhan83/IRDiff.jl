@@ -1878,6 +1878,8 @@ function _rewrite_forward_block!(
             _rewritten_dict_call(f, args, types, R)
         elseif (c = _rewritten_qr_call(f, args, types)) !== nothing
             c
+        elseif _is_sort_call(f, types) && types[2].type === typeof(sort)
+            Expr(:call, _sort_loop, _raws(args)...)
         elseif _is_precision_call(f, types)
             Expr(:call, _with_precision, _raw(args[end]), _raw(args[1]))
         elseif f.f === Base.sum && length(args) == 2 &&

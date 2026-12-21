@@ -2997,7 +2997,8 @@ function _differentiate_block_fwd!(
                     (a) -> _orig_type(a, ctx.arg_types, ctx.ssa_types).type,
                     callees))...},
                 Tuple(_orig_activity(a, ctx.analysis) for a in callees),
-                _with_aliasing(ctx.config, idx in ctx.analysis.aliased_calls); world = ctx.world)
+                _child_config(ctx.config, idx in ctx.analysis.aliased_calls,
+                    idx in ctx.analysis.restore_calls); world = ctx.world)
             _put!(ctx.sub_plan_cache, idx, child_plan)
             sub_t = child_plan.tape_type
             slot = add_slot!(fwd_b.tape_layout, sub_t, :sub_tape)

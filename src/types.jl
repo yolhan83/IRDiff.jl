@@ -194,6 +194,13 @@ struct IRDiffConfig
     enzyme_rules::Bool
     # Whether IRDiff warns when it takes a rule of ChainRules of another package that was not imported
     chainrules_warn::Bool
+    # A caller reads the previous contents of an array modified by this plan.
+    restore_inputs::Bool
+end
+function IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throws, forward,
+        numbers, aliased, discard_result, width, enzyme_rules, chainrules_warn)
+    IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throws, forward,
+        numbers, aliased, discard_result, width, enzyme_rules, chainrules_warn, false)
 end
 function IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throws, forward,
         numbers, aliased, discard_result, width)
@@ -217,23 +224,23 @@ function IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throw
         forward, numbers, aliased, discard_result, 1)
 end
 
-function _with_aliasing(c::IRDiffConfig, aliased::Bool)
-    c.aliased === aliased ? c :
+function _child_config(c::IRDiffConfig, aliased::Bool, restore::Bool)
+    c.aliased === aliased && c.restore_inputs === restore ? c :
     IRDiffConfig(c.checkpointing, c.chainrules_fallback, c.verify_ir,
         c.prune_throws, c.forward, c.numbers, aliased, false, c.width, c.enzyme_rules,
-        c.chainrules_warn)
+        c.chainrules_warn, restore)
 end
 function _with_discarded_result(c::IRDiffConfig, discard::Bool)
     c.discard_result === discard ? c :
     IRDiffConfig(c.checkpointing, c.chainrules_fallback, c.verify_ir,
         c.prune_throws, c.forward, c.numbers, c.aliased, discard, c.width, c.enzyme_rules,
-        c.chainrules_warn)
+        c.chainrules_warn, c.restore_inputs)
 end
 function _with_width(c::IRDiffConfig, width::Int)
     c.width === width ? c :
     IRDiffConfig(c.checkpointing, c.chainrules_fallback, c.verify_ir,
         c.prune_throws, c.forward, c.numbers, c.aliased, c.discard_result, width, c.enzyme_rules,
-        c.chainrules_warn)
+        c.chainrules_warn, c.restore_inputs)
 end
 
 function IRDiffConfig(;
@@ -502,6 +509,7 @@ struct AnalysisResult
     overwritten_stmts::Set{Int}        # SSA indices of mutating ops whose old value is needed in reverse
     mutated_roots::Set{IRKey}          # Argument/SSAValue roots mutated inside the function
     dead_throw_ssas::Set{Int}          # Terminal throw/unreachable SSA indices (primal-only)
+    restore_calls::Set{Int}          # Calls whose writes must be undone for an earlier read
     mutating_calls::Set{Int}           # Calls of functions without rule that modify an active argument
     # Statements that overwrite constant memory whose old value is needed in reverse, with this memory
     constant_overwrites::Dict{Int,Vector{Operand}}

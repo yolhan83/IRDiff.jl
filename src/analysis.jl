@@ -1925,7 +1925,8 @@ function _compute_overwrites(
         dead_throw_ssas::Set{Int},
         tbr_ssas::Set{Int},
         mutated_args::Dict{Int,Vector{Operand}},
-        aliased::Bool
+        aliased::Bool, restore_inputs::Bool,
+        restore_calls::Set{Int}
 )::Tuple{Set{Int},Dict{Int,Vector{Operand}},Set{IRKey},Set{IRKey}}
     muts = _MutRecord[]
     reads = _ReadRecord[]
@@ -1940,7 +1941,17 @@ function _compute_overwrites(
         arg_acts, ssa_acts, ba_acts, ssa_roots, ba_roots, root_acts,
         dead_throw_ssas, tbr_ssas, muts, reads, mutated_roots, mutated_args, constants)
 
-    overwritten_stmts = _overwritten_before_reverse(muts, reads, aliased)
+    overwritten_stmts = _overwritten_before_reverse(muts, reads, aliased; restore_calls)
+    # A read in the caller is invisible inside this plan. Follow argument
+    # roots through views and nested calls, leaving local scratch arrays alone.
+    if restore_inputs
+        for m in muts, r in m.roots
+            if _is_arg_key(r) && widen_type(sci.argtypes[r.id]) <: AbstractArray{<:Number}
+                push!(overwritten_stmts, m.idx)
+                push!(restore_calls, m.idx)
+            end
+        end
+    end
     constant_overwrites = Dict{Int,Vector{Operand}}()
     for idx in _overwritten_before_reverse(
         constants.muts, constants.reads, aliased, constants.loops)
@@ -1957,7 +1968,8 @@ end
 
 function _overwritten_before_reverse(
         muts::Vector{_MutRecord}, reads::Vector{_ReadRecord}, aliased::Bool,
-        loops::Dict{Int,Vector{Int}} = Dict{Int,Vector{Int}}())::Set{Int}
+        loops::Dict{Int,Vector{Int}} = Dict{Int,Vector{Int}}();
+        restore_calls::Union{Nothing,Set{Int}} = nothing)::Set{Int}
     overwritten_stmts = Set{Int}()
     for m in muts
         is_overwritten = false
@@ -1987,9 +1999,15 @@ function _overwritten_before_reverse(
                     break
                 end
             end
-            if rd.order < m.order || same_loop || (rd.idx == m.idx)
+            if rd.order < m.order || same_loop
+                restore_calls === nothing || push!(restore_calls, m.idx)
                 is_overwritten = true
                 break
+            elseif rd.idx == m.idx
+                # A call can read its own destination. Only an earlier read
+                # requires its child plan to restore that destination.
+                is_overwritten = true
+                restore_calls === nothing && break
             end
         end
         if is_overwritten
@@ -2015,7 +2033,8 @@ function analyze_structured_ir(
         @nospecialize(numbers::Type) = Union{};
         mutated_args::Dict{Int,Vector{Operand}} = Dict{Int,Vector{Operand}}(),
         returned_args::Dict{Int,Vector{Operand}} = Dict{Int,Vector{Operand}}(),
-        aliased::Bool = false, index::_AnalysisIndex = _analysis_index(sci)
+        aliased::Bool = false, restore_inputs::Bool = false,
+        index::_AnalysisIndex = _analysis_index(sci)
 )::AnalysisResult
     n_args = max(length(arg_activities), length(sci.argtypes))
     arg_acts = Vector{ActivityKind}(undef, n_args)
@@ -2083,9 +2102,11 @@ function analyze_structured_ir(
     )
 
     # Pass 4: Overwrite & aliasing analysis
+    restore_calls = Set{Int}()
     overwritten_stmts, constant_overwrites, mutated_roots, written_roots = _compute_overwrites(
         sci, arg_acts, ssa_acts, ba_acts,
-        ssa_roots, ba_roots, root_acts, dead_throw_ssas, tbr_ssas, mutated_args, aliased
+        ssa_roots, ba_roots, root_acts, dead_throw_ssas, tbr_ssas,
+        mutated_args, aliased, restore_inputs, restore_calls
     )
     aliased_calls = Set{Int}()
     mutating_calls = Set{Int}(idx
@@ -2107,6 +2128,7 @@ function analyze_structured_ir(
         overwritten_stmts,
         mutated_roots,
         dead_throw_ssas,
+        restore_calls,
         mutating_calls,
         constant_overwrites,
         aliased_calls,

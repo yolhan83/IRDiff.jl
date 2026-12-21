@@ -334,6 +334,29 @@ function jvp_batch(
     return (slot, nothing)
 end
 
+# Forward over reverse must insert the key into every tangent table too.
+# Differentiating the writes to slots and keys separately loses their layout.
+function _dict_insert_at!(d::Dict, v, key, i, sh)
+    @inbounds Base._setindex!(d, v, key, i, sh)
+    return nothing
+end
+function jvp(::typeof(_dict_insert_at!), xs::Tuple, dxs::Tuple)
+    _dict_insert_at!(xs...)
+    dxs[1] === nothing || _dict_insert_at!(
+        dxs[1], to_component(xs[2], dxs[2]), xs[3], xs[4], xs[5])
+    return (nothing, nothing)
+end
+function jvp_batch(::Val{B}, ::typeof(_dict_insert_at!), xs::Tuple, dxs::Tuple) where {B}
+    _dict_insert_at!(xs...)
+    if dxs[1] !== nothing
+        for b in 1:B
+            _dict_insert_at!(_lane(dxs[1], b), to_component(xs[2], _lane(dxs[2], b)),
+                xs[3], xs[4], xs[5])
+        end
+    end
+    return (nothing, nothing)
+end
+
 # Position of each entry of the new layout in the old one (0 for the new key), after the tables were rebuilt
 function _moved_entries(old::_DictState{K,V}, d::Dict{K,V}) where {K,V}
     before = Dict{K,V}(old.slots, old.keys, old.vals, old.tail...)
@@ -367,7 +390,7 @@ function _ER.augmented_primal(
         x.age += 1
         @inbounds x.vals[i] = v.val
     else
-        @inbounds Base._setindex!(x, v.val, key.val, i, sh)
+        _dict_insert_at!(x, v.val, key.val, i, sh)
     end
     from = Int[]
     # Position of the new value

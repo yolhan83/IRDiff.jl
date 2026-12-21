@@ -736,6 +736,15 @@ end
     return (xs[1], dxs[1])
 end
 
+# Reverse the same interval of each tangent, leaving the other entries intact.
+const _ReverseArgs = Tuple{AbstractVector,Vararg{Integer}}
+@inline function jvp(::typeof(reverse!), xs::_ReverseArgs, dxs::Tuple)
+    y = reverse!(xs...)
+    dx = dxs[1]
+    dx === nothing || reverse!(dx, Base.tail(xs)...)
+    return (y, dx)
+end
+
 @inline function jvp(::typeof(copyto!), xs::Tuple{AbstractArray,AbstractArray}, dxs::Tuple)
     copyto!(xs[1], xs[2])
     ddst, dsrc = dxs

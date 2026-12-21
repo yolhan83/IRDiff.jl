@@ -113,7 +113,7 @@ const _FWD_BLOCKED_ARRAY_FUNCS = _functions([
     Base.push!, Base.pop!, Base.append!, Base.prepend!, Base.resize!, Base.pushfirst!, Base.popfirst!,
     Base.deleteat!, Base.insert!, Base.empty!, Base.sizehint!,
     Base.inv, Base.:/, Base.:\, Base.map, Base.map!, Base.cumsum,
-    Base.reverse, Base.repeat, Base.circshift, Base.diff, Base.deepcopy
+    Base.reverse, Base.reverse!, Base.repeat, Base.circshift, Base.diff, Base.deepcopy
 ])
 
 """
@@ -404,6 +404,9 @@ function should_block_inlining(interp::IRDiffInterpreter, mi::MethodInstance)::B
     end
 
     if interp.config.forward
+        f_val.f === Core.kwcall && length(arg_params) == 3 &&
+            arg_params[2].type === typeof(sort) && _is_sort_call(f_val, arg_params) &&
+            return true
         return _should_block_inlining_forward(interp, mi, f_val, arg_params)
     end
 

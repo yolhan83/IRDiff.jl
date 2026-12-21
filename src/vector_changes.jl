@@ -9,6 +9,24 @@ function _is_cpu_array(T::TypeRef)
     Base.isconcretetype(T.type) && T.type <: AbstractArray && !_type_contains_gpu(T)
 end
 
+# Integer index arrays can name the same destination more than once.
+# Differentiate writes in order so only the last overwrite receives its seed.
+function _indexed_destination(T::TypeRef)
+    T.type <: SubArray{<:Number} && _is_cpu_array(T) || return false
+    fieldtype(T.type, :parent) <: Array || return false
+    return any(I -> I.type <: AbstractArray && !(I.type <: AbstractRange),
+        _raw_field_types(fieldtype(T.type, :indices)))
+end
+
+function _indexed_broadcast!(dest, bc)
+    Base.Broadcast.check_broadcast_axes(axes(dest), bc.args...)
+    src = Base.Broadcast.preprocess(dest, bc)
+    for i in CartesianIndices(dest)
+        dest[i] = Base.Broadcast._broadcast_getindex(src, i)
+    end
+    return dest
+end
+
 # Copies of arrays whose elements are arrays or structs. The shadow of the copy must hold the shadows of the same
 # elements: the rules for arrays of numbers would give it new ones, and add cotangents that have no `+`.
 function _copy_loop(x::AbstractArray)
@@ -188,7 +206,9 @@ function _object_loop(f::FuncRef, types::TypeList)::Union{Nothing,FuncRef}
                all(k -> types[k].type <: CartesianIndices, (2, 4)) ?
                FuncRef(_copyto_loop!) : nothing
     end
-    _holds_objects(types[1]) || return nothing
+    _holds_objects(types[1]) ||
+        ((f.f === copyto! || f.f === fill!) && _indexed_destination(types[1])) ||
+        return nothing
     if f.f === copy && n == 1
         return FuncRef(_copy_loop)
     elseif f.f === reverse && n == 1 && types[1].type <: AbstractVector

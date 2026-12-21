@@ -523,8 +523,9 @@ end
 function _nonempty_splat(block::Block, xs::Operand)
     _raw(xs) isa SSAValue && haskey(block.body, _id(xs)) || return false
     st = _statement(block.body[_id(xs)].stmt)
-    st isa Expr && st.head === :new && st.args[end] isa Tuple{Int} &&
-        st.args[end][1] > 0 || return false
+    st isa Expr && st.head === :new || return false
+    dims = st.args[end]
+    dims isa Tuple{Int} && dims[1] > 0 || return false
     key = _ir_key(xs)
     uses = 1
     for b in IRStructurizer.eachblock(block), inst in instructions(b)
@@ -559,9 +560,9 @@ function _rewrite_calls!(
                  _resolve_fn_obj(_raw(args[1])).f === iterate &&
                  _resolve_fn_obj(_raw(args[2])).f === hcat &&
                  (T = _orig_type(args[3], arg_types, ssa_types)).type <:
-                 Vector{<:VecOrMat{<:Number}} && Base.isconcretetype(eltype(T.type)) &&
+                 Vector{<:VecOrMat{<:Number}} && Base.isconcretetype(_eltype(T.type)) &&
                  _nonempty_splat(block, args[3])
-            R = Matrix{eltype(eltype(T.type))}
+            R = Matrix{_eltype(_eltype(T.type))}
             block.body[inst.ssa_idx] = (; type = R)
             ssa_types[inst.ssa_idx] = R
             Expr(:call, reduce, hcat, _raw(args[3]))
@@ -657,6 +658,10 @@ function _rewrite_calls!(
                _orig_type(args[1], arg_types, ssa_types).type <: StridedMatrix
             Expr(:call, f.f, _raw(args[1]), LinearAlgebra.RowMaximum())
         elseif f.f === Base.Broadcast.materialize! && length(args) == 2 &&
+               _indexed_destination(_orig_type(args[1], arg_types, ssa_types)) &&
+               _orig_type(args[2], arg_types, ssa_types).type <: Base.Broadcast.Broadcasted
+            Expr(:call, _indexed_broadcast!, _raws(args)...)
+        elseif f.f === Base.Broadcast.materialize! && length(args) == 2 &&
                (_has_active_function(_orig_type(args[2], arg_types, ssa_types)) ||
                 _has_struct_elements(_orig_type(args[2], arg_types, ssa_types), numbers))
             # Compute the values first, then store them
@@ -679,6 +684,14 @@ function _rewrite_calls!(
                 block, inst, Expr(:call, fill, _raw(args[3])), R.type)
             Expr(:call, _mapreduce_loop, _raw(args[1]),
                 _raw(args[2]), SSAValue(vals.ssa_idx))
+        elseif f.f === sizehint! && length(args) == 2 && _result_type(inst).type === Any &&
+               _is_cpu_vector(_orig_type(args[1], arg_types, ssa_types))
+            # The forward rule can leave the result untyped. A capacity
+            # hint returns its input and does not change any entries.
+            R = _orig_type(args[1], arg_types, ssa_types)
+            block.body[inst.ssa_idx] = (; type = R.type)
+            ssa_types[inst.ssa_idx] = R.type
+            args[1]
         elseif f.f === push! && length(args) == 2 &&
                _is_cpu_vector(_orig_type(args[1], arg_types, ssa_types))
             E = TypeRef(_eltype(_orig_type(args[1], arg_types, ssa_types).type))

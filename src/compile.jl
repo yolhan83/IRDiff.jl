@@ -191,7 +191,7 @@ function compile_ad_plan_by_type(
             TypeRef(config.numbers.type), TypeRef(tt), full_acts);
         collect_call_effects(
             sci, arg_types, config, world, index.types)...,
-        config.aliased, index)
+        config.aliased, config.restore_inputs, index)
 
     N = length(sci.argtypes)
     shadow_types = _map_types(
@@ -259,7 +259,7 @@ function get_or_compile_plan(
         config = IRDiffConfig(
             config.checkpointing, config.chainrules_fallback, config.verify_ir,
             config.prune_throws, config.forward, numbers, config.aliased, config.discard_result,
-            config.width, config.enzyme_rules, config.chainrules_warn)
+            config.width, config.enzyme_rules, config.chainrules_warn, config.restore_inputs)
     end
     return get_or_compile_plan_by_type(
         tt, full_acts, config; world, f = FuncRef(f), argtypes)

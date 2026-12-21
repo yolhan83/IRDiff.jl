@@ -692,6 +692,14 @@ end
     return (xs[1], dA)
 end
 
+@inline function jvp_batch(::Val{B}, ::typeof(reverse!),
+        xs::_ReverseArgs, dxs::Tuple) where {B}
+    y = reverse!(xs...)
+    dx = dxs[1]
+    dx === nothing || ntuple(b -> reverse!(_lane(dx, b), Base.tail(xs)...), Val(B))
+    return (y, dx)
+end
+
 @inline function jvp_batch(::Val{B}, ::typeof(copyto!),
         xs::Tuple{AbstractArray,AbstractArray}, dxs::Tuple) where {B}
     copyto!(xs[1], xs[2])

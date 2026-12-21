@@ -4,6 +4,7 @@ module ContainerTests
 
 using IRDiff, LinearAlgebra, Test, FiniteDifferences, ForwardDiff, JLArrays
 import DifferentiationInterface as DI
+import Random
 
 const R, F = AutoIRDiff(), AutoIRDiffForward()
 const FR, RF = DI.SecondOrder(F, R), DI.SecondOrder(R, F)
@@ -282,6 +283,123 @@ end
         pop!(v)
     end;
     v[end]^2))
+end
+
+@testset "Repeated destinations and in-place permutations" begin
+    function indexed(x)
+        v = sin.(x)
+        v[[1, 1, 2]] .+= x[2:4]
+        w = view(v, [2, 1, 2])
+        w .*= x[1:3]
+        return sum(abs2, v)
+    end
+    function writes(x)
+        v = copy(x)
+        w = view(v, [1, 1, 2])
+        copyto!(w, x[2:4])
+        s = sum(abs2, v)
+        fill!(w, x[2])
+        return s + sum(abs2, v)
+    end
+    function permute(x)
+        v = sin.(x)
+        reverse!(v, 2, length(x))
+        v[1:2:end] .*= x[1]
+        return sum(abs2, v) + sum(v .* x)
+    end
+    x = [0.713, -0.437, 1.291, 0.253]
+    for f in (indexed, writes, permute), b in (R, F, AutoIRDiffForward(; chunksize = 1))
+        p = DI.prepare_gradient(f, b, x)
+        for y in (x, reverse(x), x)
+            @test DI.gradient(f, p, b, y) ≈ ForwardDiff.gradient(f, y)
+        end
+    end
+end
+
+@noinline function overwrite_entry!(v, x)
+    v[2] = x[1]
+    return v
+end
+@noinline function overwrite_view!(v, x)
+    overwrite_entry!(view(v, 2:4), x)
+    return nothing
+end
+@noinline overwrite_fill!(v, x) = (fill!(v, x[1]); nothing)
+@noinline overwrite_broadcast!(v, x) = (v .= x[1]; nothing)
+@noinline overwrite_copy!(v, x) = (copyto!(v, x); nothing)
+
+@testset "Reads before a mutating call" begin
+    x = [0.713, -0.437, 1.291, 0.253]
+    for change! in (overwrite_entry!, overwrite_view!, overwrite_fill!,
+        overwrite_broadcast!, overwrite_copy!, (v, x) -> reverse!(v, 2, length(x)))
+        f = x -> begin
+            v = sin.(x)
+            s = sum(abs2, v)
+            change!(v, x)
+            return s + sum(x .* v)
+        end
+        p = DI.prepare_gradient(f, R, x)
+        for y in (x, reverse(x))
+            @test DI.gradient(f, p, R, y) ≈ ForwardDiff.gradient(f, y)
+        end
+    end
+end
+
+@testset "Forward over reverse through a dictionary lookup in a branch" begin
+    function lookup(x)
+        d = Dict(:a => x[1] * x[3])
+        v = [x[1]]
+        if d[:a] > 0.2
+            empty!(v)
+            push!(v, cos(d[:a]))
+        end
+        return sum(v) + d[:a]
+    end
+    for b in (F, AutoIRDiffForward(; chunksize = 1)), t in (0.713, -0.713)
+        x = [t, 0.437, 1.291]
+        @test DI.hessian(lookup, DI.SecondOrder(b, R), x) ≈ ForwardDiff.hessian(lookup, x)
+    end
+end
+
+@testset "Reverse over forward through sorting and filtering" begin
+    function selected(x)
+        v = copy(x)
+        filter!(t -> t > x[1] / 2, v)
+        append!(v, reverse(v))
+        return sum(abs2, v)
+    end
+    ordered(x) = sum(sort(x; by = abs, rev = true) .* x)
+    for f in (selected, ordered),
+        x in ([0.713, -0.437, 1.291, 0.253], [-0.9, 0.8, 0.2, 0.6])
+
+        @test DI.hessian(f, RF, x) ≈ ForwardDiff.hessian(f, x)
+    end
+end
+
+@testset "Changing repeated indices across prepared calls" begin
+    function updates(x, idx)
+        a = sin.(x)
+        w = view(a, idx)
+        s = sum(abs2, a)
+        w .*= cos.(x)
+        s += sum(abs2, a)
+        copyto!(w, 2, x, 1, length(x) - 1)
+        s += sum(abs2, w)
+        fill!(w, x[2])
+        reverse!(a, 2, length(a))
+        return s + sum(a .* x)
+    end
+    for n in (4, 13), b in (R, F, AutoIRDiffForward(; chunksize = 1))
+        rng = Random.Xoshiro(75621)
+        idx = ones(Int, n)
+        f = x -> updates(x, idx)
+        p = DI.prepare_gradient(f, b, randn(rng, n))
+        for _ in 1:32
+            idx .= rand(rng, 1:n, n)
+            x = randn(rng, n)
+            @test DI.gradient(f, p, b, x) ≈ ForwardDiff.gradient(f, x)
+        end
+    end
 end
 
 @testset "Computed copy ranges and concatenated arrays" begin
