@@ -269,6 +269,32 @@ end
     end
 end
 
+@noinline union_next(x, i = 1) = i > length(x) ? nothing : (x[i], i + 1)
+function union_loop(x)
+    s = zero(x[1])
+    n = union_next(x)
+    while n !== nothing
+        s += n[1]^2 * x[1]
+        n = union_next(x, n[2])
+    end
+    return s
+end
+union_reduction(x) = sum(x^i for i in 1:3) + evalpoly(x, (1, 2, 3)) + tanpi(x)
+
+@testset "Union results in nested forward plans" begin
+    R0 = AutoIRDiff(chainrules_fallback = false)
+    F0 = AutoIRDiffForward(chainrules_fallback = false)
+    x = big"1.3"
+    h = big"1e-20"
+    expected = (union_reduction(x + h) - 2union_reduction(x) + union_reduction(x - h)) / h^2
+    for backend in (SecondOrder(R0, F0), SecondOrder(F0, R0))
+        @test DI.hessian(union_loop, backend, [0.3, 1.2, 0.7]) ≈
+              [1.8 2.4 1.4; 2.4 0.6 0.0; 1.4 0.0 0.6]
+        @test isapprox(DI.second_derivative(union_reduction, backend, x), expected;
+            rtol = 1e-12, atol = 1e-12)
+    end
+end
+
 import DifferentiationInterfaceTest as DIT
 @testset "DifferentiationInterfaceTest, second order" begin
     DIT.test_differentiation([R, SecondOrder(R, F)], DIT.default_scenarios();

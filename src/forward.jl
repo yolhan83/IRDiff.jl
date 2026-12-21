@@ -2223,6 +2223,39 @@ function _tangent_batch_width(T::TypeRef)::Int
     return 1
 end
 
+# Inference can correlate the primal and tangent components of a forward
+# closure result into a union of pairs. Reverse-over-forward must instead see
+# independent components: runtime activity can select a different path from
+# the one suggested by the static tangent types.
+function _independent_forward_result(@nospecialize(T))
+    T isa Union || return nothing
+    members = Base.uniontypes(T)
+    isempty(members) && return nothing
+    primals = Any[]
+    tangents = Any[]
+    for member in members
+        member isa DataType && member <: Tuple || return nothing
+        params = _params(member)
+        length(params) == 2 || return nothing
+        push!(primals, params[1])
+        push!(tangents, params[2])
+    end
+    return Tuple{Union{primals...},Union{tangents...}}
+end
+
+function _widen_forward_call_results!(sci::StructuredIRCode)
+    IRStructurizer.walk(sci) do inst, _
+        stmt = inst[:stmt]
+        stmt isa Expr && stmt.head === :call && !isempty(stmt.args) || return nothing
+        callee = stmt.args[1]
+        callee isa _AbstractForwardClosure || return nothing
+        wide = _independent_forward_result(inst[:type])
+        wide === nothing || (inst[:type] = wide)
+        return nothing
+    end
+    return sci
+end
+
 # Structured IR and return type of the call `tt` of a `_ForwardClosure`
 function _forward_closure_source(@nospecialize(tt), config::IRDiffConfig, world::UInt)
     C = TypeRef(_params(tt)[1])
@@ -2261,7 +2294,13 @@ function _forward_closure_source(@nospecialize(tt), config::IRDiffConfig, world:
         end
         return sci, result
     end
-    return sci, TypeRef(_closure_result_type(C))
+    result = TypeRef(_closure_result_type(C))
+    if !config.forward
+        _widen_forward_call_results!(sci)
+        wide = _independent_forward_result(result.type)
+        wide === nothing || (result = TypeRef(wide))
+    end
+    return sci, result
 end
 _opaque_closure(plan::ForwardADPlan) = getfield(plan.closure, 1)::Core.OpaqueClosure
 

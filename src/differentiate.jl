@@ -4036,6 +4036,19 @@ function _differentiate_block_rev!(
                 continue
             end
 
+            # 7b. Core.typeassert is the identity on its value argument. The
+            # type argument is inactive; only immutable active values use this
+            # direct path, while mutable shadows keep the existing dispatch.
+            if fn.f === Core.typeassert && length(args) == 2 &&
+               _orig_activity(args[1], ctx.analysis) == ACT_ACTIVE
+                d_eff = _raw(dy) !== nothing ? dy : get_shadow(am_rev, Operand(orig_ssa))
+                if _raw(d_eff) !== nothing
+                    at = _orig_type(args[1], ctx.arg_types, ctx.ssa_types)
+                    accum_adj!(rev_b, rev_block, am_rev, args[1], d_eff, at)
+                end
+                continue
+            end
+
             # 7. Core float intrinsics (fast direct path)
             if _raw(dy) !== nothing && _emit_core_float_rev!(
                 rev_b, rev_block, am_rev, ctx, fn, args, typ, dy)
