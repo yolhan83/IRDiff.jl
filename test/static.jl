@@ -239,6 +239,23 @@ const ALLOWED = mergewith(union,
     # 8. The configuration of a rule of `EnzymeRules` (its type holds an entry of `overwritten` for each argument), and
     # the function called with keyword arguments
     allowed("_differentiate_block_fwd!" => "er_cfg", "_kw_enzyme_rule" => "F"),
+    # 9. The redundant-branch pass (`redundant_branches.jl`): its symbolic values, IR entries and
+    # use owners wrap values of the differentiated program, so they are `Any` by construction
+    allowed("_RBConst" => "v", "_RBSym" => "f args", "_RBEntry" => "stmt typ",
+        "_rb_splice!" => "stmts types", "_rb_region_ok" => "stmt",
+        "_rb_each_operand" => "a v x", "_rb_collect_uses!" => "stmt v",
+        "_rb_value_type" => "T", "_rb_is_const_literal" => "c",
+        "_rb_pred_kinds" => "args f stmt", "_rb_pred_call" => "args stmt",
+        "_rb_analyze_condition" => "Tv args c cfalse cond ctrue dest stmt var",
+        "_rb_sym" => "env syms v", "_rb_is_subnormal" => "x",
+        "_rb_exec_entries" => "a args argsyms constants env f r syms yield_syms",
+        "_rb_equiv" => "a b x y", "_rb_results_equiv" => "a b",
+        "_rb_path_result" => "env syms v yield_syms",
+        "_rb_try_rewrite_if!" => "cond entry env kept_yields res_drop res_keep s",
+        "_rb_rewrite_block!" => "stmt",
+        # The host-fold policy dispatches on `Any`-typed literal vectors (values of the
+        # differentiated program), so these locals are `Any` by construction
+        "_rb_fold_allowed" => "constants r", "_rb_float_exact" => "constants r a ba exact"),
     # 7. Julia 1.14 no longer infers that `Core.Typeof` gives a type
     NEW_LOWERING ?
     allowed("has_enzyme_rule" => "FT",
@@ -250,17 +267,21 @@ const ONLY_113 = NEW_LOWERING ?
     "_child_closure => tt", "_position_of_parameter => tv", "_valtype", "_field_types"] :
                  String[]
 # Calls with too many methods to visit them all, beyond `getproperty` and `isempty`: in Julia 1.14, on values of the
-# temporaries of lowering, calls of functions of Julia (which ones depends on the machine), never of IRDiff
+# temporaries of lowering, calls of functions of Julia (which ones depends on the machine), never of IRDiff.
+# On Julia 1.13 the BigFloat arithmetic of `_rb_float_exact` (redundant_branches.jl) also cannot be visited: it
+# dispatches on `Any`-typed literal vectors; these are pure MPFR operations on constants.
+const ESCAPED_113 = (getproperty, isempty, BigFloat, setprecision, +, -, *, ==, convert)
 function escapes(f)
     NEW_LOWERING ? f isa Function && parentmodule(f) === D :
-    !(f in (getproperty, isempty))
+    !(f in ESCAPED_113)
 end
 # 6. The boundary with open code, in the last section of `src/static.jl`
 const BOUNDARY = Set(split("_activity _among _check_strict _closure _construct _convert _eltype _error_string _extract_type _field_types _fieldnames \
     _has_inactive_rule _inactive _is_registered_chainrule _has_ignored_rules _has_inactive_kwarg _is_type_below _is_type_kind _keytype _known_global _map_types _params \
     _params_from _promote_op _raw_field_types _return_type _show_string _type_list _type_params _valtype _widenconst _wrapper _zero_of"))
 const ALLOWED_FIELDS = Set(split("Constant.value FuncRef.f TypeRef.type IRDiffStructurizationError.func \
-    IRDiffStructurizationError.argtypes DiffContext.sub_plan_cache ForwardADPlan.mc FwdBuilder.in_progress _CachedPlan.plan _Key.parts"))
+    IRDiffStructurizationError.argtypes DiffContext.sub_plan_cache ForwardADPlan.mc FwdBuilder.in_progress _CachedPlan.plan _Key.parts \
+    _RBConst.v _RBSym.f _RBSym.args _RBEntry.stmt _RBEntry.typ"))
 
 # `#f#12` (body of a function with keyword arguments) and `#f##0` (closure) are parts of `f`
 base_name(name) = (m = match(r"^#([^#]+)#", name); m === nothing ? name : String(m[1]))
