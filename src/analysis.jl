@@ -1591,7 +1591,13 @@ function _tbr_block!(
             end
 
         elseif callee.f === Base.fill! || callee.f === Base.copyto!
-            # Adjoint only needs indices/sizes, not overwritten contents (handled by overwrite pass)
+            # The reverse copy needs both offsets and the count, including
+            # values computed outside the loop that performs the copy.
+            if callee.f === Base.copyto! && length(args) == 5
+                for k in (2, 4, 5)
+                    _mark_tbr!(args[k], tbr_ssas, tbr_bas, for_iv_ids, dead_throw_ssas)
+                end
+            end
             continue
 
         else

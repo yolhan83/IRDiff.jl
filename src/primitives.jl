@@ -700,7 +700,14 @@ Reverse pass for `sum(x)` (and `sum(x; dims=...)`).
 end
 @inline function prim_sum_rev!(dx::AbstractArray{<:Union{AbstractArray,Tuple}}, x, dret)
     dret === nothing && return nothing
-    map!(d -> accumulate_tangent(d, dret), dx, dx)
+    # Mutable elements may share their shadow with an input, even repeatedly.
+    if eltype(dx) <: AbstractArray && !_is_value_array(eltype(dx))
+        for d in dx
+            accumulate_tangent!(d, dret)
+        end
+    else
+        map!(d -> accumulate_tangent(d, dret), dx, dx)
+    end
     return nothing
 end
 

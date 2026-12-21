@@ -517,6 +517,25 @@ function _rewrite_number_calls!(
     return nothing
 end
 
+# hcat(xs...) and reduce(hcat, xs) differ for empty xs. A new vector
+# with a positive literal length stays nonempty if its only other uses
+# read fields (notably the memory reference used to fill the literal).
+function _nonempty_splat(block::Block, xs::Operand)
+    _raw(xs) isa SSAValue && haskey(block.body, _id(xs)) || return false
+    st = _statement(block.body[_id(xs)].stmt)
+    st isa Expr && st.head === :new && st.args[end] isa Tuple{Int} &&
+        st.args[end][1] > 0 || return false
+    key = _ir_key(xs)
+    uses = 1
+    for b in IRStructurizer.eachblock(block), inst in instructions(b)
+        call = _extract_call(_statement(inst))
+        if call.fn.f === Core.getfield && _ir_key(call.args[1]) === key
+            uses += 1
+        end
+    end
+    return uses == _count_uses(block, key)
+end
+
 function _rewrite_calls!(
         block::Block, arg_types::TypeList, ssa_types::TypeMap, numbers::TypeRef)
     for inst in collect(instructions(block))
@@ -536,8 +555,18 @@ function _rewrite_calls!(
             T.type isa DataType && Base.issingletontype(T.type) &&
                 (f = FuncRef(T.type.instance))
         end
-        new = if f.f !== nothing &&
-                 (c = _rewritten_dict_call(f, args,
+        new = if f.f === Core._apply_iterate && length(args) == 3 &&
+                 _resolve_fn_obj(_raw(args[1])).f === iterate &&
+                 _resolve_fn_obj(_raw(args[2])).f === hcat &&
+                 (T = _orig_type(args[3], arg_types, ssa_types)).type <:
+                 Vector{<:VecOrMat{<:Number}} && Base.isconcretetype(eltype(T.type)) &&
+                 _nonempty_splat(block, args[3])
+            R = Matrix{eltype(eltype(T.type))}
+            block.body[inst.ssa_idx] = (; type = R)
+            ssa_types[inst.ssa_idx] = R
+            Expr(:call, reduce, hcat, _raw(args[3]))
+        elseif f.f !== nothing &&
+               (c = _rewritten_dict_call(f, args,
             _map_types(
                 (a) -> widen_type(_orig_type(a, arg_types, ssa_types).type),
                 args),

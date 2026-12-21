@@ -284,6 +284,34 @@ end
     v[end]^2))
 end
 
+@testset "Computed copy ranges and concatenated arrays" begin
+    function copied(x)
+        dst = zeros(size(x))
+        src = 2 .* x
+        copyto!(dst, 1, src, 1, length(x))
+        return sum(dst)
+    end
+    function shifted(x)
+        dst = zeros(size(x))
+        n = length(x) - 2
+        copyto!(dst, length(x) - n, x, length(x) - n + 1, n)
+        return sum(abs2, dst)
+    end
+    x = [0.7, 1.3, -0.5, 2.0]
+    for b in (R, F)
+        for f in (copied, x -> sum(hcat([x, x]...)), x -> sum(reduce(hcat, [x, x])),
+            x -> sum(sum(reduce(hcat, [[x], [x]]))))
+            @test DI.gradient(f, b, x) == fill(2.0, length(x))
+        end
+        @test DI.gradient(shifted, b, x) == [0.0, 0.0, -1.0, 4.0]
+        g = x -> sum(abs2, sum([x, 2x, x]))
+        p = DI.prepare_gradient(g, b, x)
+        for y in (x, reverse(x))
+            @test DI.gradient(g, p, b, y) ≈ 32y
+        end
+    end
+end
+
 @testset "copyto! from a shorter array" begin
     @test same_as_forwarddiff(x -> (v = [x[1], x[2]]; copyto!(v, [x[2]^2]); v[1] * v[2]))
     @test same_as_forwarddiff(x -> (v = [x[1], x[2]]; copyto!(v, [3.0]); v[1] * v[2]))
