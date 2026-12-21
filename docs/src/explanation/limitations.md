@@ -14,6 +14,8 @@ message(f, backend, x) =
 ```
 
 IRDiff aims at a right derivative or an error. This page lists what throws, then the few cases that are up to you.
+One silent exception is detailed in [Redundant branches](redundant_branches.md): a branch the primal pass cannot
+prove redundant keeps its path-wise derivative at the branch point, without any error.
 
 | Construct | Reverse | Forward | Instead |
 | :--- | :--- | :--- | :--- |
@@ -98,6 +100,9 @@ DI.gradient(with_ref, AutoIRDiff(), [1.0, 2.0])
 
 ## What does not throw
 
+- **A redundant branch the pass cannot prove** stays in place, silently: the primal is unchanged, but the derivative
+  at the branch point can be the one of the taken side, even where the function is smooth. See
+  [Redundant branches](redundant_branches.md) for the exact contract, what is proved, and what is deliberately not.
 - **A function that modifies its argument** is evaluated once per pass. Forward mode makes several for a gradient, each on
   the already modified argument. Copy the argument inside the function.
 - **A mutable global or a cache** hidden in a function is not an argument: pass it as `DI.Cache`.

@@ -24,6 +24,12 @@ function resolve(x::Core.BindingPartition)
     IRDiff._is_const_partition(x) ? Base.partition_restriction(x) : x
 end
 
+# Latest-world calls are `Core.Builtin` on Julia 1.13 and would otherwise be skipped
+# silently by the builtin guard of `dispatches!` (demonstrated hole, audit §5.7 probe 8b).
+# Mirror of `_STRICT_DYNAMIC_ENTRIES` in `src/strict.jl`.
+const _DYNAMIC_LATEST = (
+    Base.invokelatest, Core._call_latest, Base.invoke_in_world, Core._call_in_world)
+
 closure(x) = nothing
 closure(x::Core.OpaqueClosure) = x
 closure(x::IRDiff.MistyClosure) = x.oc
@@ -44,6 +50,8 @@ function dispatches!(found, seen, code::Core.CodeInfo, where)
         elseif s.head === :call
             f = resolve(s.args[1])
             f === Core._apply_iterate && (push!(found, where => s); continue)
+            # Latest-world builtins must be reported, not skipped as ordinary builtins.
+            f in _DYNAMIC_LATEST && (push!(found, where => s); continue)
             T = f isa Union{Core.SSAValue,Core.Argument,Core.SlotNumber} ?
                 CC.widenconst(CC.argextype(f, code, CC.VarState[])) : Core.Typeof(f)
             T <: Union{Core.Builtin,Core.IntrinsicFunction} && continue
@@ -120,6 +128,13 @@ const SHAPES = [
     unstable(x) = x[1] + 1
     @test !isempty(dispatches(CC.specialize_method(
         which(unstable, (Vector{Any},)), Tuple{typeof(unstable),Vector{Any}}, Core.svec())))
+    # Latest-world calls are seen too (regression test for the builtin skip above).
+    with_latest(x) = Base.invokelatest(sin, x)
+    with_iw(x) = Base.invoke_in_world(Base.get_world_counter(), sin, x)
+    for f in (with_latest, with_iw)
+        @test !isempty(dispatches(CC.specialize_method(
+            which(f, (Float64,)), Tuple{typeof(f),Float64}, Core.svec())))
+    end
     for T in (Float64, Float32)
         x = T[0.3, 1.2, 0.7]
         @testset "$name, $T" for (name, f) in SHAPES

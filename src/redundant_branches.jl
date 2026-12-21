@@ -19,10 +19,13 @@
 # other arm `D` used to run, that `D` and `K` produce bit-identical results:
 #
 #   1. Symbolic execution of both arms under the path constraint extracted from `c`
-#      (equality predicates only, see `_RB_EQ_PREDICATES`), with constant folding by host
-#      evaluation of rounding-mode-independent intrinsics (see `_rb_fold_allowed`) and
-#      structural comparison of the remaining pure expression trees. Results compare with
-#      `===` (bit-exact: signed zero and NaN payloads included), never with `==` or `isequal`.
+#      (equality predicates only, see `_RB_EQ_PREDICATES`), with constant folding under
+#      the v5 fold policy below (`_rb_fold`, deny by default) and structural comparison of
+#      the remaining pure expression trees. Results compare with `===` (bit-exact: signed
+#      zero and NaN payloads included), never with `==` or `isequal`. Float arithmetic is
+#      NEVER evaluated on the host: it folds only by IEEE-754-specified zero patterns
+#      (`_rb_float_zero_fold`), so no build-machine property (architecture, FPCR rounding
+#      mode, FTZ, FMA contraction, subnormal/NaN handling) can influence the proof.
 #   2. Guards on C, A and B (the condition, the dropped arm and the kept arm): every
 #      statement must carry the capture-time inference flags CONSISTENT | EFFECT_FREE |
 #      NOTHROW | TERMINATES | NOUB, which excludes effects, throws, non-termination,
@@ -56,23 +59,67 @@
 #   exactly the IR type of the constrained variable (`typeof(c) === Tv`: substituting an
 #   Int64 literal for an Int32 variable could change narrow-integer semantics). `isequal`
 #   is never used: it equates NaNs with different payloads.
-# - Host folding evaluates `Core.IntrinsicFunction` calls on literal constants only, and
-#   only when the folded bits are INDEPENDENT of the target's rounding mode and FP
-#   environment (see `_rb_fold_allowed`): integer/bits intrinsics are two's-complement
-#   modular; float comparisons return Bool; float selections (`neg`/`abs`/`min`/`max`/
-#   `copysign`) return exactly an operand; `add`/`sub`/`mul` fold only when the exact real
-#   result is representable, cross-checked against BigFloat at 65536 bits (which represents
-#   the exact dyadic result of one IEEE operation exactly, so the check has no false
-#   positives) — a representable result is identical under every rounding mode. Every other
-#   float intrinsic (`div`, `fma`, `muladd`, `fpext`, `fptrunc`, `fptosi`, `fptoui`, the
-#   `_fast` variants) can round or is target-dependent and is NEVER folded. Additionally
-#   refused: state-reading/target-dependent intrinsics (`_RB_NOFOLD`), subnormal operands
-#   (flush-to-zero on some targets), NaN or subnormal results (target-dependent bits); those
-#   fold to "unknown" instead, which cannot prove equality. No FMA contraction is assumed:
-#   Julia emits none without the `_fast` variants. A throw during folding aborts the proof
-#   (speculating a trapping computation would change the semantics). Consequence: folds
-#   whose exact result is not representable (e.g. `(1+eps)*(1-eps)`) are refused, so such
-#   branches stay as they are — a conservative miss accepted for rounding-mode soundness.
+# - Fold policy (v5 "passe minimale", user arbitration; R1 of review §10.3 + reviewer
+#   §17 + §18 Tier 1): deny by default, with ZERO dependence on the build machine and NO
+#   native intrinsic evaluation anywhere. See `_rb_fold` and the sets `_RB_FLOAT_ARITH` /
+#   `_RB_BITSELECT`:
+#   * Float arithmetic (`add_float`/`sub_float`/`mul_float`) is NEVER evaluated on the
+#     host — not natively (the host FPU reads the FPCR rounding mode, FTZ and contracts
+#     FMA), not via MPFR/BigFloat. It folds ONLY to an exact zero whose sign is specified
+#     by IEEE 754 §6.3, via the pure pattern matcher `_rb_float_zero_fold` (finite,
+#     non-subnormal isbits-float operands; cancellation and zero-operand forms). Any
+#     nonzero float result, underflow, overflow, NaN or subnormal is REFUSED.
+#   * The bit selections neg/abs/copysign fold by BIT MANIPULATION on the reinterpreted
+#     unsigned bits (`_rb_bitselect_fold`), finite non-subnormal operands only.
+#   * EVERYTHING else is REFUSED initially (reviewer §18 Tier 1): float comparisons, ALL
+#     native integer folds (breaker cross-arch blocker: `sdiv_int(6,0)` returns 0 on
+#     aarch64 but throws DivideError on x86_64 — the try/catch and the rewrite decision
+#     themselves depended on the host; native NaN payloads also differ cross-arch),
+#     integer division/remainder, wrapping ops, conversions, `flipsign_int`,
+#     `min_float`/`max_float` (signed-zero lowering audit pending) and `fpiseq`
+#     (NaN-payload semantics differ from `===`) — re-admission only op-by-op later with
+#     a portability proof and cross-arch tests, never silently.
+#   * Everything else (`div_float`, `fma_float`, `muladd_float`, float conversions, every
+#     `*_llvm` lowering, the `_fast` variants, pointer/atomic/`llvmcall`/…, the
+#     `checked_*` family) is NEVER evaluated on the host (R1: the previous name-based
+#     heuristic let mode-dependent `*_llvm` lowerings such as `sqrt_llvm`/`rint_llvm`
+#     through). Refused folds become "unknown", which cannot prove equality. A throw
+#     during a native fold aborts the proof (defensive: the kept native set is total on
+#     well-typed IR, so this cannot fire).
+#   * Assumed generality loss (documented, reviewer §17.5): any proof requiring a nonzero
+#     float fold — e.g. `x == 2.0 ? 4.0 : x * 2.0` at x = 2 — is a conservative miss: the
+#     branch stays and the derivative at the branch point remains the taken arm's. This is
+#     an assumed difference with LLVM's pre-AD InstCombine (which folds such constants via
+#     its software APFloat), not a preserved parity.
+#
+# ## Rounding-mode contract (explicit, not silent)
+#
+# EXECUTION contract (unchanged): generated plans assume the DEFAULT round-to-nearest-even
+# (RNE) mode at run time — the mode under which Julia/LLVM compiled code is specified to
+# run (LLVM IR carries no rounding-mode operand; Julia's optimizer assumes RNE). Executing
+# a plan under a non-default rounding mode (e.g. RDN/RU/RZ via `fesetround`) is OUT OF
+# CONTRACT: there, cancellation-zero folds (`sub_float(a,a)`, `add_float(a,-a)` —
+# including `sub_float(1.0,1.0)` of the MWE) may yield a zero of the opposite sign versus
+# the original branch (IEEE 754 §6.3: `+0` in RNE/RU/RZ, `-0` in RDN). This is the same
+# assumption every LLVM-compiled Julia code makes; the runtime mode of a generated plan
+# remains the execution context's responsibility.
+#
+# COMPILE-TIME independence (v5): the pass reads NO machine state — no rounding mode, no
+# FP flags, no FPCR — and evaluates NO float arithmetic (fold policy above), so the
+# rewrite decision and the produced bits are identical on every build machine and under
+# every build-time rounding mode. This covers the static_prep/JuliaC path too: the pass
+# runs at build time and its output is baked into the binary; nothing machine-dependent is
+# baked in. Verified by cross-arch/cross-mode tests (aarch64 and x86_64, build modes
+# RNE/RDN/RU/RZ via `fesetround`: identical rewritten-IR hashes).
+# - Sign rules used by the pattern folds (IEEE 754 §6.3, specified): cancellation zeros
+#   (`sub(a,a)`, `add(a,-a)`) are `+0` under the RNE contract (`-0` in RDN — out of
+#   contract at execution); the `x+x` / `x-(-x)` zero forms and zero-operand products keep
+#   their sign (XOR for products) in EVERY rounding mode.
+# - Refused outright: non-foldable intrinsics (R1 + reviewer §17 + breaker: `div`/`fma`/
+#   `muladd`, float conversions, every `*_llvm` lowering, `_fast` variants, ALL integer
+#   native folds incl. division/remainder, `flipsign_int`, `min_float`/`max_float`,
+#   `fpiseq`), non-finite or subnormal operands, NaN/subnormal results, any nonzero float
+#   arithmetic result, underflow and overflow.
 # - The whole condition chain C keeps executing, and its effects/throws cannot invalidate
 #   the proof. Two invariants guarantee this. (1) Nothing at or before the if's position is
 #   ever deleted or moved: every apply path only replaces the IfOp statement itself, deletes
@@ -93,13 +140,13 @@
 #   the structured invariants are re-validated (`_verify_structured_ir`) once after all the
 #   rewrites of the pass (per-rewrite validation costs more than the rest of the pass on
 #   if-heavy code; the capture's own verification and `lower_to_ir` re-validate downstream).
-# - Compile-time bounds: the scan resumes at the current position after a rewrite (no
-#   restart from 1 — statements before it were already scanned), ifs whose proof failed are
-#   not re-attempted (`ctx.failed`), the def index is maintained incrementally (removed
-#   statements are forgotten, moved statements keep readable stale entries — see
-#   `_rb_forget_defs!`), and the number of rewrites per pass is capped by
-#   `_RB_MAX_REWRITES` (each rewrite still rebuilds the use map, O(size of IR)); beyond
-#   the cap the remaining ifs are left untouched (conservative miss).
+# - Compile-time: the scan resumes at the current position after a rewrite (no restart
+#   from 1 — statements before it were already scanned), ifs whose proof failed are not
+#   re-attempted (`ctx.failed`), and BOTH maps are maintained incrementally across
+#   rewrites (use map: `_rb_note_splice!`/`_rb_note_terminator!` and the apply paths;
+#   def index: `_rb_forget_defs!`), so no O(size of IR) rebuild happens per rewrite and
+#   the pass scales linearly in the number of rewrites. `_RB_CHECK_MAPS` (enabled by the
+#   test suite) verifies the incremental maps against a full rebuild after every rewrite.
 #
 # ## Static analysis
 #
@@ -159,12 +206,6 @@ const _RB_REQUIRED_FLAGS = UInt32(
 # Bound on the number of statements of an arm (and of a speculated continuation).
 const _RB_MAX_STMTS = 8
 
-# Bound on the number of rewrites per pass invocation. Each rewrite rebuilds the use/def
-# maps (O(size of the IR)), so without a bound the compile-time cost would grow
-# quadratically in the number of rewrites on if-heavy code. Beyond the bound the remaining
-# ifs are left untouched (a conservative miss, never an unsound rewrite).
-const _RB_MAX_REWRITES = 64
-
 # Equality predicates usable as path constraints, as `predicate => (true_region, false_region)`
 # where each entry is `:bits` (the region implies the operands are bitwise identical),
 # `:value` (IEEE/value equality, bitwise only away from ±0.0 and NaN — guarded at the use
@@ -178,84 +219,205 @@ const _RB_EQ_PREDICATES = Dict{Any,Tuple{Symbol,Symbol}}(
     Core.Intrinsics.ne_int => (:none, :bits)
 )
 
-# Intrinsics never evaluated on the host: state readers, atomics, raw llvmcall, target
-# feature queries, and the fast-math variants (target-dependent semantics).
-const _RB_NOFOLD_PATTERNS = (
-    "pointer", "atomic", "cglobal", "llvmcall", "have_fma", "_fast",
-    "array", "memory")
-const _RB_NOFOLD = let
-    s = Set{Any}()
-    for n in names(Core.Intrinsics; all = true)
-        sn = string(n)
-        if any(p -> occursin(p, sn), _RB_NOFOLD_PATTERNS)
-            try
-                push!(s, getfield(Core.Intrinsics, n))
-            catch
-            end
-        end
-    end
-    s
-end
+# R1 (review §10.3) + v5 "passe minimale" (user arbitration) + reviewer §18 Tier 1:
+# EXPLICIT fold policy, deny by default, with ZERO dependence on the build machine and
+# NO native intrinsic evaluation of any kind. Every intrinsic NOT foldable under this
+# policy is refused (folds to "unknown", which cannot prove equality): all `_fast`
+# variants, `div_float`, `fma_float`, `muladd_float`, `fpext`, `fptrunc`, `fptosi`,
+# `fptoui`, `sitofp`, `uitofp`, every `*_llvm` lowering (`sqrt_llvm`, `rint_llvm`,
+# `ceil_llvm`, `floor_llvm`, `trunc_llvm`), shifts, pointer/atomic/`cglobal`/`llvmcall`/
+# `have_fma`, the `checked_*` family, float conversions, `min_float`/`max_float`
+# (signed-zero lowering audit pending, reviewer §17.2), `fpiseq` (NaN-payload semantics
+# differ from `===`), `flipsign_int`, and ALL native integer folds (breaker cross-arch
+# blocker: `sdiv_int(6,0)` returns 0 on aarch64 but throws DivideError on x86_64, and
+# `sdiv_int(typemin,-1)` wraps on arm64 but traps on x86 — so a try/catch and the rewrite
+# decision themselves depended on the host; a binary prepared on ARM and executed on x86
+# could change semantics/trap: exactly the JuliaC case the user refuses). Native NaN
+# production also differs cross-arch (`sub(Inf,Inf)`: payload 0x7ff8… on ARM vs 0xfff8…
+# on x86), so no native evaluation on non-finite operands may serve as a proof.
+#
+# Two fold classes, both free of any native intrinsic evaluation:
+# - `_RB_FLOAT_ARITH` (`add_float`/`sub_float`/`mul_float`): NEVER evaluated — not
+#   natively (the host FPU reads the FPCR rounding mode, FTZ and contracts FMA), not via
+#   MPFR/BigFloat (excluded by the user's zero-build-machine-dependence constraint).
+#   They fold ONLY to an exact zero whose sign is specified by IEEE 754 §6.3, via the
+#   pure pattern matcher `_rb_float_zero_fold`. Any nonzero float result is refused
+#   (conservative miss, documented).
+# - `_RB_BITSELECT` (`neg_float`/`abs_float`/`copysign_float`): folded by BIT
+#   MANIPULATION on the reinterpreted unsigned bits (`_rb_bitselect_fold`, reviewer §18
+#   Tier 1 "bit manipulation or refusal") — fixed-width unsigned ops are total and
+#   specified identically on every architecture. Finite, non-subnormal isbits-float
+#   operands only.
+# EVERYTHING else — including float comparisons (eq/ne/lt/le_float) and all integer
+# intrinsics — is REFUSED initially (reviewer §18 Tier 1); re-admission only op-by-op
+# later, with a portability proof and cross-arch tests, never silently.
+const _RB_BITSELECT = Set{Any}(getfield(Core.Intrinsics, n)
+for n in (:neg_float, :abs_float, :copysign_float))
 
-# Host-folding policy (rounding-mode independence, see the header "Soundness notes").
-# Float comparisons return Bool: no rounding is involved.
-const _RB_FLOAT_CMP = Set{Any}(getfield(Core.Intrinsics, n)
-for n in (:eq_float, :ne_float, :lt_float, :le_float, :fpiseq))
-# Float operations whose result is exactly an operand (or its sign flip): cannot round.
-const _RB_FLOAT_EXACT_OPS = Set{Any}(getfield(Core.Intrinsics, n)
-for n in (:neg_float, :abs_float, :min_float, :max_float,
-    :copysign_float))
-# Float arithmetic folded only when the exact real result is representable, cross-checked
-# against BigFloat (`_rb_float_exact`): then every rounding mode produces the same bits.
-const _RB_FLOAT_CHECKED_OPS = Set{Any}(getfield(Core.Intrinsics, n)
+const _RB_FLOAT_ARITH = Set{Any}(getfield(Core.Intrinsics, n)
 for n in (:add_float, :sub_float, :mul_float))
 
-"""
-    _rb_fold_allowed(f, constants, r) -> Bool
+# Unsigned bit representation of an isbits float (reinterpret is a specified bit cast,
+# identical on every architecture) and its sign-bit mask.
+_rb_bits(x::Float64) = reinterpret(UInt64, x)
+_rb_bits(x::Float32) = reinterpret(UInt32, x)
+_rb_bits(x::Float16) = reinterpret(UInt16, x)
+_rb_signmask(::Type{Float64}) = UInt64(0x8000000000000000)
+_rb_signmask(::Type{Float32}) = UInt32(0x80000000)
+_rb_signmask(::Type{Float16}) = UInt16(0x8000)
 
-Whether folding `f(constants...)` on the host (result `r`) computes bits that are
-independent of the target's rounding mode and FP environment. Integer and bits intrinsics
-are two's-complement modular (no rounding mode exists for them) and fold freely. Float
-comparisons return Bool and the exact selections cannot round. `add`/`sub`/`mul` fold only
-when exact. Every other float-flavoured intrinsic (`div`, `fma`, `muladd`, `fpext`,
-`fptrunc`, `fptosi`, `fptoui`, …) can round or is target-dependent: refused (the value
-becomes "unknown", which cannot prove equality).
-"""
-function _rb_fold_allowed(
-        f::Core.IntrinsicFunction, constants::Vector{Any}, @nospecialize(r))::Bool
-    f in _RB_FLOAT_CMP && return true
-    f in _RB_FLOAT_EXACT_OPS && return true
-    f in _RB_FLOAT_CHECKED_OPS && return _rb_float_exact(f, constants, r)
-    name = string(nameof(f))
-    # Any other float-flavoured intrinsic may round or depend on the FP environment.
-    occursin("float", name) || startswith(name, "fp") ? false : true
+# Exact zero of float type `T` with a chosen sign bit (v6, breaker Float32 regression,
+# reviewer §20.2): `zero(T)` is the all-bits-zero constant and `-zero(T)` its exact
+# sign-bit flip (IEEE 754 negate) — specified constant constructions, not arithmetic
+# evaluation, identical on every architecture and rounding mode. The proof compares
+# constants with `===`, which is type-exact, so the zero must be built in the exact
+# operand type.
+function _rb_zero(::Type{T}, negative::Bool) where {T<:Union{Float16,Float32,Float64}}
+    negative ? -zero(T) : zero(T)
 end
 
 """
-    _rb_float_exact(f, constants, r) -> Bool
+    _rb_bitselect_fold(f, constants) -> Union{Nothing,Any}
 
-Exactness cross-check for `add_float`/`sub_float`/`mul_float`: is the host result `r` the
-exact real result of the operation on `constants`? The exact real result of one operation
-on IEEE float operands is a dyadic rational of bounded size (≤ ~2200 bits of alignment for
-add/sub, ≤ 106 bits of mantissa for mul), so at 65536 bits `BigFloat` represents it
-EXACTLY and the comparison has no false positives. When it holds, `r` is representable,
-hence identical under every rounding mode (nearest, directed, …). Chained folds are
-checked statement by statement: each step's inputs are literals or previously
-Exact-checked constants, so the induction holds. Any error (non-float operand, …)
-refuses the fold.
+Bit-manipulation fold of `neg_float`/`abs_float`/`copysign_float` (reviewer §18 Tier 1):
+pure fixed-width unsigned bit operations on the reinterpreted operand bits — specified,
+total, and identical on every architecture (no FPU, no rounding mode, no NaN production).
+Guards: isbits-float operands (Float16/32/64), finite and non-subnormal (reviewer §17.1 +
+breaker: no native NaN evaluation may serve as a proof; non-finite operands refused).
+`copysign_float` requires both operands of the same float type (as in typed IR).
 """
-function _rb_float_exact(
-        f::Core.IntrinsicFunction, constants::Vector{Any}, @nospecialize(r))::Bool
-    (r isa AbstractFloat && all(a -> a isa AbstractFloat, constants)) || return false
-    return try
-        setprecision(BigFloat, 65536) do
-            ba = BigFloat.(constants)
-            exact = f === Core.Intrinsics.add_float ? ba[1] + ba[2] :
-                    f === Core.Intrinsics.sub_float ? ba[1] - ba[2] : ba[1] * ba[2]
-            BigFloat(r) == exact
+function _rb_bitselect_fold(
+        f::Core.IntrinsicFunction, constants::Vector{Any})::Union{Nothing,Any}
+    x = constants[1]
+    x isa Union{Float16,Float32,Float64} || return nothing
+    (isfinite(x) && !_rb_is_subnormal(x)) || return nothing
+    T = typeof(x)
+    bx = _rb_bits(x)
+    sm = _rb_signmask(T)
+    if f === Core.Intrinsics.neg_float
+        length(constants) == 1 || return nothing
+        return reinterpret(T, bx ⊻ sm)
+    elseif f === Core.Intrinsics.abs_float
+        length(constants) == 1 || return nothing
+        return reinterpret(T, bx & ~sm)
+    else  # copysign_float: magnitude bits of x, sign bit of y
+        length(constants) == 2 || return nothing
+        y = constants[2]
+        (y isa T && isfinite(y) && !_rb_is_subnormal(y)) || return nothing
+        return reinterpret(T, (bx & ~sm) | (_rb_bits(y) & sm))
+    end
+end
+
+"""
+    _rb_fold(f, constants) -> Union{Nothing,Any}
+
+The v5 fold policy (header "Fold policy — zero build-machine dependence"), reviewer §18
+Tier 1: returns the folded constant, or `nothing` when the fold is refused (the caller
+marks the value "unknown", which cannot prove equality). DENY by default, with NO native
+intrinsic evaluation anywhere in the pass:
+- `add_float`/`sub_float`/`mul_float` (`_RB_FLOAT_ARITH`): pattern-only fold to an exact
+  zero with an IEEE-754-§6.3-specified sign via `_rb_float_zero_fold`. Any nonzero
+  result is refused.
+- `neg_float`/`abs_float`/`copysign_float` (`_RB_BITSELECT`): bit-manipulation fold via
+  `_rb_bitselect_fold` (fixed-width unsigned ops on the reinterpreted bits).
+- anything else — float comparisons, every integer intrinsic, `min_float`/`max_float`,
+  `fpiseq`, divisions/rests, conversions, every `*_llvm` lowering, …: `nothing` WITHOUT
+  being evaluated (R1 + reviewer §18: refused initially, re-admission only op-by-op with
+  proof + cross-arch tests).
+The function is total by construction (pure queries and fixed-width bit ops only); the
+caller nevertheless wraps it in try/catch defensively.
+"""
+function _rb_fold(f::Core.IntrinsicFunction, constants::Vector{Any})::Union{Nothing,Any}
+    if f in _RB_FLOAT_ARITH
+        return _rb_float_zero_fold(f, constants)
+    elseif f in _RB_BITSELECT
+        return _rb_bitselect_fold(f, constants)
+    end
+    return nothing
+end
+
+"""
+    _rb_float_zero_fold(f, constants) -> Union{Nothing,Any}
+
+Pattern-only fold of `add_float`/`sub_float`/`mul_float` on literal constants to an
+EXACT ZERO whose sign is specified by IEEE 754 §6.3 — with NO host evaluation of any
+kind (no native FPU, no MPFR/BigFloat). The pass's output is therefore independent of
+the build machine's architecture, FPCR/rounding mode, FTZ, FMA contraction, subnormal
+handling and NaN payloads (user constraint: zero build-machine dependence; reviewer §17).
+
+Guards — pure bit/pattern queries, no computation (reviewer §17.1):
+- operands must be isbits floats (Float16/32/64) — BigFloat constants never reach a
+  float intrinsic in typed IR, and excluding them keeps every query a pure bit operation;
+- both operands must have the SAME type, and the folded zero is built in that exact
+  type (v6, breaker Float32 regression, reviewer §20.2: the proof compares constants
+  with `===`, which is type-exact — a Float64 zero never proves equality with a
+  Float32/Float16 literal arm; typed IR gives both operands one type, anything else
+  is refused, mixed-type `mul_float` included);
+- every operand must be FINITE: `sub(Inf,Inf)`, `mul(Inf,0)`, `mul(NaN,0)`,
+  `add(Inf,-Inf)` and analogues are REFUSED (their result is NaN, whose payload is
+  target-dependent);
+- subnormal operands are refused (flush-to-zero targets would compute different bits).
+
+Patterns (bitwise queries only; the sign rules are specified by IEEE 754 §6.3, hence
+identical on every machine and every rounding mode unless noted):
+- `sub_float(a, a)` — cancellation, any finite `a`: exact zero; sign `+0` under the RNE
+  execution contract (+0 in RNE/RU/RZ, -0 in RDN; RDN execution is out of contract).
+- `add_float(a, -a)` — cancellation, any finite `a`: same → `+0` under the contract.
+  (`-b` is the specified exact sign-bit flip — IEEE 754 negate — the same operation
+  class as the whitelisted `neg_float`; no rounding is ever performed.)
+- `add_float(a, a)` with `a = ±0` (the `x+x` form; `2a` is zero only for `a = ±0`):
+  sign of `a`, retained in EVERY rounding mode.
+- `sub_float(a, -a)` with `a = ±0` (the `x-(-x)` form): sign of `a`, retained in EVERY
+  rounding mode.
+- `mul_float(x, ±0)` (a zero operand, finite `x`): exact zero, sign = XOR of the operand
+  signs, retained in EVERY rounding mode. Underflow (no zero operand) is not
+  pattern-provable → refused.
+Any other pattern — in particular ANY nonzero result — is refused (conservative miss,
+documented): a zero sum/difference of two floats is always an exact cancellation (a
+nonzero exact sum of two doubles is a multiple of 2^-1074 and can never round to zero),
+so the patterns above are complete for zero results.
+Returns the folded zero **in the exact operand type** (`±0` as Float16/Float32/Float64,
+built by `_rb_zero`), or `nothing` when no pattern applies.
+"""
+function _rb_float_zero_fold(
+        f::Core.IntrinsicFunction, constants::Vector{Any})::Union{
+        Nothing,Float16,Float32,Float64}
+    length(constants) == 2 || return nothing
+    a = constants[1]
+    b = constants[2]
+    (a isa Union{Float16,Float32,Float64} && b isa Union{Float16,Float32,Float64}) ||
+        return nothing
+    # v6 (breaker Float32 regression): the zero must be built in the exact operand type —
+    # `===` is type-exact, so a Float64 zero cannot prove equality with a Float32/Float16
+    # literal arm. Typed IR gives both operands the same type; anything else is refused.
+    typeof(a) === typeof(b) || return nothing
+    T = typeof(a)
+    # Reviewer §17.1: explicit finite guards — isfinite refuses NaN and Inf operands
+    # (sub(Inf,Inf), mul(Inf,0), mul(NaN,0), add(Inf,-Inf) …) without any computation.
+    (isfinite(a) && isfinite(b)) || return nothing
+    (_rb_is_subnormal(a) || _rb_is_subnormal(b)) && return nothing
+    sm = _rb_signmask(T)
+    if f === Core.Intrinsics.sub_float
+        a === b && return _rb_zero(T, false)     # cancellation → +0 (RNE contract)
+        # x-(-x) form: 2a is zero only for a=±0, then b=-a is ∓0 (opposite sign bit).
+        if iszero(a) && iszero(b) && (signbit(a) ⊻ signbit(b))
+            return _rb_zero(T, signbit(a))
         end
-    catch
-        false
+        return nothing
+    elseif f === Core.Intrinsics.add_float
+        if a === b
+            # x+x form: 2a is zero only for a=±0; sign of a retained in every mode.
+            iszero(a) || return nothing
+            return _rb_zero(T, signbit(a))
+        end
+        # cancellation a + (-a) → +0 (RNE contract); pure bit check of the sign-bit
+        # flip, so no host float negation is ever performed.
+        _rb_bits(a) == (_rb_bits(b) ⊻ sm) && return _rb_zero(T, false)
+        return nothing
+    else  # mul_float
+        # Exact zero product needs a zero operand; underflow is refused (not provable).
+        (iszero(a) || iszero(b)) || return nothing
+        return _rb_zero(T, signbit(a) ⊻ signbit(b))
     end
 end
 
@@ -587,27 +749,21 @@ function _rb_exec_entries(entries::Vector{_RBEntry}, env::Dict{IRKey,Any},
         f === nothing && return false
         argsyms = Any[_rb_sym(a, env, syms) for a in args]
         if all(a -> a isa _RBConst, argsyms) && f isa Core.IntrinsicFunction &&
-           !(f in _RB_NOFOLD)
+           (f in _RB_FLOAT_ARITH || f in _RB_BITSELECT)
             constants = Any[a.v for a in argsyms]
-            if any(_rb_is_subnormal, constants)
-                # Flush-to-zero targets would compute different bits: unknown, not a proof.
-                syms[e.idx] = _RB_UNKNOWN
-                continue
-            end
+            # v5 fold policy (header "Fold policy — zero build-machine dependence",
+            # reviewer §18 Tier 1): pattern queries and fixed-width bit manipulation
+            # only — NO native intrinsic evaluation. A refused fold marks the value
+            # unknown; the try/catch is defensive (_rb_fold is total by construction).
             r = try
-                f(constants...)
+                _rb_fold(f, constants)
             catch
                 return false
             end
-            if r isa AbstractFloat && (isnan(r) || _rb_is_subnormal(r))
-                # NaN payloads and subnormal results are target-dependent: unknown.
+            if r === nothing
                 syms[e.idx] = _RB_UNKNOWN
                 continue
             end
-            isbits(r) || (syms[e.idx] = _RB_UNKNOWN; continue)
-            # Rounding-mode independence: refuse folds whose bits could depend on the
-            # target's FP environment (see `_rb_fold_allowed`).
-            _rb_fold_allowed(f, constants, r) || (syms[e.idx] = _RB_UNKNOWN; continue)
             syms[e.idx] = _RBConst(r)
         else
             syms[e.idx] = _RBSym(f, argsyms)
@@ -665,7 +821,8 @@ function _rb_path_result(sci::StructuredIRCode, env::Dict{IRKey,Any}, shape::Sym
         # Early-return shape, yielding side: the path continues through the projections and
         # the rest of the block, and ends at the block's `ReturnNode`.
         yield_syms = Any[_rb_sym(v, env, syms) for v in term.values]
-        _rb_exec_entries(rest_entries, env, syms, proj_slot, yield_syms) || return nothing
+        _rb_exec_entries(rest_entries, env, syms, proj_slot, yield_syms) ||
+            return nothing
         return _rb_sym(B.terminator.val, env, syms)
     end
 end
@@ -674,18 +831,20 @@ end
 # The rewrite of one IfOp
 # ---------------------------------------------------------------------------
 
-# Mutable pass state. The use map is rebuilt after every rewrite (statement moves
-# invalidate it); the def index is maintained incrementally (see `_rb_forget_defs!`).
+# Mutable pass state. BOTH maps are maintained incrementally across rewrites (see
+# `_rb_note_splice!`, `_rb_note_terminator!` and the apply paths of
+# `_rb_try_rewrite_if!`), so no O(size of IR) rebuild happens per rewrite. Extra stale
+# entries are harmless (they only make checks more conservative); a MISSING use would be
+# unsound, which is why `_RB_CHECK_MAPS` can verify the incremental maps against a full
+# rebuild after every rewrite (enabled by the test suite).
 # `failed` records the ifs whose proof already failed: re-attempting them after every
 # restart of the block scan would make the pass quadratic. Skipping them can only miss a
 # rewrite that a later sibling rewrite would have enabled (a conservative miss: the branch
-# simply stays), never an unsound one. `rewrites` counts the rewrites against
-# `_RB_MAX_REWRITES`.
+# simply stays), never an unsound one.
 mutable struct _RBCtx
     uses::Dict{Int,Vector{_RBOwner}}
     defs::IRStructurizer.DefIndex
     failed::Set{Int}
-    rewrites::Int
 end
 
 # Forget the definitions of removed statements in the O(1) def index instead of
@@ -699,6 +858,104 @@ function _rb_forget_defs!(ctx::_RBCtx, ids::Vector{Int})
     for id in ids
         delete!(ctx.defs.map, id)
     end
+    return nothing
+end
+
+# --- Incremental use-map maintenance -------------------------------------------
+#
+# Invariant: after every rewrite, every USE that exists in the live IR is listed in
+# `ctx.uses`. Extra stale entries (owners in detached regions, moved statements' old
+# owners) are allowed — they only make the pre-mutation checks more conservative. The
+# updates below cover every mutation path of the apply step:
+# - the splice removes the IfOp statement (its condition use) and moves the kept entries
+#   into `B` (their operand uses move with them);
+# - projections are deleted after `replace_uses!` redirected all their uses to the kept
+#   yields (those redirected uses are re-attributed to the kept yield);
+# - early-return continuations are deleted (their operand uses disappear);
+# - the block terminator may be replaced (old value use removed, new value use added).
+
+function _rb_add_owner!(uses::Dict{Int,Vector{_RBOwner}}, id::Int, owner::_RBOwner)
+    push!(get!(Vector{_RBOwner}, uses, id), owner)
+    return nothing
+end
+
+function _rb_remove_owner!(uses::Dict{Int,Vector{_RBOwner}}, id::Int, owner::_RBOwner)
+    lst = get(uses, id, nothing)
+    lst === nothing && return nothing
+    filter!(!=(owner), lst)
+    isempty(lst) && delete!(uses, id)
+    return nothing
+end
+
+# Map updates for `_rb_splice!(B, if_idx, kept_entries)`: the IfOp statement disappears
+# (its condition use goes away, and the if's own result id is forgotten) and the kept
+# entries move into `B` (their operand uses are re-attributed to their new owners).
+function _rb_note_splice!(ctx::_RBCtx, B::Block, if_idx::Int, op::IfOp,
+        kept_entries::Vector{_RBEntry})
+    uses = ctx.uses
+    if op.condition isa SSAValue
+        _rb_remove_owner!(uses, op.condition.id, _RBOwner(B, if_idx))
+    end
+    for e in kept_entries
+        owner = _RBOwner(B, e.idx)
+        _rb_each_operand(v -> v isa SSAValue && _rb_add_owner!(uses, v.id, owner), e.stmt)
+    end
+    delete!(uses, if_idx)
+    return nothing
+end
+
+# Remove the operand uses of a deleted statement from the use map. Named helper rather
+# than an inline closure at the call site: a closure capturing a local that is assigned
+# at several sites in the caller would force that local into a `Core.Box`, turning every
+# use-map access of the whole caller into a dynamic dispatch.
+function _rb_remove_stmt_owners!(uses::Dict{Int,Vector{_RBOwner}}, owner::_RBOwner, stmt)
+    _rb_each_operand(v -> v isa SSAValue && _rb_remove_owner!(uses, v.id, owner), stmt)
+    return nothing
+end
+
+# Map updates for replacing the terminator of `B`: the old returned value loses the
+# terminator owner, the new one gains it. `old_term` may be `nothing`.
+function _rb_note_terminator!(ctx::_RBCtx, B::Block, old_term, new_val)
+    uses = ctx.uses
+    if old_term isa ReturnNode && isdefined(old_term, :val) && old_term.val isa SSAValue
+        _rb_remove_owner!(uses, old_term.val.id, _RBOwner(B, :terminator))
+    end
+    new_val isa SSAValue && _rb_add_owner!(uses, new_val.id, _RBOwner(B, :terminator))
+    return nothing
+end
+
+# Verification hook (test-only): after each rewrite, rebuild both maps from scratch and
+# check the incremental ones against them. For uses, every use in the fresh rebuild must
+# be present incrementally (extra stale entries are allowed). For defs, every live def
+# must be present with identical statement/flags when read (a stale read that crashes or
+# diverges is a bug). On success the ctx is reset to the rebuilt maps. Enabled by setting
+# `_RB_CHECK_MAPS[] = true` (the regression suite does).
+const _RB_CHECK_MAPS = Ref(false)
+
+function _rb_verify_maps!(sci::StructuredIRCode, ctx::_RBCtx)
+    rebuilt_uses = _rb_collect_uses(sci)
+    for (id, owners) in rebuilt_uses
+        have = get(ctx.uses, id, _RBOwner[])
+        for o in owners
+            o in have || error("_rb: incremental use map missing a use of SSA %$id")
+        end
+    end
+    rebuilt_defs = IRStructurizer.defs(sci)
+    for (id, inst) in rebuilt_defs.map
+        inc = get(ctx.defs.map, id, nothing)
+        inc === nothing && error("_rb: incremental def map missing live def SSA %$id")
+        local s1, f1
+        try
+            s1 = inc[:stmt]
+            f1 = inc[:flag]
+        catch
+            error("_rb: stale def read crashed for SSA %$id")
+        end
+        (s1 == inst[:stmt] && f1 == inst[:flag]) ||
+            error("_rb: incremental def data diverged for SSA %$id")
+    end
+    ctx.uses = rebuilt_uses
+    ctx.defs = rebuilt_defs
     return nothing
 end
 
@@ -782,8 +1039,9 @@ function _rb_try_rewrite_if!(sci::StructuredIRCode, B::Block, if_idx::Int, op::I
             length(s.args) == 3 || return false
             _is_getfield_callee(s.args[1]) || return false
             s.args[2] === SSAValue(if_idx) || return false
-            s.args[3] isa Int || return false
-            proj_slot[pidx] = s.args[3]
+            slot = s.args[3]
+            slot isa Int || return false
+            proj_slot[pidx] = slot
             proj_owner[pidx] = owner
         end
         # Slot bounds against both arms (either may be kept): checked before any mutation.
@@ -844,30 +1102,53 @@ function _rb_try_rewrite_if!(sci::StructuredIRCode, B::Block, if_idx::Int, op::I
         keep_ids = Set{Int}(e.idx for e in kept_entries)
         _rb_uses_within(uses, keep_ids, owner -> owner.block === keep_region) || continue
 
-        # --- Apply ---------------------------------------------------------------
+        # --- Apply (with incremental use/def map maintenance) --------------------
         if shape === :RR
             _rb_splice!(B, if_idx, kept_entries)
+            _rb_note_splice!(ctx, B, if_idx, op, kept_entries)
+            old_term = B.terminator
             B.terminator = ReturnNode(keep_region.terminator.val)
+            _rb_note_terminator!(ctx, B, old_term, keep_region.terminator.val)
             _rb_forget_defs!(ctx, [if_idx])
         elseif shape === :YY || kept_yielding
             # Value if, or early return keeping the yielding arm: splice the kept arm in
             # and redirect the projections to its yielded values.
             _rb_splice!(B, if_idx, kept_entries)
+            _rb_note_splice!(ctx, B, if_idx, op, kept_entries)
             kept_yields = keep_region.terminator.values
+            umap = ctx.uses
             for (p_idx, slot) in proj_slot
-                IRStructurizer.replace_uses!(sci.entry, SSAValue(p_idx), kept_yields[slot])
                 owner = proj_owner[p_idx]
+                ky = kept_yields[slot]
+                # Uses of the projection, before the redirect (the map is complete).
+                owners = copy(get(umap, p_idx, _RBOwner[]))
+                IRStructurizer.replace_uses!(sci.entry, SSAValue(p_idx), ky)
                 delete!(owner.block.body, p_idx)
+                # The projection is gone and all its uses now point at the kept yield.
+                delete!(umap, p_idx)
+                _rb_remove_owner!(umap, if_idx, owner)
+                if ky isa SSAValue
+                    append!(get!(Vector{_RBOwner}, umap, ky.id), owners)
+                end
             end
             _rb_forget_defs!(ctx, [if_idx; collect(keys(proj_slot))])
         else
             # Early return keeping the returning arm: drop the yielding arm, the
             # continuation and the projections, and return the kept arm's value.
+            umap = ctx.uses
             for e in rest_entries
+                owner = _RBOwner(B, e.idx)
+                _rb_remove_stmt_owners!(umap, owner, e.stmt)
                 delete!(B.body, e.idx)
+                # Its users are all in the deleted set or the replaced terminator
+                # (verified by the use checks above).
+                delete!(umap, e.idx)
             end
             _rb_splice!(B, if_idx, kept_entries)
+            _rb_note_splice!(ctx, B, if_idx, op, kept_entries)
+            old_term = B.terminator
             B.terminator = ReturnNode(keep_region.terminator.val)
+            _rb_note_terminator!(ctx, B, old_term, keep_region.terminator.val)
             _rb_forget_defs!(ctx,
                 [if_idx; collect(keys(proj_slot)); [e.idx for e in rest_entries]])
         end
@@ -900,19 +1181,16 @@ function _rb_rewrite_block!(sci::StructuredIRCode, b::Block, ctx::_RBCtx)::Bool
             # Nested ifs first (post-order), so outer proofs see the rewritten regions.
             changed |= _rb_rewrite_block!(sci, stmt.then_region, ctx)
             changed |= _rb_rewrite_block!(sci, stmt.else_region, ctx)
-            if ctx.rewrites < _RB_MAX_REWRITES &&
-               _rb_try_rewrite_if!(sci, b, idx, stmt, ctx)
+            if _rb_try_rewrite_if!(sci, b, idx, stmt, ctx)
                 changed = true
-                ctx.rewrites += 1
-                # Rebuild the stale use map (uses move in ways that are not tracked
-                # incrementally: replace_uses! redirects arbitrary owners), forget the
-                # removed defs (see `_rb_forget_defs!`), and resume the scan at the
-                # CURRENT position: it now holds the first spliced entry (a flat
-                # certified call, never an IfOp), and every statement before it was
-                # already scanned (their ifs are rewritten or recorded in `ctx.failed`).
+                # The apply step maintained both maps incrementally (no O(n) rebuild).
+                # In check mode, verify them against a full rebuild after every rewrite.
+                _RB_CHECK_MAPS[] && _rb_verify_maps!(sci, ctx)
+                # Resume the scan at the CURRENT position: it now holds the first spliced
+                # entry (a flat certified call, never an IfOp), and every statement before
+                # it was already scanned (their ifs are rewritten or in `ctx.failed`).
                 # Restarting from 1 would make the scan quadratic in the number of
                 # rewrites for no semantic gain.
-                ctx.uses = _rb_collect_uses(sci)
                 continue
             end
             push!(ctx.failed, idx)
@@ -935,7 +1213,7 @@ strictly unchanged.
 function _eliminate_redundant_branches!(
         sci::StructuredIRCode, verify::Bool)::StructuredIRCode
     _rb_has_if(sci.entry) || return sci
-    ctx = _RBCtx(_rb_collect_uses(sci), IRStructurizer.defs(sci), Set{Int}(), 0)
+    ctx = _RBCtx(_rb_collect_uses(sci), IRStructurizer.defs(sci), Set{Int}())
     changed = _rb_rewrite_block!(sci, sci.entry, ctx)
     # Re-validate the structured invariants once after all the rewrites of the pass.
     (changed && verify) && _verify_structured_ir(sci)

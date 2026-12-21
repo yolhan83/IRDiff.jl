@@ -15,7 +15,9 @@ DI.value_and_gradient(f, AutoIRDiff(), [1.0, 2.0, 3.0])
 - **Plain code.** Loops, branches, mutation, structs, closures, broadcasts, views and linear algebra.
 - **No allocation.** Once prepared, the derivative of a loop does not allocate.
 - **Rules are reused.** Those of `EnzymeCore.EnzymeRules` and of `ChainRulesCore` both work.
-- **Right or an error.** A construct that IRDiff cannot differentiate throws, see [Limitations](@ref).
+- **Right or an error.** A construct that IRDiff cannot differentiate throws, see [Limitations](@ref). One silent
+  exception: a branch the primal pass cannot prove redundant keeps its path-wise derivative at the branch point, see
+  [Redundant branches](explanation/redundant_branches.md).
 
 IRDiff needs Julia 1.13: it works on the internals of the compiler.
 
