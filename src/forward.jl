@@ -2246,7 +2246,9 @@ end
 function _widen_forward_call_results!(sci::StructuredIRCode)
     IRStructurizer.walk(sci) do inst, _
         stmt = inst[:stmt]
-        stmt isa Expr && stmt.head === :call && !isempty(stmt.args) || return nothing
+        stmt isa Expr || return nothing
+        stmt.head === :call || return nothing
+        isempty(stmt.args) && return nothing
         callee = stmt.args[1]
         callee isa _AbstractForwardClosure || return nothing
         wide = _independent_forward_result(inst[:type])

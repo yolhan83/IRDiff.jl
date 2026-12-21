@@ -103,9 +103,9 @@
 #
 # ## Static analysis
 #
-# Like the rest of the compiler, this file is visited by `test/static.jl`: the fields of
-# `_RBEntry` and the symbolic values wrap values of the differentiated program and are `Any`
-# by construction; the corresponding exceptions are listed there with their reason.
+# Static analysis: the entry point is called through `_eliminate_redundant_branches` in the
+# open-code boundary of `static.jl`, so `test/jet` does not traverse this file. The open fields
+# of `_RBEntry` and the symbolic values remain documented in `test/static.jl`.
 
 # ---------------------------------------------------------------------------
 # Symbolic values used by the proof

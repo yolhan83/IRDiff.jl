@@ -324,3 +324,9 @@ function _check_strict(mc::MistyClosure, kind::String, tt::TypeRef)::Nothing
     return nothing
 end
 _construct(@nospecialize(T), @nospecialize(args...)) = Base.invokelatest(T, args...)
+
+# The redundant-branch proof walks open IR values and intrinsics. Keep that open-code
+# traversal behind the same boundary as the other compiler operations on such values.
+_eliminate_redundant_branches(
+    sci::StructuredIRCode, verify::Bool, world::UInt)::StructuredIRCode =
+    Base.invoke_in_world(world, _eliminate_redundant_branches!, sci, verify)::StructuredIRCode

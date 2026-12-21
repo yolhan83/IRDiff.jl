@@ -648,7 +648,7 @@ function capture_structured_ir_by_type(
     # `redundant_branches.jl`). Runs before the return lift, on the raw region shapes, so
     # that the lift's flag machinery never exists yet; identical for both modes and for
     # every nested capture, since all of them funnel through this function.
-    _eliminate_redundant_branches!(sci, config.verify_ir)
+    _eliminate_redundant_branches(sci, config.verify_ir, world)
     # Each return must end the code that runs (see `early_returns.jl`)
     _lift_nested_returns!(sci, inferred, config.verify_ir)
     return (mi, sci, TypeRef(inferred))
