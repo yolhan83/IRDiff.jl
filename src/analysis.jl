@@ -1946,7 +1946,8 @@ function _compute_overwrites(
     # roots through views and nested calls, leaving local scratch arrays alone.
     if restore_inputs
         for m in muts, r in m.roots
-            if _is_arg_key(r) && widen_type(sci.argtypes[r.id]) <: AbstractArray{<:Number}
+            if _is_arg_key(r) &&
+               widen_type(TypeRef(sci.argtypes[r.id])).type <: AbstractArray{<:Number}
                 push!(overwritten_stmts, m.idx)
                 push!(restore_calls, m.idx)
             end

@@ -78,8 +78,8 @@ function _rewrite_mapslices(block::Block, inst::Instruction, ssa_types::TypeMap,
         _raw(a) isa SSAValue && haskey(block.body, _id(a)) || return nothing
         st = _statement(block.body[_id(a)].stmt)
         st isa Expr && st.head === :new || return nothing
-        sz = st.args[end]
-        sz isa Tuple{Int} || return nothing
+        st.args[end] isa Tuple{Int} || return nothing
+        sz = st.args[end]::Tuple{Int}
         k = sz[1]
     elseif D.type <: Tuple{Vararg{Int}} && Base.isconcretetype(D.type)
         k = fieldcount(D.type)
@@ -610,8 +610,9 @@ function _nonempty_splat(block::Block, xs::Operand)
     _raw(xs) isa SSAValue && haskey(block.body, _id(xs)) || return false
     st = _statement(block.body[_id(xs)].stmt)
     st isa Expr && st.head === :new || return false
-    dims = st.args[end]
-    dims isa Tuple{Int} && dims[1] > 0 || return false
+    st.args[end] isa Tuple{Int} || return false
+    dims = st.args[end]::Tuple{Int}
+    dims[1] > 0 || return false
     key = _ir_key(xs)
     uses = 1
     for b in IRStructurizer.eachblock(block), inst in instructions(b)
@@ -652,10 +653,11 @@ function _rewrite_calls!(
                (T = _orig_type(args[3], arg_types, ssa_types)).type <:
                Vector{<:VecOrMat{<:Number}} && Base.isconcretetype(_eltype(T.type))
             static = _nonempty_splat(block, args[3])
-            M = Matrix{_eltype(_eltype(T.type))}
-            R = static ? M : Union{M,Vector{Any}}
-            block.body[inst.ssa_idx] = NamedTuple{(:type,),Tuple{Any}}((R,))
-            ssa_types[inst.ssa_idx] = R
+            splat_matrix = TypeRef(Matrix{_eltype(_eltype(T.type))})
+            splat_result = TypeRef(static ? splat_matrix.type :
+                                   Union{splat_matrix.type,Vector{Any}})
+            block.body[inst.ssa_idx] = NamedTuple{(:type,),Tuple{Any}}((splat_result.type,))
+            ssa_types[inst.ssa_idx] = splat_result.type
             static ? Expr(:call, reduce, hcat, _raw(args[3])) :
             Expr(:call, _splat_hcat, _raw(args[3]))
         elseif f.f !== nothing &&
