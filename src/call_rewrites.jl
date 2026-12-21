@@ -9,6 +9,92 @@
 # Stands for the call of a value: `f` becomes an ordinary argument, with its own derivative
 @inline _call_value(f::F, args::Vararg{Any,N}) where {F,N} = f(args...)
 
+# The keyword body receives dims as its first argument. For a single
+# unsliced axis each callback sees a fresh array of known rank.
+const _mapslices_body = Base.bodyfunction(which(mapslices, (Any, AbstractArray)))
+function _slice_axis(dims, n)
+    all(d -> 1 <= d <= n, dims) || throw(ArgumentError("invalid mapslices dimensions"))
+    return only(d for d in 1:n if !(d in dims))
+end
+_ER.inactive(::typeof(_slice_axis), args...) = nothing
+
+function _slice_output_size(sz::NTuple{N,Int}, d, shape) where {N}
+    all(==(1), shape[N:end]) || throw(DimensionMismatch("too many slice dimensions"))
+    return ntuple(Val(N)) do i
+        j = i < d ? i : i - 1
+        i == d ? sz[i] : j <= length(shape) ? shape[j] : 1
+    end
+end
+_ER.inactive(::typeof(_slice_output_size), args...) = nothing
+
+# selectdim with a runtime axis loses the rank of the slice in inference.
+# Copy contiguous runs on either side of that axis in column-major order.
+function _slice_shape(sz::NTuple{N,Int}, d) where {N}
+    ntuple(i -> sz[i < d ? i : i + 1], Val(N - 1))
+end
+_ER.inactive(::typeof(_slice_shape), args...) = nothing
+@inline function _slice_position(j, i, width, count)
+    return j + ((i - 1) + div(j - 1, width) * (count - 1)) * width
+end
+function _read_slice(x::Array{T,N}, d, i) where {T,N}
+    v = Array{T,N - 1}(undef, _slice_shape(size(x), d))
+    width, count = stride(x, d), size(x, d)
+    for j in 1:length(v)
+        v[j] = x[_slice_position(j, i, width, count)]
+    end
+    return v
+end
+_save_slice!(y, d, i, v::Number) = (y[i] = v; nothing)
+function _save_slice!(y, d, i, v::AbstractArray)
+    width, count = stride(y, d), size(y, d)
+    length(v) * count == length(y) || throw(DimensionMismatch("inconsistent slice sizes"))
+    for j in 1:length(v)
+        y[_slice_position(j, i, width, count)] = v[j]
+    end
+    return nothing
+end
+
+function _mapslices_loop(dims, f::F, x::Array{T,N}) where {F,T,N}
+    d = _slice_axis(dims, N)
+    size(x, d) > 0 || throw(BoundsError(x, 1))
+    first = f(_read_slice(x, d, 1))
+    shape = _slice_output_size(size(x), d, size(first))
+    y = Array{eltype(first),N}(undef, shape)
+    _save_slice!(y, d, 1, first)
+    for i in 2:size(x, d)
+        _save_slice!(y, d, i, f(_read_slice(x, d, i)))
+    end
+    return y
+end
+
+function _rewrite_mapslices(block::Block, inst::Instruction, ssa_types::TypeMap,
+        args::Vector{Operand}, types::TypeList)
+    length(args) == 4 && types[2].type === typeof(mapslices) || return nothing
+    A = types[4]
+    A.type <: Array{<:Number} && Base.isconcretetype(A.type) || return nothing
+    D = types[1]
+    if D.type <: Vector{Int}
+        a = args[1]
+        _raw(a) isa SSAValue && haskey(block.body, _id(a)) || return nothing
+        st = _statement(block.body[_id(a)].stmt)
+        st isa Expr && st.head === :new || return nothing
+        sz = st.args[end]
+        sz isa Tuple{Int} || return nothing
+        k = sz[1]
+    elseif D.type <: Tuple{Vararg{Int}} && Base.isconcretetype(D.type)
+        k = fieldcount(D.type)
+    else
+        return nothing
+    end
+    k > 0 && k + 1 === _params(A.type)[2] || return nothing
+    R = TypeRef(widen_type(infer_return_type(FuncRef(_mapslices_loop),
+        Tuple{D.type,types[3].type,A.type})))
+    Base.isconcretetype(R.type) && R.type <: Array{<:Number} || return nothing
+    block.body[inst.ssa_idx] = NamedTuple{(:type,),Tuple{Any}}((R.type,))
+    ssa_types[inst.ssa_idx] = R.type
+    return Expr(:call, _mapslices_loop, _raw(args[1]), _raw(args[3]), _raw(args[4]))
+end
+
 # A value array has no writable shadow. Avoid taping broadcast index
 # expansion at every iteration when both vectors share their axes.
 function _value_vector_broadcast(bc)
@@ -556,16 +642,22 @@ function _rewrite_calls!(
             T.type isa DataType && Base.issingletontype(T.type) &&
                 (f = FuncRef(T.type.instance))
         end
-        new = if f.f === Core._apply_iterate && length(args) == 3 &&
-                 _resolve_fn_obj(_raw(args[1])).f === iterate &&
-                 _resolve_fn_obj(_raw(args[2])).f === hcat &&
-                 (T = _orig_type(args[3], arg_types, ssa_types)).type <:
-                 Vector{<:VecOrMat{<:Number}} && Base.isconcretetype(_eltype(T.type)) &&
-                 _nonempty_splat(block, args[3])
-            R = Matrix{_eltype(_eltype(T.type))}
-            block.body[inst.ssa_idx] = (; type = R)
+        new = if f.f === _mapslices_body
+            _rewrite_mapslices(block, inst, ssa_types, args,
+                _map_types(
+                    a -> _orig_type(a, arg_types, ssa_types).type, args))
+        elseif f.f === Core._apply_iterate && length(args) == 3 &&
+               _resolve_fn_obj(_raw(args[1])).f === iterate &&
+               _resolve_fn_obj(_raw(args[2])).f === hcat &&
+               (T = _orig_type(args[3], arg_types, ssa_types)).type <:
+               Vector{<:VecOrMat{<:Number}} && Base.isconcretetype(_eltype(T.type))
+            static = _nonempty_splat(block, args[3])
+            M = Matrix{_eltype(_eltype(T.type))}
+            R = static ? M : Union{M,Vector{Any}}
+            block.body[inst.ssa_idx] = NamedTuple{(:type,),Tuple{Any}}((R,))
             ssa_types[inst.ssa_idx] = R
-            Expr(:call, reduce, hcat, _raw(args[3]))
+            static ? Expr(:call, reduce, hcat, _raw(args[3])) :
+            Expr(:call, _splat_hcat, _raw(args[3]))
         elseif f.f !== nothing &&
                (c = _rewritten_dict_call(f, args,
             _map_types(
@@ -689,7 +781,7 @@ function _rewrite_calls!(
             # The forward rule can leave the result untyped. A capacity
             # hint returns its input and does not change any entries.
             R = _orig_type(args[1], arg_types, ssa_types)
-            block.body[inst.ssa_idx] = (; type = R.type)
+            block.body[inst.ssa_idx] = NamedTuple{(:type,),Tuple{Any}}((R.type,))
             ssa_types[inst.ssa_idx] = R.type
             args[1]
         elseif f.f === push! && length(args) == 2 &&

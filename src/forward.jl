@@ -1874,7 +1874,9 @@ function _rewrite_forward_block!(
         types = _map_types(
             (a) -> widen_type(_orig_type(a, arg_types, ssa_types).type), args)
         R = _result_type(inst)
-        new = if _is_fwd_rewritable_dict(f, types, R)
+        new = if f.f === _mapslices_body
+            _rewrite_mapslices(block, inst, ssa_types, args, types)
+        elseif _is_fwd_rewritable_dict(f, types, R)
             _rewritten_dict_call(f, args, types, R)
         elseif (c = _rewritten_qr_call(f, args, types)) !== nothing
             c

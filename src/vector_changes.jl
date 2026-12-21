@@ -69,6 +69,37 @@ function _fill_loop!(y::AbstractArray, x)
     return y
 end
 
+# An empty splat returns Any[], whereas reduce(hcat, xs) requires an element.
+_splat_hcat(xs) = isempty(xs) ? Any[] : reduce(hcat, xs)
+function _ER.augmented_primal(
+        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_splat_hcat)}, ::Type,
+        xs::EnzymeCore.Annotation)
+    # A prepared shadow fixes each block's shape. Equal total lengths
+    # alone do not guarantee that the same columns belong to each block.
+    if xs isa EnzymeCore.Duplicated
+        axes(xs.val) == axes(xs.dval) &&
+            all(i -> axes(xs.val[i]) == axes(xs.dval[i]), eachindex(xs.val)) ||
+            throw(DimensionMismatch("hcat block sizes changed; prepare the gradient again"))
+    end
+    y = _splat_hcat(xs.val)
+    dy = xs isa EnzymeCore.Duplicated ? make_shadow(y) : nothing
+    return _ER.AugmentedReturn(y, dy, dy)
+end
+function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_splat_hcat)},
+        ::Type, dy, xs::EnzymeCore.Annotation)
+    if xs isa EnzymeCore.Duplicated
+        offset = 0
+        for dx in xs.dval
+            n = length(dx)
+            for i in 1:n
+                dx[i] += dy[offset + i]
+            end
+            offset += n
+        end
+    end
+    return (nothing,)
+end
+
 # Concatenation of vectors and matrices
 _vcat_rows() = 0
 _vcat_rows(x::AbstractVecOrMat, xs...) = size(x, 1) + _vcat_rows(xs...)

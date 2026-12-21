@@ -402,6 +402,49 @@ end
     end
 end
 
+@testset "Splatting dense blocks and mapping matrix slices" begin
+    x = [1.0 2.0; 3.0 4.0]
+    q = reshape(collect(1.0:8.0), 2, 2, 2) ./ 10
+    diffs = reshape(collect(1.0:12.0), 2, 2, 3)
+    input(xs) = sum(hcat(xs...))
+    repeated(x) = sum(hcat(fill(x, 2)...))
+    function products(q)
+        blocks = map(i -> q[:, :, i] * diffs[:, i, :], 1:size(q, 3))
+        return sum(hcat(blocks...))
+    end
+    traces(q) = sum(mapslices(s -> sum(diag(s)), q; dims = [1, 2]))
+    function expdiags(q)
+        return sum(mapslices(q; dims = [1, 2]) do s
+            s[diagind(s)] .= exp.(s[diagind(s)])
+            s
+        end)
+    end
+    @test IRDiff.gradient(input, [x, 2x]) == [ones(2, 2), ones(2, 2)]
+    @test IRDiff.gradient(repeated, x) == fill(2.0, 2, 2)
+    @test IRDiff.gradient(products, q) == [15.0 18.0; 15.0 18.0;;; 21.0 24.0; 21.0 24.0]
+    @test IRDiff.gradient(traces, q) == [1.0 0.0; 0.0 1.0;;; 1.0 0.0; 0.0 1.0]
+    before = copy(q)
+    @test IRDiff.gradient(expdiags, q) ≈ [exp(0.1) 1.0; 1.0 exp(0.4);;;
+           exp(0.5) 1.0; 1.0 exp(0.8)]
+    @test q == before
+
+    weighted(xs) = sum(abs2, hcat(xs...))
+    xs = [x, 2x, x[:, 1:1]]
+    p = IRDiff.prepare_gradient(weighted, xs)
+    for blocks in (xs, map(-, xs), xs)
+        @test IRDiff.gradient(p, weighted, blocks) ≈ 2 .* blocks
+    end
+    @test_throws DimensionMismatch IRDiff.gradient(p, weighted, reverse(xs))
+    @test IRDiff.gradient(weighted, reverse(xs)) ≈ 2 .* reverse(xs)
+    middle(q) = sum(abs2, mapslices(s -> sin.(s), q; dims = [1, 3]))
+    for f in (traces, expdiags, middle), b in (R, F)
+        p = DI.prepare_gradient(f, b, q)
+        for z in (q, -q)
+            @test DI.gradient(f, p, b, z) ≈ ForwardDiff.gradient(f, z)
+        end
+    end
+end
+
 @testset "Computed copy ranges and concatenated arrays" begin
     function copied(x)
         dst = zeros(size(x))
