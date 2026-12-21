@@ -2027,7 +2027,10 @@ function _compile_forward_plan(
     # Forcing a wider return type than Julia infers can leave the opaque
     # closure interpreted. Recursive calls and opaque caches need the exact
     # signature promised before emission.
-    narrow = mi !== nothing && !rec.used && !Base.isconcretetype(R.type)
+    # Keep independent primal and tangent types for unions. Otherwise
+    # reverse-over-forward can assert an active pair on an inactive path.
+    narrow = mi !== nothing && !rec.used && !(R.type isa Union) &&
+             !Base.isconcretetype(R.type)
     mc = make_misty_closure(
         lower_to_ir(sci_fwd, config.verify_ir); verify = config.verify_ir,
         narrow_return = narrow, rettype = Tuple{
