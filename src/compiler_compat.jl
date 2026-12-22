@@ -40,7 +40,8 @@ function _resolve_gr_val(@nospecialize(x))
     if x isa GlobalRef && isdefined(x.mod, x.name) && isconst(x.mod, x.name)
         return _as_ir_value(getfield(x.mod, x.name))
     elseif _is_const_partition(x)
-        return _as_ir_value(Base.partition_restriction(x))
+        return _preserve_partition_identity(x) ? _partition_globalref(x) :
+               _as_ir_value(Base.partition_restriction(x))
     end
     return x
 end
@@ -56,13 +57,32 @@ end
         x isa Core.BindingPartition || return false
         return Base.is_defined_const_binding(Base.binding_kind(x))
     end
+    # IRStructurizer.copy deep-copies resolved user literals. Keep a GlobalRef for
+    # non-isbits values so copying the IR cannot duplicate global mutable state,
+    # including state nested in an immutable container. The reference is resolved
+    # only when the final closure is lowered. Compiler objects and immutable values
+    # already shared by deepcopy keep the immediate constant-resolution path.
+    @static if isdefined(Base, :partition_owner)
+        function _preserve_partition_identity(x::Core.BindingPartition)
+            isbits(Base.partition_restriction(x)) && return false
+            return !(Base.partition_restriction(x) isa Union{Symbol,Expr,SSAValue,Argument,
+                GlobalRef,QuoteNode,Type,Module,String,Core.CodeInstance,Core.Binding,
+                Core.BindingPartition,Core.MethodInstance,Method,Task})
+        end
+        _partition_globalref(x::Core.BindingPartition) = Base.partition_owner(x).globalref
+    else
+        _preserve_partition_identity(x::Core.BindingPartition) = false
+        _partition_globalref(x::Core.BindingPartition) = x
+    end
 else
     _is_global(@nospecialize(x)) = x isa GlobalRef
     _is_const_partition(@nospecialize(x)) = false
+    _preserve_partition_identity(x::GlobalRef) = false
+    _partition_globalref(x::GlobalRef) = x
 end
 
 _sanitize_ir_globalrefs!(ir::IRCode)::IRCode = _replace_globals!(ir, _is_global)
-# The partitions of constant bindings are replaced by their values as soon as the IR is captured
+# Resolve constant partitions at capture, except user values whose identity must survive IR copies
 _resolve_const_partitions!(ir::IRCode)::IRCode = _replace_globals!(ir, _is_const_partition)
 
 # Julia 1.14: the library of a `ccall`, `(:name, lib)`, may hold a partition inside an expression
