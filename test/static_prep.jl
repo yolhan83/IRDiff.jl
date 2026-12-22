@@ -292,7 +292,7 @@ end
         # le plan statique et le plan dynamique donnent le même résultat (static ≡ dynamic).
         ("branched", x -> x == 1.0 ? 0.0 : 2.0 * (x - 1.0), 0.0, 0.0),
         ("x/x", x -> x / x, 1.0, 0.0),
-        ("exp(x)", x -> exp(x), exp(1.0), exp(1.0)),
+        ("exp(x)", x -> exp(x), exp(1.0), exp(1.0))
     ]
     for (name, f, v1, g1) in forms
         p = IRDiff.prepare_gradient(f, 1.0)

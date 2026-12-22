@@ -148,8 +148,9 @@ end
 # Whether a value IS the environment slot (slot 1) of an opaque-closure source.
 # Used by `_subst_env_refs!` (static path); the walk below inlines the same check so that
 # this helper stays out of the compiler-part visit of test/static.jl.
-_is_env_slot(@nospecialize(x)) =
+function _is_env_slot(@nospecialize(x))
     (x isa Core.SlotNumber && x.id == 1) || (x isa Core.Argument && x.n == 1)
+end
 
 """
     _code_references_env_slot(src::Core.CodeInfo) -> Bool
@@ -250,7 +251,8 @@ function _subst_env_refs!(@nospecialize(x), caps::Tuple, ok::Base.RefValue{Bool}
         return x
     elseif x isa Core.PhiNode
         for j in eachindex(x.values)
-            isassigned(x.values, j) && (x.values[j] = _subst_env_refs!(x.values[j], caps, ok))
+            isassigned(x.values, j) &&
+                (x.values[j] = _subst_env_refs!(x.values[j], caps, ok))
         end
         return x
     elseif x isa Core.PiNode

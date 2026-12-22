@@ -409,9 +409,12 @@ end
 # One method per concrete zero type: test/static.jl visits each method at its concrete
 # signature, which keeps `make_misty_closure`'s vararg `env` slot closed (Tuple{Float64},
 # …) instead of the open Tuple{Any} a single union-typed call would produce.
-_zero_env_misty_closure(ir2::IRCode, z::Float64, config::IRDiffConfig, rt::TypeRef) =
+function _zero_env_misty_closure(ir2::IRCode, z::Float64, config::IRDiffConfig, rt::TypeRef)
     make_misty_closure(ir2, z; verify = config.verify_ir, rettype = rt.type)
-_zero_env_misty_closure(ir2::IRCode, z::Float32, config::IRDiffConfig, rt::TypeRef) =
+end
+function _zero_env_misty_closure(ir2::IRCode, z::Float32, config::IRDiffConfig, rt::TypeRef)
     make_misty_closure(ir2, z; verify = config.verify_ir, rettype = rt.type)
-_zero_env_misty_closure(ir2::IRCode, z::Float16, config::IRDiffConfig, rt::TypeRef) =
+end
+function _zero_env_misty_closure(ir2::IRCode, z::Float16, config::IRDiffConfig, rt::TypeRef)
     make_misty_closure(ir2, z; verify = config.verify_ir, rettype = rt.type)
+end
