@@ -9,6 +9,8 @@ const _EXTENSION_INTERFACE = (
     # Reverse mode: one forward pass, then one reverse pass for each cotangent of the result
     :execute_ad!,                # value, cotangents of the arguments and shadows
     :execute_multi_pullback!,    # the same with several cotangents, read by a function given by the caller
+    :_start_shadows!,            # sets the shadows to zero, and allocates them again when they do not suit the arguments
+    :_fits,                      # whether they do
     :_call_ad,                   # runs a closure of a plan
     :_fit_dret,                  # the cotangent that the reverse pass takes, from that of the caller
     :_can_reverse_again,         # whether the reverse pass can run several times after one forward pass

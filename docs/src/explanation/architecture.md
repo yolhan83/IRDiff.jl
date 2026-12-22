@@ -12,10 +12,13 @@
 5. **Compilation.** The new code is turned back to the representation of Julia, and compiled as an opaque closure (or as
    an ordinary `@generated`-backed function via [`static_prep`](@ref) for `juliac --trim=safe` binaries).
 6. **Execution.** The preparation ([`ADPrep`](@ref), [`ForwardADPrep`](@ref)) holds the closures, the shadows and the
-   tape, so that the next calls reuse them instead of allocating.
+   tape, so that the next calls reuse them instead of allocating. Before each run, reverse mode checks that the shadows
+   have the sizes, the keys, the stored entries and the shared arrays of the new arguments. If not, it allocates them
+   again.
 
 Structured control flow is what makes the reverse of a loop a loop: the number of iterations and the branches taken are
-recorded, rather than the list of the blocks that were visited.
+recorded, rather than the list of the blocks that were visited. Those that depend only on the arguments, such as the size
+of an array that is never written, are computed again instead of recorded.
 
 In reverse mode, `for v in x` over an array becomes a loop on the indices of `x`: the reverse pass then needs neither
 the elements nor the test of the end. The loop is kept as it is when it has a `break`, or when its body calls a function

@@ -24,6 +24,8 @@ mutable struct FwdBuilder
     in_progress::_InProgress
     active::BitSet                    # original arguments that have a tangent
     loses_stored::Union{Nothing,Bool} # see `_loses_stored_memory`; `nothing` until a statement asks for it
+    sums::Set{Int}                    # original statements that add a term to a loop variable
+    tangent_sums::Vector{Int}         # emitted additions of their tangents
 end
 
 # Whether a value is defined: known now, or given by a `Bool` of the emitted code

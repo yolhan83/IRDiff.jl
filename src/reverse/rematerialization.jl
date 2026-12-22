@@ -47,7 +47,109 @@ end
 function _index_leaf(ctx::DiffContext, a::Operand)
     _raw(a) isa Int && return true
     _raw(a) isa Argument && return ctx.arg_types[_id(a)].type === Int
+    _raw(a) isa SSAValue && return _is_known!(ctx, a) &&
+           _orig_type(a, ctx.arg_types, ctx.ssa_types).type === Int
     return _raw(a) isa BlockArgument && _id(a) in ctx.index.ivs
+end
+
+#=
+ Integers and conditions known from the arguments alone: sizes of arrays that are never written, bounds of loops, tests of
+ empty ranges. The reverse pass computes them again once, outside of the loops.
+=#
+
+# None of them can throw: they may be computed where the function did not
+const _KNOWN_OPS = (Base.add_int, Base.sub_int, Base.mul_int, Base.neg_int, Base.slt_int,
+    Base.sle_int, Base.ult_int, Base.ule_int, Base.eq_int, Base.ne_int, Base.not_int,
+    Base.and_int, Base.or_int, Base.xor_int, ===, Core.ifelse)
+const _MAX_KNOWN_SIZE = 32
+_is_known_type(T::TypeRef)::Bool = _among(widen_type(T.type), (Int, UInt, Bool))
+
+"""
+    _is_known!(ctx, a)::Bool
+
+Whether the reverse pass can compute `a` from the arguments alone. Its operations are then in `ctx.remat_ops`.
+"""
+_is_known!(ctx::DiffContext, a::Operand)::Bool = _known_size!(ctx, a) >= 0
+
+# Number of operations, -1 if the value is not known
+function _known_size!(ctx::DiffContext, a::Operand)::Int
+    _raw(a) isa Union{Int,UInt,Bool} && return 0
+    _raw(a) isa Argument && return _is_known_type(ctx.arg_types[_id(a)]) ? 0 : -1
+    _raw(a) isa SSAValue || return -1
+    id = _id(a)
+    haskey(ctx.known_sizes, id) && return ctx.known_sizes[id]
+    ctx.known_sizes[id] = -1
+    op = _known_operation(ctx, id)
+    op === nothing && return -1
+    size = 1
+    for x in (_is_array_size(ctx, op) ? Operand[] : op.args)
+        # The type given to `bitcast` is not a value to compute
+        x === first(op.args) && op.fn.f === Base.bitcast && continue
+        n = _known_size!(ctx, x)
+        n < 0 && return -1
+        size += n
+    end
+    size > _MAX_KNOWN_SIZE && return -1
+    ctx.remat_ops[id] = op
+    return ctx.known_sizes[id] = size
+end
+
+function _is_array_size(ctx::DiffContext, op::_RematOp)::Bool
+    return op.fn.f === Core.getfield &&
+           _orig_type(op.args[1], ctx.arg_types, ctx.ssa_types).type <: Array
+end
+
+# The operation that gives the value `id`, if it is one of those that can be known
+function _known_operation(ctx::DiffContext, id::Int)::Union{Nothing,_RematOp}
+    inst = IRStructurizer.def(ctx.index.defs, SSAValue(id))
+    inst isa Instruction || return nothing
+    stmt = _statement(inst)
+    stmt isa Expr && (stmt.head === :call || stmt.head === :invoke) || return nothing
+    (; fn, args) = _extract_call(stmt)
+    T = TypeRef(widen_type(_result_type(inst).type))
+    if fn.f === Core.getfield && length(args) >= 2
+        return _known_field(ctx, args[1], args[2], T)
+    end
+    _is_known_type(T) || return nothing
+    _among(fn.f, _KNOWN_OPS) || fn.f === Base.bitcast || return nothing
+    return _RematOp(fn, copy(args), T)
+end
+function _is_size_field(fld::Operand)::Bool
+    return _raw(fld) isa QuoteNode && (_raw(fld)::QuoteNode).value === :size
+end
+function _known_field(
+        ctx::DiffContext, obj::Operand, fld::Operand, T::TypeRef)::Union{Nothing,_RematOp}
+    O = TypeRef(widen_type(_orig_type(obj, ctx.arg_types, ctx.ssa_types).type))
+    if O.type <: Array
+        _is_size_field(fld) || return nothing
+        _raw(obj) isa Argument && _id(obj) in ctx.remat_safe_args ||
+            _raw(obj) isa SSAValue && haskey(ctx.remat_getfield, _id(obj)) || return nothing
+        return _RematOp(FuncRef(Core.getfield), Operand[obj, fld], T)
+    end
+    _raw(obj) isa SSAValue && _raw(fld) isa Int && _is_known_type(T) || return nothing
+    source = IRStructurizer.def(ctx.index.defs, SSAValue(_id(obj)))
+    source isa Instruction || return nothing
+    op = _statement(source)
+    op isa IfOp && return _known_choice(ctx, _id(obj), op, _int(fld), T)
+    op isa ControlFlowOp && return nothing
+    O.type <: Tuple{Vararg{Int}} && 1 <= _int(fld) <= fieldcount(O.type) || return nothing
+    return _RematOp(FuncRef(Core.getfield), Operand[obj, fld], T)
+end
+# A result of an `if`. A branch that leaves it undefined is one after which it is not used: any value will do.
+function _known_choice(
+        ctx::DiffContext, id::Int, op::IfOp, k::Int, T::TypeRef)::Union{Nothing,_RematOp}
+    _is_inactive_if(ctx, id, op) || return nothing
+    values = Operand[]
+    for region in _child_blocks(op)
+        t = terminator(region)
+        t isa YieldOp && 1 <= k <= length(t.values) || return nothing
+        push!(values, Operand(t.values[k]))
+    end
+    a, b = values
+    _is_undef(a) && _is_undef(b) && return nothing
+    _is_undef(a) && (a = b)
+    _is_undef(b) && (b = a)
+    return _RematOp(FuncRef(Core.ifelse), Operand[Operand(op.condition), a, b], T)
 end
 
 function _index_select!(ctx::DiffContext, idx::Int, obj::Operand, fld::Int)
@@ -437,6 +539,7 @@ function DiffContext(
         Dict{Int,_RematGetfield}(),
         Dict{Int,_RematGetindex}(),
         Dict{Int,_RematOp}(),
+        Dict{Int,Int}(),
         Int[],
         _collect_bc_arg_tuples!(Set{Int}(), plain, sci.entry),
         plain,

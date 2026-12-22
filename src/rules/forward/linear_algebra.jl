@@ -31,7 +31,9 @@ end
 @inline _mul_tangent(y, A, B, dA, dB) = to_tangent(y, dA * B + A * dB)
 @inline function _mul_tangent(y::StridedVecOrMat, A::AbstractMatrix, B::AbstractVecOrMat,
         dA::AbstractMatrix, dB::AbstractVecOrMat)
-    return mul!(dA * B, A, dB, true, true)
+    dy = dA * B
+    _is_gram(dy, A, B, dA, dB) && return _add_adjoint!(dy)
+    return mul!(dy, A, dB, true, true)
 end
 
 @inline function jvp(::typeof(/), xs::Tuple{_Arr,Number}, dxs::Tuple)
@@ -50,7 +52,11 @@ end
         mul!(dC, A, dB)
     else
         mul!(dC, dA, B)
-        dB === nothing || mul!(dC, A, dB, true, true)
+        if _is_gram(dC, A, B, dA, dB)
+            _add_adjoint!(dC)
+        elseif dB !== nothing
+            mul!(dC, A, dB, true, true)
+        end
     end
     mul!(C, A, B)
     return (C, dC)

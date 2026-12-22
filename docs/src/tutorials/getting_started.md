@@ -30,6 +30,13 @@ DI.derivative(t -> sin(t)^2, AutoIRDiffForward(), 0.5)
 Compiling the derivative and allocating its memory is done once, by the preparation. It can be reused for any input of
 the same type and size, but not by several tasks at once.
 
+!!! warning "Use the same size for the preparation and the execution"
+    We strongly recommend to prepare with an input of the size that you will run. With another size, the gradient is
+    still correct, but **the buffers are built again**, which allocates and costs time: **at every call** in forward
+    mode, and in reverse mode for matrices, structs and other containers; when the size grows in reverse mode for a
+    vector of numbers. If you work with several sizes, make one preparation for each. DifferentiationInterface requires
+    the same size, and other packages may throw an error or give a wrong result with another one.
+
 ```@example start
 prep = DI.prepare_gradient(f, AutoIRDiff(), x)
 grad = similar(x)

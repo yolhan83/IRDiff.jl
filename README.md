@@ -20,7 +20,7 @@ DI.value_and_gradient(f, AutoIRDiff(), [1.0, 2.0, 3.0])
 ```
 
 - **Plain code.** Loops, branches, mutation, structs, closures, broadcasts, views and linear algebra.
-- **No allocation.** Once prepared, the derivative of a type-stable loop over numbers does not allocate, unless the function itself does.
+- **No allocation.** Once prepared, the derivative of a type-stable loop over numbers does not allocate, unless the function itself does. **Prepare with the size that you will run:** with another size, the buffers are built again.
 - **Rules are reused.** Those of `EnzymeCore.EnzymeRules` and of `ChainRulesCore` both work.
 - **Right or an error.** A construct that IRDiff cannot differentiate throws, see the
   [limitations](https://yolhan83.github.io/IRDiff.jl/dev/explanation/limitations/).

@@ -104,6 +104,8 @@ end
 
 @inline _dual_primal(d::_ScalarDual) = _dual_primal(d.val)
 @inline _is_zero_deriv(d::_ScalarDual) = _is_zero_deriv(d.val) && _is_zero_deriv(d.deriv)
+@inline _is_finite_deriv(d::_ScalarDual) = _is_finite_deriv(d.val) &&
+                                           _is_finite_deriv(d.deriv)
 
 @inline function Base.rem(a::_ScalarDual, b::_ScalarDual)
     v = rem(a.val, b.val)
@@ -220,7 +222,7 @@ for f in _SCALAR_UNARY_FUNCS
     if f in _SCALAR_SINGULAR_UNARY_FUNCS
         @eval @inline function Base.$fname(d::_ScalarDual)
             v, dv = value_and_deriv($f, d.val)
-            return _ScalarDual(v, ifelse(_is_zero_deriv(d.deriv), zero(v), dv * d.deriv))
+            return _ScalarDual(v, _singular_product(dv, d.deriv))
         end
     else
         @eval @inline function Base.$fname(d::_ScalarDual)

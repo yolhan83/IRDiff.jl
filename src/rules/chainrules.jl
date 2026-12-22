@@ -339,19 +339,21 @@ time, and throws an `ArgumentError` when `f` does not return the same value.
 function ChainRulesCore.rrule_via_ad(rcfg::IRDiffRuleConfig, f, args...)
     # One preparation per call: ChainRules may apply the pullbacks in any order
     prep = prepare_ad(f, args...; config = rcfg.config)
-    y = _record!(prep, f, args...)
-    return y, _RecordedPullback(prep, f, args, y, checkpoint_ptrs(prep.tape), false)
+    y, shadows = _record!(prep, f, args...)
+    return y,
+    _RecordedPullback(prep, shadows, f, args, y, checkpoint_ptrs(prep.tape), false)
 end
 
-# Forward pass alone
+# Forward pass alone: the value, and the shadows that it used
 function _record!(prep::ADPrep, f, args...)
     reset!(prep.tape)
-    zero_shadow!(prep.shadows)
-    return _call_ad(prep.plan.fwds_mc, prep.tape, f, args..., prep.shadows...)
+    shadows = _start_shadows!(prep, f, args...)
+    return _call_ad(prep.plan.fwds_mc, prep.tape, f, args..., shadows...), shadows
 end
 
-mutable struct _RecordedPullback{P,F,A<:Tuple,Y,I<:Tuple}
+mutable struct _RecordedPullback{P,S<:Tuple,F,A<:Tuple,Y,I<:Tuple}
     const prep::P
+    shadows::S
     const f::F
     const args::A
     const y::Y
@@ -364,9 +366,10 @@ function (pb::_RecordedPullback)(dy)
     if pb.used
         if _can_reverse_again(prep.plan)
             restore_ptrs!(prep.tape, pb.ptrs)
-            zero_shadow!(prep.shadows)
+            zero_shadow!(pb.shadows)
         else
-            isequal(_record!(prep, f, args...), pb.y) || throw(ArgumentError(
+            y, pb.shadows = _record!(prep, f, args...)
+            isequal(y, pb.y) || throw(ArgumentError(
                 "IRDiff: this pullback of `$f` cannot be applied again. The function does not return the same value \
                 when it runs another time: it modifies its arguments, or depends on a state."))
         end
@@ -374,6 +377,6 @@ function (pb::_RecordedPullback)(dy)
     pb.used = true
     rev = prep.plan.rev_mc
     dret = _fit_dret(rev, _resolve_dret(prep.plan, pb.y, ChainRulesCore.unthunk(dy)))
-    grads = _call_ad(rev, prep.tape, dret, f, args..., prep.shadows...)
-    return map(_to_cr_tangent, map(_extract_arg_grad, grads, prep.shadows, (f, args...)))
+    grads = _call_ad(rev, prep.tape, dret, f, args..., pb.shadows...)
+    return map(_to_cr_tangent, map(_extract_arg_grad, grads, pb.shadows, (f, args...)))
 end

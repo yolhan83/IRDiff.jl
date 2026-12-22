@@ -18,6 +18,11 @@
 @inline _is_memoryref_type(T::TypeRef)::Bool = T.type isa Type && T.type <: Core.MemoryRef
 
 const _NormArray = Union{Array{Float32},Array{Float64}}
+# Views by ranges: no element is seen twice
+const _NormView{T} = SubArray{T,N,<:Array{T},<:Tuple{Vararg{Base.RangeIndex}}} where {N}
+const _NormSource = Union{_NormArray,_NormView{Float32},_NormView{Float64}}
+_is_float_sum(T::TypeRef)::Bool = T.type <:
+                                  Union{Tuple{_NormSource},Tuple{typeof(abs2),_NormSource}}
 
 """
     has_primitive_rule(f, argtypes)::Bool
@@ -67,7 +72,7 @@ function _accepts(::typeof(similar), ts::TypeList)
 end
 function _accepts(::typeof(sum), ts::TypeList)
     return length(ts) == 1 && _is_array_type(ts[1]) ||
-           length(ts) == 2 && ts[1].type === typeof(abs2) && ts[2].type <: _NormArray
+           length(ts) == 2 && ts[1].type === typeof(abs2) && ts[2].type <: _NormSource
 end
 function _accepts(
         ::Union{typeof(copy),typeof(Base.maximum),typeof(Base.minimum)}, ts::TypeList)
@@ -155,8 +160,8 @@ end
 
 for f in _SCALAR_UNARY_FUNCS
     if f in _SCALAR_SINGULAR_UNARY_FUNCS
-        @eval @inline prim_unary_rev(::typeof($f), x, dy) = ifelse(
-            _is_zero_deriv(dy), zero(float(x)) * dy, conj(scalar_deriv($f, x)) * dy)
+        @eval @inline prim_unary_rev(::typeof($f), x, dy) = _singular_product(
+            conj(scalar_deriv($f, x)), dy)
     else
         @eval @inline prim_unary_rev(::typeof($f), x, dy) = conj(scalar_deriv($f, x)) * dy
     end

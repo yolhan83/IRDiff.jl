@@ -49,11 +49,46 @@ end
     "provided and no default seed exists for that type. Provide an explicit output cotangent " *
     "(e.g. via `pullback`/`value_and_pullback`) or define a rule for this function."))
 
+# Before the forward pass: the shadows of this run, set to zero. They are those of the preparation, unless it was made for a
+# value of another size, or that shares its memory otherwise (see `_fits`). Nothing is compiled.
+@inline function _start_shadows!(prep::ADPrep, args::Vararg{Any,N}) where {N}
+    shadows = _all_fit(prep.shadows, args) ? prep.shadows : _other_shadows!(prep, args)
+    zero_shadow!(shadows)
+    return shadows
+end
+@inline _all_fit(::Tuple{}, ::Tuple{}) = true
+@inline _all_fit(shadows::Tuple, args::Tuple) = _fits(shadows[1], args[1]) &&
+                                                _all_fit(
+    Base.tail(shadows), Base.tail(args))
+_ER.inactive(::typeof(_fits), args...) = nothing
+
+@noinline function _other_shadows!(prep::ADPrep{P,S}, args::Tuple)::S where {P,S}
+    return map(_renewed_shadow, prep.shadows, args, prep.plan.activities)
+end
+function _renewed_shadow(sh::S, x, act::ActivityKind) where {S}
+    _fits(sh, x) && return sh
+    new = _new_shadow(sh, x, act)
+    new isa S || throw(ArgumentError(
+        "IRDiff reverse mode: the preparation was made for another argument than this $(typeof(x)). " *
+        "Prepare the derivative again."))
+    return new
+end
+_new_shadow(sh, x, act::ActivityKind) = _make_arg_shadow(x, act)
+# In place: the next calls with this size do not allocate
+function _new_shadow(sh::Vector{T}, x::Vector{T}, act::ActivityKind) where {T}
+    return _holds_only_numbers(T) ? resize!(sh, length(x)) : _make_arg_shadow(x, act)
+end
+# Often the next column of the same matrix, whose shadow need not be allocated again
+function _new_shadow(sh::SubArray, x::SubArray, act::ActivityKind)
+    p = parent(sh)
+    return _fits(p, parent(x)) ? view(p, parentindices(x)...) : _make_arg_shadow(x, act)
+end
+
 """
     execute_ad!(prep::ADPrep, dret_in, f, args...)
 
 Execute forward and reverse AD passes on `prep` with zero heap allocations.
-Returns `(y, grads, prep.shadows)`.
+Returns `(y, grads, shadows)`.
 """
 @inline function execute_ad!(prep::ADPrep, dret_in, f::F, args::Vararg{Any,N}) where {F,N}
     return _execute_ad!(prep.plan.fwds_mc, prep, dret_in, f, args...)
@@ -62,24 +97,24 @@ end
 @inline function _execute_ad!(
         fw, prep::ADPrep, dret_in, f::F, args::Vararg{Any,N}) where {F,N}
     reset!(prep.tape)
-    zero_shadow!(prep.shadows)
-    y = _call_ad(fw, prep.tape, f, args..., prep.shadows...)
+    shadows = _start_shadows!(prep, f, args...)
+    y = _call_ad(fw, prep.tape, f, args..., shadows...)
     dret = _resolve_dret(prep.plan, y, dret_in)
     rev = prep.plan.rev_mc
-    grads = _call_ad(rev, prep.tape, _fit_dret(rev, dret), f, args..., prep.shadows...)
-    return (y, grads, prep.shadows)
+    grads = _call_ad(rev, prep.tape, _fit_dret(rev, dret), f, args..., shadows...)
+    return (y, grads, shadows)
 end
 
 @inline function execute_inplace_ad!(
         prep::ADPrep, dy, f!::F, y, args::Vararg{Any,N}) where {F,N}
     reset!(prep.tape)
-    zero_shadow!(prep.shadows)
-    _call_ad(prep.plan.fwds_mc, prep.tape, f!, y, args..., prep.shadows...)
-    accumulate_natural!(prep.shadows[2], dy)
+    shadows = _start_shadows!(prep, f!, y, args...)
+    _call_ad(prep.plan.fwds_mc, prep.tape, f!, y, args..., shadows...)
+    accumulate_natural!(shadows[2], dy)
     rev = prep.plan.rev_mc
     grads = _call_ad(
-        rev, prep.tape, _fit_dret(rev, nothing), f!, y, args..., prep.shadows...)
-    return (y, grads, prep.shadows)
+        rev, prep.tape, _fit_dret(rev, nothing), f!, y, args..., shadows...)
+    return (y, grads, shadows)
 end
 
 @inline _extract_arg_grad(::Nothing, ::Nothing, x) = zero_rgrad(Core.Typeof(x))
@@ -143,17 +178,18 @@ end
 
 @inline function _multi_rev_step!(
         prep::ADPrep,
+        shadows::Tuple,
         ptrs::Tuple,
         dy_b,
         f::F,
         args::Tuple
 ) where {F}
     restore_ptrs!(prep.tape, ptrs)
-    zero_shadow!(prep.shadows)
+    zero_shadow!(shadows)
     rev = prep.plan.rev_mc
     grads_b = _call_ad(
-        rev, prep.tape, _fit_dret(rev, _structural(dy_b)), f, args..., prep.shadows...)
-    return (grads_b, make_shadow_copy(prep.shadows))
+        rev, prep.tape, _fit_dret(rev, _structural(dy_b)), f, args..., shadows...)
+    return (grads_b, make_shadow_copy(shadows))
 end
 
 @inline function _multi_full_step!(
@@ -182,10 +218,11 @@ end
     B == 0 && return (f(args...), ())
     if _can_reverse_again(prep.plan)
         reset!(prep.tape)
-        zero_shadow!(prep.shadows)
-        y = _call_ad(prep.plan.fwds_mc, prep.tape, f, args..., prep.shadows...)
+        shadows = _start_shadows!(prep, f, args...)
+        y = _call_ad(prep.plan.fwds_mc, prep.tape, f, args..., shadows...)
         ptrs = checkpoint_ptrs(prep.tape)
-        results = ntuple(b -> _multi_rev_step!(prep, ptrs, dys[b], f, args), Val(B))
+        results = ntuple(
+            b -> _multi_rev_step!(prep, shadows, ptrs, dys[b], f, args), Val(B))
         return (y, results)
     else
         res1 = execute_ad!(prep, dys[1], f, args...)

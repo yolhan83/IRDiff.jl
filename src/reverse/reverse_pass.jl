@@ -642,7 +642,7 @@ function _reverse_primitive!(
         _run!(s,
             Expr(:call, prim_sum_rev!, _raw(get_shadow(s, args[1])),
                 _raw(resolve_val(s, args[1])), _raw(d)))
-    elseif _call_types(s, args).type <: Tuple{typeof(abs2),_NormArray}
+    elseif _call_types(s, args).type <: Tuple{typeof(abs2),_NormSource}
         dx = get_shadow(s, args[2])
         _raw(dx) === nothing || _run!(s,
             Expr(:call, _sum_abs2_rev!, _raw(dx), _raw(resolve_val(s, args[2])), _raw(d)))

@@ -434,7 +434,8 @@ end
     for blocks in (xs, map(-, xs), xs)
         @test IRDiff.gradient(p, weighted, blocks) ≈ 2 .* blocks
     end
-    @test_throws DimensionMismatch IRDiff.gradient(p, weighted, reverse(xs))
+    # Blocks of other sizes than those of the preparation
+    @test IRDiff.gradient(p, weighted, reverse(xs)) ≈ 2 .* reverse(xs)
     @test IRDiff.gradient(weighted, reverse(xs)) ≈ 2 .* reverse(xs)
     middle(q) = sum(abs2, mapslices(s -> sin.(s), q; dims = [1, 3]))
     for f in (traces, expdiags, middle), b in (R, F)

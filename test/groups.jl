@@ -7,14 +7,13 @@
 #     julia --project=test test/runtests.jl main             `modules` alone
 #     julia --project=test test/runtests.jl juliac           the `juliac` binaries (`juliac.jl`, slow)
 const GROUPS = [
-    ["modules", "regions.jl", "static.jl", "aqua.jl", "silent.jl"],
+    ["modules", "solve.jl", "regions.jl", "static.jl", "aqua.jl", "silent.jl"],
     ["containers.jl"],
     ["matrix.jl", "closure_stability.jl", "static_prep.jl"],
     ["structured.jl", "sparse.jl", "reverse.jl"],
     ["second_order.jl", "forward.jl"],
     ["forward_batch.jl", "dict_bigfloat.jl"],
-    ["solve.jl", "overwritten_constants.jl", "audit_regressions.jl",
-        "contracts.jl"]]
+    ["overwritten_constants.jl", "audit_regressions.jl", "contracts.jl"]]
 
 const FILES = [t for g in GROUPS for t in g if t != "modules"]
 

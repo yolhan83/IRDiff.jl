@@ -380,8 +380,10 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
             c = DI.Constant(eltype(x)(1.5))
             p = DI.prepare_gradient(loss, b, x, c)
             check_gradient(p, b, x, c)
-            @test_throws DimensionMismatch DI.gradient(
-                loss, p, b, similar(x, size(x) .+ 1), c)
+            # Another size, then again that of the preparation
+            z = fill!(similar(x, size(x) .+ 1), 2)
+            @test DI.gradient(loss, p, b, z, c) ≈ (2 * DI.unwrap(c)) .* z
+            check_gradient(p, b, x, c)
         end
         # A call that throws leaves no seed set for the next one
         thrower(x) = (x[1] > 100 && error("boom"); sum(abs2, x))
@@ -389,6 +391,12 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
         @test_throws ErrorException DI.gradient(
             thrower, p, chunk4_backend, [101.0, 2.0, 3.0])
         @test DI.gradient(thrower, p, chunk4_backend, [1.0, 2.0, 3.0]) == [2.0, 4.0, 6.0]
+        # Also when it has another size
+        for z in ([101.0], [101.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+            @test_throws ErrorException DI.gradient(thrower, p, chunk4_backend, z)
+            @test DI.gradient(thrower, p, chunk4_backend, [1.0, 2.0, 3.0]) ==
+                  [2.0, 4.0, 6.0]
+        end
         # Second order with this gradient inside: forward over forward goes through it
         h(x) = sum(abs2, sin.(x) .* x) + x[1] * x[2]^2
         xh = [0.3, -1.2, 0.8, 1.5, -0.4]

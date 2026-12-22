@@ -295,6 +295,65 @@ union_reduction(x) = sum(x^i for i in 1:3) + evalpoly(x, (1, 2, 3)) + tanpi(x)
     end
 end
 
+# One function that adds a term per function of `fs`: compiling one Hessian per function takes minutes. `term(f, i)` is
+# the expression of the term, which only reads `x[i]` and the weight `x[end]`: the diagonal has one second derivative each.
+function sum_of_terms(term, fs)
+    @eval x -> $(Expr(:call, :+, (term(f, i) for (i, f) in enumerate(fs))...))
+end
+
+# A zero first derivative may have a derivative that is not zero: the guard against `Inf * 0` must not drop it
+@testset "Zero derivatives that vary" begin
+    even = [log1p, z -> sqrt(1 + z), z -> cbrt(1 + z), z -> inv(1 + z),
+        z -> log(1 + z), z -> log2(1 + z), z -> log10(1 + z), asin, z -> acos(z / 2),
+        z -> acosh(2 + z), atanh, sin, tanh, expm1]
+    n = length(even)
+    # f'(0) * 2, by a finite difference that only reads `f`
+    d = [(f(1e-6) - f(0.0)) / 1e-6 for f in even]
+    expected = [i == j <= n ? 2d[i] : 0.0 for i in 1:(n + 1), j in 1:(n + 1)]
+    x = [zeros(n); 1.0]
+    scalars = sum_of_terms((f, i) -> :($f(x[$i]^2) * x[end]), even)
+    reductions = sum_of_terms((f, i) -> :(sum(z -> $f(z^2), x[($i):($i)])), even)
+    broadcasts = sum_of_terms((f, i) -> :(sum($f.(x[($i):($i)] .^ 2))), even)
+    pairs = [(log, inv), (sqrt, z -> inv(2sqrt(z))), (sin, cos),
+        (tanh, z -> 1 - tanh(z)^2), (inv, z -> -inv(z)^2)]
+    m = length(pairs)
+    # The cotangent of each `f(x[i])` is `x[end]`, zero here
+    weighted = sum_of_terms((f, i) -> :($f(x[$i]) * x[end]), first.(pairs))
+    border = [df(2.0) for (_, df) in pairs]
+    @testset "$name" for (name, b) in BACKENDS
+        for g in (scalars, reductions, broadcasts)
+            @test DI.hessian(g, b, x)≈expected rtol=1e-5
+        end
+        @test DI.hessian(weighted, b, [fill(2.0, m); 0.0]) ≈
+              [zeros(m, m) border; border' 0]
+    end
+    # The guard still holds where the derivative is infinite
+    @test DI.gradient(x -> sqrt(x[1]) * x[2], R, [0.0, 0.0]) == [0, 0]
+    @test DI.gradient(x -> sqrt(x[1]) * 0 + x[1], F, [0.0]) isa Vector{Float64}
+    @test DI.derivative(x -> sqrt(zero(x) * x), F, 1.0) == 0
+end
+
+@testset "Second derivatives of the elementary functions" begin
+    fs = collect(IRDiff._SCALAR_UNARY_FUNCS)
+    n = length(fs)
+    g = sum_of_terms((f, i) -> :($f(x[$i]) * x[end]), fs)
+    for T in (Float32, Float64)
+        x = [f === acosh ? T(1.3) : T(0.3) for f in fs]
+        # ForwardDiff has no rule for `tanpi`
+        d2 = map(fs, x) do f, z
+            same = f === tanpi ? t -> sinpi(t) / cospi(t) : f
+            ForwardDiff.derivative(t -> ForwardDiff.derivative(same, t), z)
+        end
+        for b in (SecondOrder(F, R), SecondOrder(F, F))
+            H = DI.hessian(g, b, [x; T(2)])
+            @test eltype(H) == T
+            for i in 1:n
+                @test H[i, i] ≈ 2d2[i]
+            end
+        end
+    end
+end
+
 import DifferentiationInterfaceTest as DIT
 @testset "DifferentiationInterfaceTest, second order" begin
     DIT.test_differentiation([R, SecondOrder(R, F)], DIT.default_scenarios();

@@ -14,7 +14,7 @@ for f in _SCALAR_UNARY_FUNCS
     if f in _SCALAR_SINGULAR_UNARY_FUNCS
         @eval @inline function jvp(::typeof($f), xs::Tuple{Number}, dxs::Tuple)
             y, J = value_and_deriv($f, xs[1])
-            return (y, _tscale_singular(J, dxs[1], y))
+            return (y, _tscale_singular(J, dxs[1]))
         end
     else
         @eval @inline function jvp(::typeof($f), xs::Tuple{Number}, dxs::Tuple)

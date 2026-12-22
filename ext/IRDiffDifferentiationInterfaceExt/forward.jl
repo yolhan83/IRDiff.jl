@@ -79,6 +79,11 @@ function _gradient_seeds(::DI.BatchSizeSettings{B}, x) where {B}
     ntuple(_ -> zeros(eltype(x), size(x)), Val(B))
 end
 
+# For a call with another size than that of the preparation, which keeps its own
+@noinline function _other_seeds(seeds::NTuple{B,A}, x)::NTuple{B,A} where {B,A}
+    return ntuple(_ -> zeros(eltype(x), size(x)), Val(B))
+end
+
 function _set_seeds!(seeds::NTuple{B}, offset::Int, v) where {B}
     for i in 1:min(B, length(first(seeds)) - offset)
         seeds[i][offset + i] = v
@@ -100,13 +105,13 @@ function _forward_gradient(
         f::F, dest, prep::IRDiffForwardGradientPrep,
         backend, x, ctx, ::Val{need_value} = Val(true)) where {F,need_value}
     DI.check_prep(f, prep, backend, x, ctx...)
-    seeds = prep.seeds
-    axes(first(seeds)) == axes(x) || throw(DimensionMismatch("input size changed"))
     # Seeds left by a call that threw
     if prep.pending[] >= 0
-        _set_seeds!(seeds, prep.pending[], zero(eltype(x)))
+        _set_seeds!(prep.seeds, prep.pending[], zero(eltype(x)))
         prep.pending[] = -1
     end
+    seeds = axes(first(prep.seeds)) == axes(x) ? prep.seeds :
+            _other_seeds(prep.seeds, x)
     dest === nothing || axes(dest) == axes(x) || throw(DimensionMismatch("gradient size"))
     if isempty(x)
         y = f(x, _unwrap_contexts(ctx...)...)

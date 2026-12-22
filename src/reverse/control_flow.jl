@@ -56,7 +56,7 @@ function _augment_control_flow!(r::_FwdRegion, idx::Int, op::IfOp, typ::TypeRef)
     (; ctx, b, am, block) = r
     cond = resolve_val(am, Operand(op.condition))
     record = r.record && !_is_inactive_if(ctx, idx, op)
-    if record && !(_raw(cond) isa Bool) &&
+    if record && !(_raw(cond) isa Bool) && !_is_known!(ctx, Operand(op.condition)) &&
        !(op.condition isa SSAValue && haskey(ctx.remat_ops, _id(Operand(op.condition))))
         slot = add_slot!(b.tape_layout, TypeRef(Bool), :cond)
         ctx.cond_slots[idx] = slot
@@ -128,12 +128,14 @@ function _augment_control_flow!(r::_FwdRegion, idx::Int, op::ForOp, typ::TypeRef
     n_iter = emit!(b, block,
         Expr(:call, GlobalRef(IRDiff, :_for_n_iter), _raw(lo), _raw(hi), _raw(st)),
         TypeRef(Int))
-    # A literal bound or step is not recorded. The compiler then knows the step of the reverse loop: without it, the
+    # A bound or a step known from the arguments is not recorded. The compiler then knows the step of the reverse loop: without it, the
     # entries that two iterations share go through memory.
-    counter!(literal) = literal ? 0 : add_slot!(b.tape_layout, TypeRef(Int), :counter)
-    lo_slot = counter!(op.lower isa Int)
-    n_slot = counter!(op.lower isa Int && op.upper isa Int && op.step isa Int)
-    st_slot = counter!(op.step isa Int)
+    lo_known, hi_known, st_known = _is_known!(ctx, Operand(op.lower)),
+    _is_known!(ctx, Operand(op.upper)), _is_known!(ctx, Operand(op.step))
+    counter!(known) = known ? 0 : add_slot!(b.tape_layout, TypeRef(Int), :counter)
+    lo_slot = counter!(lo_known)
+    n_slot = counter!(lo_known && hi_known && st_known)
+    st_slot = counter!(st_known)
     ctx.for_slots[idx] = (lo_slot, n_slot, st_slot)
     if r.record
         for (slot, v) in ((lo_slot, lo), (n_slot, Operand(n_iter)), (st_slot, st))
@@ -510,21 +512,27 @@ function _emit_reverse_loop!(r::_RevRegion, c::_CarriedAdjoints, body::_RevRegio
     return nothing
 end
 
+# See `_is_known!`
+function _known_bound!(r::_RevRegion, v::Operand)::Union{Int,SSAValue,Argument}
+    return _raw(_remat_val!(r.ctx, r.b, r.block, r.am, v, _RematLoads()))
+end
+
 function _reverse_control_flow!(r::_RevRegion, idx::Int, op::ForOp, ::TypeRef,
         projections::Dict{Int,Vector{Tuple{Int,Int}}})
     (; ctx, b, block) = r
     lo_slot, n_slot, st_slot = ctx.for_slots[idx]
-    st = st_slot == 0 ? op.step::Int : _pop_int!(r, st_slot)
+    st = st_slot == 0 ? _known_bound!(r, Operand(op.step)) : _pop_int!(r, st_slot)
     n_iter = n_slot == 0 ?
              emit!(b, block,
-        Expr(:call, GlobalRef(IRDiff, :_for_n_iter), op.lower, op.upper, op.step),
+        Expr(:call, GlobalRef(IRDiff, :_for_n_iter), _known_bound!(r, Operand(op.lower)),
+            _known_bound!(r, Operand(op.upper)), st),
         TypeRef(Int)) : _pop_int!(r, n_slot)
-    lo = lo_slot == 0 ? op.lower::Int : _pop_int!(r, lo_slot)
+    lo = lo_slot == 0 ? _known_bound!(r, Operand(op.lower)) : _pop_int!(r, lo_slot)
 
     seeds = _output_adjoints(r, idx, length(ctx.index.loops[idx]), projections)
     c = _carried_adjoints!(r, idx, seeds, op.body)
     if _can_replay(ctx, op)
-        _reverse_replayed_loop!(r, idx, op, c, lo, n_iter, st)
+        _reverse_replayed_loop!(r, idx, op, c, Operand(lo), n_iter, Operand(st))
         return nothing
     end
     args = _loop_variables!(b, c.types)

@@ -535,17 +535,19 @@ struct CompiledADPlan{F,R,TL,Act<:Tuple} <: AbstractReverseADPlan
     has_overwrites::Bool
 end
 
+# Never modified: the constant fields are read once. Not a plain `struct`, which would be copied where a derivative of
+# higher order passes it to generated code (Hessians of small arrays took twice as long).
 """
     ADPrep{P<:AbstractReverseADPlan, S, T, InPlace}
 
-Mutable preparation object holding preallocated shadows and a reusable `Tape`. `InPlace` tells whether it is for a
+Preparation object holding preallocated shadows and a reusable `Tape`. `InPlace` tells whether it is for a
 function `f!(y, x)`. An execution uses the shadows and the tape until it returns: a preparation belongs to one task, and
 the differentiated function must not run the same preparation again (reentrancy). This is not checked.
 """
 mutable struct ADPrep{P<:AbstractReverseADPlan,S,T,InPlace}
-    plan::P
-    shadows::S
-    tape::T
+    const plan::P
+    const shadows::S
+    const tape::T
 end
 function ADPrep(plan::P, shadows::S, tape::T,
         ::Val{I} = Val(false)) where {

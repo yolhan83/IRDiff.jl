@@ -124,8 +124,7 @@ end
                 ck_sym = Symbol(:d_, nid, :_1)
                 if is_sing
                     push!(rev_stmts,
-                        :($ck_sym = ifelse(_is_zero_deriv($dsym),
-                            zero(float($(cvals[1]))) * $dsym, conj($dfsym) * $dsym)))
+                        :($ck_sym = _singular_product(conj($dfsym), $dsym)))
                 else
                     push!(rev_stmts, :($ck_sym = conj($dfsym) * $dsym))
                 end

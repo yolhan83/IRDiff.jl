@@ -286,6 +286,9 @@ primitives, array ops), SROA, ADCE, and LLVM codegen -> zero allocations and nat
 """
 # `@inbounds`, kept from the original code
 const _IR_FLAG_INBOUNDS = UInt32(CC.IR_FLAG_INBOUNDS)
+# No effect, no exception, and an end: a statement whose result is not used can be removed
+const _IR_FLAGS_DISCARDABLE = UInt32(
+    CC.IR_FLAG_EFFECT_FREE | CC.IR_FLAG_NOTHROW | CC.IR_FLAG_TERMINATES)
 _inbounds_flag(inst) = (inst[:flag]::UInt32) & _IR_FLAG_INBOUNDS
 
 function make_misty_closure(
@@ -494,6 +497,5 @@ end
 
 # Speculation also requires a separate proof of memory independence.
 function _pure_terminating(inst::Instruction)
-    required = CC.IR_FLAG_EFFECT_FREE | CC.IR_FLAG_NOTHROW | CC.IR_FLAG_TERMINATES
-    return (inst[:flag]::UInt32 & required) == required
+    return (inst[:flag]::UInt32 & _IR_FLAGS_DISCARDABLE) == _IR_FLAGS_DISCARDABLE
 end

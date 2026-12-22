@@ -476,3 +476,102 @@ end
 end
 
 end # module
+
+module TangentSums
+using IRDiff, LinearAlgebra, Test
+import DifferentiationInterface as DI
+const F, R = AutoIRDiffForward(), AutoIRDiff()
+
+function rosenbrock(x)
+    s = zero(eltype(x))
+    for i in 1:(length(x) - 1)
+        s += 100 * (x[i + 1] - x[i]^2)^2 + (1 - x[i])^2
+    end
+    return s
+end
+function two_terms(x)
+    s = one(eltype(x))
+    for i in eachindex(x)
+        s = (s - x[i]^2) + tanh(x[i])
+    end
+    return s
+end
+# The sum is also read by the terms: their order matters
+function feedback(x)
+    s = zero(eltype(x))
+    for v in x
+        s += v * s / 100 + v
+    end
+    return s
+end
+function minus_sum(x)
+    s = zero(eltype(x))
+    for v in x
+        s = v^2 - s
+    end
+    return s
+end
+function nested(x)
+    s = zero(eltype(x))
+    for v in x, w in x
+        s += v^2 * w
+    end
+    return s
+end
+
+# The tangents of a sum are added in any order. The value keeps the order of the program, to the last bit.
+@testset "Sums of tangents in loops: $T" for T in (Float16, Float32, Float64)
+    x, v = T.(cos.(1:67) ./ 2), T.(sin.(3 .* (1:67)))
+    h = big"1e-20"
+    for f in (rosenbrock, two_terms, feedback, minus_sum, nested)
+        d = T((f(big.(x) + h * big.(v)) - f(big.(x) - h * big.(v))) / 2h)
+        # Rounding of a sum: relative to its terms, which may cancel each other
+        tol = 2000 * eps(T) * (1 + maximum(abs, x)^2)
+        y, (dy,) = DI.value_and_pushforward(f, F, x, (v,))
+        @test y === f(x)
+        @test dy isa T && isapprox(dy, d; atol = tol * (1 + abs(d)))
+        @test isapprox(DI.pushforward(f, F, x, (v,))[1], d; atol = tol * (1 + abs(d)))
+        for bad in (T(NaN), T(Inf), -T(Inf))
+            z = copy(x)
+            z[7] = bad
+            @test DI.value_and_pushforward(f, F, z, (v,))[1] === f(z)
+            @test !isfinite(DI.pushforward(f, F, z, (v,))[1])
+            w = copy(v)
+            w[7] = bad
+            @test !isfinite(DI.pushforward(f, F, x, (w,))[1])
+        end
+        T === Float64 || continue
+        H = DI.hessian(f, DI.SecondOrder(F, R), x)
+        @test DI.hessian(f, DI.SecondOrder(F, F), x) ≈ H
+        @test DI.hessian(f, DI.SecondOrder(R, F), x) ≈ H
+    end
+end
+
+@noinline product(a, b) = a * sin(b)
+@noinline checked(x, i) = x[i]^2
+@noinline swap(a, b) = (b, a)
+function calls(x)
+    s = zero(eltype(x))
+    for i in 1:(length(x) - 1)
+        a, b = swap(x[i], x[i + 1])
+        s += product(a, b) + checked(x, i)
+    end
+    return s
+end
+inbounds_call(x) = @inbounds checked(x, 4)
+
+# The derivative of a short function is copied where it is called
+@testset "Short derivatives copied into the caller" begin
+    x = [0.3, 1.2, -0.7]
+    g = [2x[1] + x[2] * cos(x[1]), sin(x[1]) + 2x[2] + x[3] * cos(x[2]), sin(x[2])]
+    H = [2-x[2] * sin(x[1]) cos(x[1]) 0; cos(x[1]) 2-x[3] * sin(x[2]) cos(x[2]);
+         0 cos(x[2]) 0]
+    @test DI.gradient(calls, F, x) ≈ g
+    @test DI.gradient(calls, R, x) ≈ g
+    for b in (DI.SecondOrder(F, R), DI.SecondOrder(F, F), DI.SecondOrder(R, F))
+        @test DI.hessian(calls, b, x) ≈ H
+    end
+    # `@inbounds` does not reach the code of a function that is not inlined
+    @test_throws BoundsError DI.pushforward(inbounds_call, F, x, (x,))
+end
+end # module

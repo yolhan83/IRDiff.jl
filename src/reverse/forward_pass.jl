@@ -81,6 +81,7 @@ _needs_tbr_push(s::_FwdStmt) = s.record && _needs_tbr_push(s.ctx, s.idx, s.typ, 
 # On the tape if the reverse pass reads it
 function _record_value!(s::_FwdStmt)
     _needs_tbr_push(s) || return nothing
+    _is_known!(s.ctx, Operand(SSAValue(s.idx))) && return nothing
     slot, et = _ensure_tbr_slot!(s.ctx, s.b, s.idx, s.typ)
     emit_push!(s, slot, et, s.am.val_map[SSAValue(s.idx)])
     return nothing
@@ -778,7 +779,9 @@ function _augment_primal!(s::_FwdStmt, call::CallParts, types::TypeRef, kind::Sy
     else
         _primal_call(s, call)
     end
-    val = emit!(s, primal, s.typ)
+    # A sum of numbers never fails: a gradient that does not need its value can skip it
+    total = fn.f === Base.sum && _is_float_sum(types)
+    val = emit!(s, primal, s.typ, total ? _IR_FLAGS_DISCARDABLE : UInt32(0))
     _set_value!(s, val)
     if dest > 0
         _share_destination_shadow!(s, args[dest])

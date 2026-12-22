@@ -203,6 +203,11 @@ function _forward_intrinsic!(c::_FwdCall)
         _forward_pointerset!(c)
     elseif c.ct.type === Nothing || c.fn in _ZERO_INTRINSICS
         _primal!(c)
+    elseif c.idx in c.b.sums && !any(_is_nothing, c.ds)
+        _primal!(c)
+        d = _emit!(c, Expr(:call, c.fn.f, _raws(c.ds)...), c.typ)
+        push!(c.b.tangent_sums, _id(Operand(d)))
+        _set_tangent!(c, d)
     elseif rule.f !== nothing
         _emit_rule!(c, jvp, jvp_batch, Operand[], Operand[Operand(rule.f)])
     elseif c.fn in _LINEAR_INTRINSICS
@@ -583,8 +588,40 @@ function _active_mask(df::Operand, ds::Vector{Operand})
         !_is_nothing(df), (!_is_nothing(d) for d in ds)...)
 end
 
+# Julia does not inline the call of a closure that is a constant of the code. A short derivative without branches nor
+# loops, like that of the reverse rule of `sin`, is copied into the caller: a call per number costs more than its work,
+# and hides from the compiler what the caller could share or drop.
+const _MAX_SPLICED = 16
+function _splice_plan!(
+        c::_FwdCall, plan::FuncRef, args::Vector{Operand})::Union{Nothing,SSAValue}
+    b = c.b
+    # `@inbounds` around the call must not reach the code of the function
+    inst = IRStructurizer.def(b.index.defs, SSAValue(c.idx))
+    inst isa Instruction && _inbounds_flag(inst) == 0 || return nothing
+    entry = closure_source(getfield(plan.f::_ForwardClosure, :oc)::Core.OpaqueClosure).entry
+    t = terminator(entry)
+    t isa ReturnNode && isdefined(t, :val) && t.val isa SSAValue || return nothing
+    length(entry.body) <= _MAX_SPLICED || return nothing
+    all(i -> _statement(i) isa Expr, instructions(entry)) || return nothing
+    e = FwdEnv()
+    # The first argument of the closure is its environment, which is empty
+    for (k, v) in enumerate(args)
+        e.vals[Argument(k + 1)] = v
+    end
+    for i in instructions(entry)
+        y = _emit!(b, c.block, _remap_expr(e, _statement(i)::Expr), _result_type(i))
+        c.block.body.flags[end] |= i[:flag]::UInt32
+        e.vals[SSAValue(i.ssa_idx)] = Operand(y)
+    end
+    return _raw(_val(e, Operand(t.val)))::SSAValue
+end
+
 function _call_plan!(c::_FwdCall, plan::FuncRef, precision::Operand, df::Operand,
         ds::Vector{Operand})
+    if _is_nothing(precision) && plan.f isa _ForwardClosure
+        y = _splice_plan!(c, plan, Operand[c.f, c.vals..., df, ds...])
+        y === nothing || return _unpack_result!(c, y)
+    end
     call = _child_call(
         _is_nothing(precision) ? nothing : _with_precision, _raw(precision),
         plan.f, _raw(c.f), _raws(c.vals)..., _raw(df), _raws(ds)...)

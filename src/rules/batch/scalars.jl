@@ -32,12 +32,9 @@
 @inline _btas_type(y, dy::TangentBatch{B}) where {B} = TangentBatch(
     ntuple(i -> convert(typeof(y), @inbounds(dy.vals[i])), Val(B)))
 
-@inline _btscale_singular(J, ::Nothing, y) = nothing
-@inline _btscale_singular(J, dx::TangentBatch{B}, y) where {B} = TangentBatch(
-    ntuple(Val(B)) do i
-    d = @inbounds dx.vals[i]
-    ifelse(_is_zero_deriv(d), zero(y) * d, J * d)
-end)
+@inline _btscale_singular(J, ::Nothing) = nothing
+@inline _btscale_singular(J, dx::TangentBatch{B}) where {B} = TangentBatch(
+    ntuple(i -> _singular_product(J, @inbounds(dx.vals[i])), Val(B)))
 
 @inline function _btz(::Val{B}, ::Nothing, y) where {B}
     z = zero(y)
@@ -72,7 +69,7 @@ for f in _SCALAR_UNARY_FUNCS
         @eval @inline function jvp_batch(
                 ::Val{B}, ::typeof($f), xs::Tuple{Number}, dxs::Tuple) where {B}
             y, J = value_and_deriv($f, xs[1])
-            return (y, _btscale_singular(J, dxs[1], y))
+            return (y, _btscale_singular(J, dxs[1]))
         end
     else
         @eval @inline function jvp_batch(

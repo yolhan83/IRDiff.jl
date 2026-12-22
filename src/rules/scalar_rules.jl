@@ -36,9 +36,16 @@
 # Extended in `arrays/scalar_dual.jl` for `_ScalarDual` (supports nested duals cleanly).
 @inline _dual_primal(x) = x
 @inline _is_zero_deriv(x) = iszero(x)
+@inline _is_finite_deriv(x) = isfinite(x)
 
-@inline _tscale_singular(J, ::Nothing, y) = nothing
-@inline _tscale_singular(J, dx, y) = ifelse(_is_zero_deriv(dx), zero(y) * dx, J * dx)
+# `J * d`, where the derivative `J` may be infinite: a zero tangent stays zero instead of becoming `Inf * 0`.
+# The product must be kept when `J` is finite, even if `d` is zero: a second differentiation of this code needs its
+# derivative with respect to `d`, which is `J` and not zero (`log1p(x^2)` at 0).
+@inline _singular_product(J, d) = ifelse(
+    _is_zero_deriv(d) & !_is_finite_deriv(J), zero(J) * d, J * d)
+
+@inline _tscale_singular(J, ::Nothing) = nothing
+@inline _tscale_singular(J, dx) = _singular_product(J, dx)
 
 # Type- and precision-preserving real floating constant (works for Float16/32/64, BigFloat,
 # Complex, Int, _ScalarDual, and ForwardDiff.Dual without recursion or Float64 truncation).
@@ -59,7 +66,7 @@ const _SCALAR_UNARY_FUNCS = (
 )
 
 # Functions whose derivative can be Inf/NaN at a domain boundary: guard zero tangents/cotangents
-# with `ifelse(_is_zero_deriv(...), zero(...), ...)` while smooth functions emit plain products.
+# with `_singular_product` while smooth functions emit plain products.
 const _SCALAR_SINGULAR_UNARY_FUNCS = (
     sqrt, cbrt, inv,
     log, log2, log10, log1p,

@@ -128,6 +128,9 @@ DI.gradient(with_ref, AutoIRDiff(), [1.0, 2.0])
 
 - **A branch point** gives the derivative of the taken side, or zero, even where the function is smooth. Rewrite the
   function branch-free or provide a rule if another convention is needed.
+- **Rounding of derivatives.** In a loop such as `s += f(x[i])`, forward mode may add the tangents in any order, which
+  lets the compiler process several terms at a time. The last digits of the derivative can differ from a sum in the
+  order of the program. The value of the function keeps its order, and `NaN` and infinite values still propagate.
 - **A function that modifies its argument** is evaluated once per pass. Forward mode makes several for a gradient, each on
   the already modified argument. Copy the argument inside the function.
 - **The same buffer given twice**, as two constant arguments or in two fields of a captured object: an active value written

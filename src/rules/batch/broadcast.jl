@@ -91,6 +91,12 @@ Base.@propagate_inbounds Base.getindex(
 a::_BatchBroadcastArray{B,T,1}, i::Int) where {B,T} = ntuple(
     b -> @inbounds(a.arrays[b][i]), Val(B))
 
+# No memory to report: a destination that may share memory with a lane is compared with it before the lanes are wrapped
+# (`_unalias_batch_op`), the others are new. A second copy here would be wrong for `v .+= x` when the view `v` repeats
+# an index: each addition reads the result of the previous one. The generic method hashes the wrapper, which never
+# matches either but costs more than the broadcast of a small array.
+Base.dataids(::_BatchBroadcastArray) = ()
+
 # Array of `_BatchDual` numbers for `getindex.(Ref(x), idx)` inside broadcast
 struct _BatchDualArray{B,T,N,A<:AbstractArray,D<:AbstractArray} <: AbstractArray{T,N}
     x::A

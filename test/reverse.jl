@@ -1094,3 +1094,254 @@ end
 end
 
 end # module
+
+module KnownBounds
+using IRDiff, LinearAlgebra, SparseArrays, Test
+import DifferentiationInterface as DI
+const R, F = AutoIRDiff(), AutoIRDiffForward()
+
+function by_index(x)
+    s = 0.0
+    for i in 2:length(x)
+        s += x[i] * x[i - 1]
+    end
+    return s
+end
+function steps(x, first, step)
+    s = 0.0
+    for i in first:step:length(x)
+        s += i * x[i]^2
+    end
+    return s
+end
+function downwards(x)
+    s = 1.0
+    for i in length(x):-1:1
+        s = s * x[i] + i
+    end
+    return s
+end
+function matrix(A)
+    s = 0.0
+    for j in axes(A, 2), i in j:size(A, 1)
+        s += A[i, j]^2 * sin(A[j, j])
+    end
+    return s
+end
+function on_size(x)
+    s = x[1]
+    for v in x
+        length(x) > 3 && (s *= v)
+        isodd(length(x)) || (s += v^2)
+    end
+    return length(x) < 5 ? s : s^2
+end
+last_element(x) = x[end]^2 * x[length(x) - 1]
+# The size at the start is not the one that the reverse pass finds
+function grown(x)
+    s = 0.0
+    for i in 1:length(x)
+        s += x[i]^2
+    end
+    push!(x, s)
+    for i in 1:length(x)
+        s += sin(x[i])
+    end
+    return s
+end
+function resized_constant(x, buffer)
+    s = 0.0
+    for i in 1:length(buffer)
+        s += x[i]^3
+    end
+    pop!(buffer)
+    for i in 1:length(buffer)
+        s *= x[i]
+    end
+    empty!(buffer)
+    return s
+end
+shrink!(b) = (resize!(b, 1); nothing)
+function resized_by_call(x, buffer)
+    s = 0.0
+    n = length(buffer)
+    for i in 1:n
+        s += x[i]^3
+    end
+    shrink!(buffer)
+    return n > 2 ? s^2 : s
+end
+function resized_capture(c)
+    function (x)
+        s = 0.0
+        for i in 1:length(c)
+            s += x[i]^3
+        end
+        push!(c, 1.0)
+        return s
+    end
+end
+
+# The reverse pass computes sizes and bounds again, unless the function may have changed them
+@testset "Sizes and bounds known from the arguments" begin
+    for n in (0, 1, 2, 3, 4, 5, 9)
+        x = collect(1.0:n) ./ 3
+        fs = Any[by_index, x -> steps(x, 1, 2), x -> steps(x, 2, 3), downwards]
+        n > 0 && push!(fs, on_size)
+        n > 1 && push!(fs, last_element)
+        for f in fs
+            y, g = DI.value_and_gradient(f, R, x)
+            @test y === f(x)
+            @test g ≈ DI.gradient(f, F, x)
+        end
+        @test DI.gradient(steps, R, x, DI.Constant(1), DI.Constant(2)) ≈
+              DI.gradient(steps, F, x, DI.Constant(1), DI.Constant(2))
+        n > 1 && @test DI.hessian(by_index, DI.SecondOrder(F, R), x) ≈
+              SymTridiagonal(zeros(n), ones(n - 1))
+    end
+    A = [sin(3i + j) for i in 1:4, j in 1:3]
+    @test DI.gradient(matrix, R, A) ≈ DI.gradient(matrix, F, A)
+    for f in (by_index, downwards, x -> steps(x, 1, 2))
+        x = collect(1.0:9) ./ 7
+        @test DI.gradient(f, AutoIRDiff(checkpointing = IRDiff.Revolve(2)), x) ≈
+              DI.gradient(f, F, x)
+    end
+end
+
+square!(y, x) = (y .= x .^ 2; nothing)
+overwrite!(y, x) = (y .= x; y .= y .* x; nothing)
+gradient_bytes(f, g, p, b, x) = @allocated DI.gradient!(f, g, p, b, x)
+
+# What depends on the size is allocated again
+@testset "Preparation used for another size" begin
+    x = [0.1, 0.4, 0.7]
+    fs = (by_index, downwards, v -> sum(abs2, v), v -> sum(sin.(v) .* v))
+    for b in (R, F, AutoIRDiff(checkpointing = IRDiff.Revolve(2))), f in fs
+        p = DI.prepare_gradient(f, b, x)
+        for n in (1, 6, 0, 500, 3)
+            z = collect(1.0:n) ./ 400
+            g = DI.gradient(f, F, z)
+            @test DI.gradient(f, p, b, z) ≈ g
+            y, dz = DI.value_and_gradient!(f, similar(z), p, b, z)
+            @test y === f(z)
+            @test dz ≈ g
+        end
+    end
+    # Only the first call of a new size allocates
+    p, z, g = DI.prepare_gradient(by_index, R, x), collect(1.0:9), zeros(9)
+    gradient_bytes(by_index, g, p, R, z)
+    @test gradient_bytes(by_index, g, p, R, z) == 0
+
+    p = DI.prepare_gradient(matrix, R, ones(3, 2))
+    for A in (sin.(reshape(1.0:12, 4, 3)), sin.(reshape(1.0:9, 3, 3)), ones(3, 2))
+        @test DI.gradient(matrix, p, R, A) ≈ DI.gradient(matrix, F, A)
+    end
+    for f! in (square!, overwrite!)
+        p = DI.prepare_pullback(f!, zeros(3), R, x, (ones(3),))
+        for n in (1, 6, 3)
+            z = collect(1.0:n)
+            @test only(DI.pullback(f!, zeros(n), p, R, z, (ones(n),))) ≈ 2z
+        end
+    end
+    # Several cotangents at once
+    double(x) = 2 .* x
+    for f in (double, x -> sin.(x) .* x[1]), n in (1, 6, 3)
+        z = collect(1.0:n)
+        dys = (ones(n), collect(1.0:n))
+        p = DI.prepare_pullback(f, R, x, (x, x))
+        for (g, dy) in zip(DI.pullback(f, p, R, z, dys), dys)
+            @test g ≈ only(DI.pullback(f, R, z, (dy,)))
+        end
+    end
+    for f! in (square!, overwrite!), n in (1, 6, 3)
+        p = DI.prepare_pullback(f!, zeros(3), R, x, (x, x))
+        z = collect(1.0:n)
+        dys = (ones(n), fill(3.0, n))
+        gs = (zeros(n), zeros(n))
+        @test all(DI.pullback(f!, zeros(n), p, R, z, dys) .≈ (2z, 6z))
+        DI.pullback!(f!, zeros(n), gs, p, R, z, dys)
+        @test all(gs .≈ (2z, 6z))
+    end
+    for b in (DI.SecondOrder(F, R), DI.SecondOrder(F, F))
+        p = DI.prepare_hvp(by_index, b, x, (x,))
+        z = collect(1.0:6)
+        @test only(DI.hvp(by_index, p, b, z, (ones(6),))) ≈ [1, 2, 2, 2, 2, 1]
+    end
+end
+
+struct Pair2{V}
+    a::V
+    b::V
+end
+struct Scaled
+    k::Float64
+    v::Vector{Float64}
+end
+mutable struct Chain
+    v::Vector{Float64}
+    next::Union{Nothing,Chain}
+end
+function total(c::Chain)
+    s = sum(abs2, c.v)
+    while c.next !== nothing
+        c = c.next::Chain
+        s = 2s + sum(abs2, c.v)
+    end
+    return s
+end
+squares(xs) = sum(x -> sum(abs2, x), xs)
+function flat(x)
+    x isa Number ? [x] :
+    x isa AbstractDict ? reduce(vcat, [flat(x[k]) for k in sort(collect(keys(x)))]) :
+    x isa SparseMatrixCSC ? vec(Matrix(x)) :
+    x isa Union{AbstractArray,Tuple} ? reduce(vcat, map(flat, collect(x))) :
+    x === nothing ? Float64[] :
+    reduce(vcat, [flat(getfield(x, k)) for k in fieldnames(typeof(x))])
+end
+
+# One preparation for values that differ by their sizes, their keys, their stored entries or by what they share
+@testset "Preparation used for another structure" begin
+    a, b, c = [1.0, 2], [3.0, 4], [5.0, 6, 7]
+    A = reshape(collect(1.0:12), 3, 4)
+    cases = [
+        (s -> sum(abs2, s.a) + sum(s.b),
+            [Pair2(a, b), Pair2(a, a), Pair2(c, a), Pair2(c, c)]),
+        (s -> sum(abs2, s[1]) + sum(s[2]), [(a, b), (a, a), (c, a), (c, c)]),
+        (s -> s.k * sum(abs2, s.v), [Scaled(2.0, a), Scaled(3.0, c)]),
+        (total,
+            [Chain(a, nothing), Chain(a, Chain(c, nothing)), Chain(c, Chain(c, nothing))]),
+        (squares,
+            [[a, b], [a, a], [a, b, c], [c], [c, a, c], [fill(1.0i, 2) for i in 1:50]]),
+        (v -> sum(abs2, v), [view(A, :, 1), view(A, :, 3), view(2A, :, 2)]),
+        (d -> sum(abs2, values(d)),
+            [Dict(1 => 1.0), Dict(2 => 5.0), Dict(i => 1.0i for i in 1:40)]),
+        (d -> squares(values(d)), [Dict(1 => a), Dict(1 => c), Dict(1 => a, 2 => a)]),
+        (x -> sum(abs2, nonzeros(x)),
+            [sparse([1, 2], [1, 2], a), sparse([2, 1], [1, 2], a),
+                sparse([1, 2, 2], [1, 1, 2], c)])]
+    for (f, values) in cases, first in values
+        p = IRDiff.prepare_gradient(f, first)
+        for x in values
+            typeof(x) === typeof(first) || continue
+            @test flat(IRDiff.gradient(p, f, x)) ≈ flat(IRDiff.gradient(f, x))
+        end
+    end
+    # A captured array
+    scale(c) = x -> sum(abs2, c) * x^2
+    p = IRDiff.prepare_gradient(scale(a), 2.0)
+    @test IRDiff.gradient(p, scale(c), 2.0) ≈ 4 * sum(abs2, c)
+end
+
+@testset "Sizes that the function changes" begin
+    x = [0.3, 0.5, 0.7]
+    s = sum(abs2, x)
+    g = 2x .+ cos.(x) .+ cos(s) .* 2x
+    @test DI.gradient(z -> grown(copy(z)), R, x) ≈ g
+    c3 = 3 .* x .^ 2
+    s = sum(x .^ 3)
+    @test DI.gradient(resized_constant, R, x, DI.Constant(ones(3))) ≈
+          c3 .* x[1] .* x[2] .+ s .* [x[2], x[1], 0]
+    @test DI.gradient(resized_by_call, R, x, DI.Constant(ones(3))) ≈ 2s .* c3
+    @test DI.gradient(resized_capture(ones(2)), R, x) ≈ [c3[1], c3[2], 0]
+end
+end # module

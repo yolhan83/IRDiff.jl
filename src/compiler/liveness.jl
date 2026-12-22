@@ -297,7 +297,8 @@ end
 # A typed zero preserves the closure ABI, including nested calls. Keep all
 # effects, checks, tape writes and values that feed the derivative.
 function _derivative_closure(sci::StructuredIRCode, mc::FuncRef, R::TypeRef,
-        forward::Bool, config::IRDiffConfig, world::UInt)::FuncRef
+        forward::Bool, config::IRDiffConfig, world::UInt,
+        tangent_sums::Vector{Int} = Int[])::FuncRef
     scalar = R.type === Float64 || R.type === Float32 || R.type === Float16
     scalar || (forward && R.type <: Array && isconcretetype(R.type)) || return mc
     t = terminator(sci.entry)
@@ -316,7 +317,8 @@ function _derivative_closure(sci::StructuredIRCode, mc::FuncRef, R::TypeRef,
     _prune_ad!(alt)
     oc = FuncRef(_closure(mc.f::MistyClosure))
     rt = TypeRef(_params(typeof(oc.f))[2])
-    variant = FuncRef(make_misty_closure(lower_to_ir(alt, config.verify_ir);
+    variant = FuncRef(make_misty_closure(
+        lower_to_ir(_reorder_sums(alt, tangent_sums), config.verify_ir);
         verify = config.verify_ir, world = world, rettype = rt.type))
     if !forward
         variant, alt = _avoid_hoisted_zero_capture(

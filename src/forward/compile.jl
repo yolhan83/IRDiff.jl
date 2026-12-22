@@ -102,7 +102,8 @@ function _compile_forward_plan(
     b = FwdBuilder(emissions, sci.entry, 0, 0, TypeMap(), closure_types, index,
         sci_types, _read_only_allocations(index), lost,
         _maybe_undef_values(index), Set{IRKey}(), R, config, world, in_progress,
-        BitSet(i for i in eachindex(active_args) if active_args[i]), nothing)
+        BitSet(i for i in eachindex(active_args) if active_args[i]), nothing,
+        config.width == 1 ? _loop_sums(index) : Set{Int}(), Int[])
     entry = Block()
     e = FwdEnv()
     for i in 1:n_fixed
@@ -138,14 +139,16 @@ function _compile_forward_plan(
     # return, including unions, while keeping each primal/tangent pair together.
     narrow = mi !== nothing && !rec.used && !Base.isconcretetype(R.type)
     mc = make_misty_closure(
-        lower_to_ir(sci_fwd, config.verify_ir); verify = config.verify_ir,
+        lower_to_ir(_reorder_sums(sci_fwd, b.tangent_sums), config.verify_ir);
+        verify = config.verify_ir,
         narrow_return = narrow, world = world, rettype = Tuple{
             R.type,D.type})
     register_closure_source!(mc.oc, sci_fwd)
     _check_strict(mc, "forward plan", tt)
     closure = _construct(_ForwardClosure, mc.oc)::_ForwardClosure
     rec.used && Core.setfield!(rec, :closure, closure)
-    tangent_mc = _derivative_closure(sci_fwd, FuncRef(mc), R, true, config, world)
+    tangent_mc = _derivative_closure(
+        sci_fwd, FuncRef(mc), R, true, config, world, b.tangent_sums)
     tangent_closure = FuncRef(_construct(
         typeof(closure), _closure(tangent_mc.f::MistyClosure)))
     return _construct(

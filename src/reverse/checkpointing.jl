@@ -135,14 +135,14 @@ struct _Replay
     r::_RevRegion
     op::ForOp
     carried::_CarriedAdjoints
-    lo::Union{Int,SSAValue}
-    step::Union{Int,SSAValue}
+    lo::Operand
+    step::Operand
     state::TypeRef            # tuple of the variables of the original loop
     variables::TypeList
 end
 
 function _reverse_replayed_loop!(r::_RevRegion, idx::Int, op::ForOp, c::_CarriedAdjoints,
-        lo::Union{Int,SSAValue}, n_iter::SSAValue, step::Union{Int,SSAValue})
+        lo::Operand, n_iter::SSAValue, step::Operand)
     (; ctx, b, block) = r
     n_checkpoints = (ctx.config.checkpointing::Revolve).n_checkpoints
     schedule = emit!(b, block,
@@ -225,8 +225,8 @@ end
 # The index of the original loop at the step `k`
 function _replay_index!(p::_Replay, block::Block, k::IRRef)::SSAValue
     b = p.r.b
-    offset = emit!(b, block, Expr(:call, Base.mul_int, k, p.step), TypeRef(Int))
-    return emit!(b, block, Expr(:call, Base.add_int, p.lo, offset), TypeRef(Int))
+    offset = emit!(b, block, Expr(:call, Base.mul_int, k, _raw(p.step)), TypeRef(Int))
+    return emit!(b, block, Expr(:call, Base.add_int, _raw(p.lo), offset), TypeRef(Int))
 end
 # The original loop at the step `k`, with the values `variables`
 function _replay_region(p::_Replay, block::Block, k::SSAValue, variables::Vector{Operand},

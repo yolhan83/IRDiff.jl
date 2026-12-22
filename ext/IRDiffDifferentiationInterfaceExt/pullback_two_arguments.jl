@@ -46,19 +46,21 @@ end
         adprep::IRDiff.ADPrep, y_buf, dy, f!::F, y, x, ctx_vals::Tuple) where {F}
     plan = adprep.plan
     IRDiff.reset!(adprep.tape)
-    IRDiff.zero_shadow!(adprep.shadows)
-    IRDiff._call_ad(plan.fwds_mc, adprep.tape, f!, y, x, ctx_vals..., adprep.shadows...)
+    shadows = IRDiff._start_shadows!(adprep, f!, y, x, ctx_vals...)
+    IRDiff._call_ad(plan.fwds_mc, adprep.tape, f!, y, x, ctx_vals..., shadows...)
     if plan.has_overwrites
+        # Prepared for another size
+        IRDiff._fits(y_buf, y) || (y_buf = _copy_tangent(y))
         _write_tangent!(y_buf, y)
     end
-    _write_tangent!(adprep.shadows[2], dy)
+    _write_tangent!(shadows[2], dy)
     rgrads = IRDiff._call_ad(
         plan.rev_mc, adprep.tape, IRDiff._fit_dret(plan.rev_mc, nothing),
-        f!, y, x, ctx_vals..., adprep.shadows...)
+        f!, y, x, ctx_vals..., shadows...)
     if plan.has_overwrites
         _write_tangent!(y, y_buf)
     end
-    return rgrads
+    return rgrads, shadows
 end
 
 function DI.value_and_pullback(
@@ -72,8 +74,9 @@ function DI.value_and_pullback(
 ) where {F,C}
     DI.check_prep(f!, y, prep, backend, x, ty, contexts...)
     ctx_vals = _unwrap_contexts(contexts...)
-    rgrads = _run_twoarg_single!(prep.adprep, prep.y_buf, ty[1], f!, y, x, ctx_vals)
-    dx = IRDiff._extract_arg_grad(rgrads[3], prep.adprep.shadows[3], x)
+    rgrads, shadows = _run_twoarg_single!(
+        prep.adprep, prep.y_buf, ty[1], f!, y, x, ctx_vals)
+    dx = IRDiff._extract_arg_grad(rgrads[3], shadows[3], x)
     return (y, (dx,))
 end
 
@@ -93,25 +96,26 @@ function DI.value_and_pullback(
 
     if IRDiff._can_reverse_again(plan)
         IRDiff.reset!(adprep.tape)
-        IRDiff.zero_shadow!(adprep.shadows)
-        IRDiff._call_ad(plan.fwds_mc, adprep.tape, f!, y, x, ctx_vals..., adprep.shadows...)
+        shadows = IRDiff._start_shadows!(adprep, f!, y, x, ctx_vals...)
+        IRDiff._call_ad(plan.fwds_mc, adprep.tape, f!, y, x, ctx_vals..., shadows...)
         ptrs = IRDiff.checkpoint_ptrs(adprep.tape)
         tx = ntuple(Val(B)) do b
             b > 1 && IRDiff.restore_ptrs!(adprep.tape, ptrs)
-            IRDiff.zero_shadow!(adprep.shadows)
-            _write_tangent!(adprep.shadows[2], ty[b])
+            IRDiff.zero_shadow!(shadows)
+            _write_tangent!(shadows[2], ty[b])
             rgrads = IRDiff._call_ad(
                 plan.rev_mc, adprep.tape, IRDiff._fit_dret(plan.rev_mc, nothing),
-                f!, y, x, ctx_vals..., adprep.shadows...)
-            IRDiff._extract_arg_grad(rgrads[3], adprep.shadows[3], x)
+                f!, y, x, ctx_vals..., shadows...)
+            IRDiff._extract_arg_grad(rgrads[3], shadows[3], x)
         end
         return (y, tx)
     else
         y_init = _copy_tangent(y)
         tx = ntuple(Val(B)) do b
             b > 1 && _write_tangent!(y, y_init)
-            rgrads = _run_twoarg_single!(adprep, prep.y_buf, ty[b], f!, y, x, ctx_vals)
-            IRDiff._extract_arg_grad(rgrads[3], adprep.shadows[3], x)
+            rgrads, shadows = _run_twoarg_single!(
+                adprep, prep.y_buf, ty[b], f!, y, x, ctx_vals)
+            IRDiff._extract_arg_grad(rgrads[3], shadows[3], x)
         end
         return (y, tx)
     end
@@ -144,8 +148,9 @@ function DI.value_and_pullback!(
 ) where {F,C}
     DI.check_prep(f!, y, prep, backend, x, ty, contexts...)
     ctx_vals = _unwrap_contexts(contexts...)
-    rgrads = _run_twoarg_single!(prep.adprep, prep.y_buf, ty[1], f!, y, x, ctx_vals)
-    IRDiff._store_grad!(tx[1], rgrads[3], prep.adprep.shadows[3])
+    rgrads, shadows = _run_twoarg_single!(
+        prep.adprep, prep.y_buf, ty[1], f!, y, x, ctx_vals)
+    IRDiff._store_grad!(tx[1], rgrads[3], shadows[3])
     return (y, tx)
 end
 
@@ -166,25 +171,26 @@ function DI.value_and_pullback!(
 
     if IRDiff._can_reverse_again(plan)
         IRDiff.reset!(adprep.tape)
-        IRDiff.zero_shadow!(adprep.shadows)
-        IRDiff._call_ad(plan.fwds_mc, adprep.tape, f!, y, x, ctx_vals..., adprep.shadows...)
+        shadows = IRDiff._start_shadows!(adprep, f!, y, x, ctx_vals...)
+        IRDiff._call_ad(plan.fwds_mc, adprep.tape, f!, y, x, ctx_vals..., shadows...)
         ptrs = IRDiff.checkpoint_ptrs(adprep.tape)
         ntuple(Val(B)) do b
             b > 1 && IRDiff.restore_ptrs!(adprep.tape, ptrs)
-            IRDiff.zero_shadow!(adprep.shadows)
-            _write_tangent!(adprep.shadows[2], ty[b])
+            IRDiff.zero_shadow!(shadows)
+            _write_tangent!(shadows[2], ty[b])
             rgrads = IRDiff._call_ad(
                 plan.rev_mc, adprep.tape, IRDiff._fit_dret(plan.rev_mc, nothing),
-                f!, y, x, ctx_vals..., adprep.shadows...)
-            IRDiff._store_grad!(tx[b], rgrads[3], adprep.shadows[3])
+                f!, y, x, ctx_vals..., shadows...)
+            IRDiff._store_grad!(tx[b], rgrads[3], shadows[3])
         end
         return (y, tx)
     else
         y_init = _copy_tangent(y)
         ntuple(Val(B)) do b
             b > 1 && _write_tangent!(y, y_init)
-            rgrads = _run_twoarg_single!(adprep, prep.y_buf, ty[b], f!, y, x, ctx_vals)
-            IRDiff._store_grad!(tx[b], rgrads[3], adprep.shadows[3])
+            rgrads, shadows = _run_twoarg_single!(
+                adprep, prep.y_buf, ty[b], f!, y, x, ctx_vals)
+            IRDiff._store_grad!(tx[b], rgrads[3], shadows[3])
         end
         return (y, tx)
     end

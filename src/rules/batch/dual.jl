@@ -67,6 +67,8 @@ end
 @inline _dual_primal(d::_BatchDual) = _dual_primal(d.val)
 @inline _is_zero_deriv(d::_BatchDual) = _is_zero_deriv(d.val) &&
                                         all(_is_zero_deriv, d.derivs)
+@inline _is_finite_deriv(d::_BatchDual) = _is_finite_deriv(d.val) &&
+                                          all(_is_finite_deriv, d.derivs)
 
 @noinline _throw_batch_mismatch(B1::Int, B2::Int) = throw(
     DimensionMismatch("IRDiff: mismatched `_BatchDual` batch sizes ($B1 vs $B2)"))
@@ -348,10 +350,7 @@ for f in _SCALAR_UNARY_FUNCS
         @eval @inline function Base.$fname(d::_BatchDual{B}) where {B}
             v, dv = value_and_deriv($f, d.val)
             return _BatchDual(v,
-                ntuple(Val(B)) do i
-                    di = @inbounds d.derivs[i]
-                    ifelse(_is_zero_deriv(di), zero(v), dv * di)
-                end)
+                ntuple(i -> _singular_product(dv, @inbounds(d.derivs[i])), Val(B)))
         end
     else
         @eval @inline function Base.$fname(d::_BatchDual{B}) where {B}

@@ -48,15 +48,17 @@ end
 
 _is_filled(slots::Memory{UInt8}, i::Int) = (@inbounds slots[i] & 0x80) != 0
 
-function _check_layout(d::Dict, dd::Dict)
-    d.slots === dd.slots && d.keys === dd.keys && return nothing
+function _same_layout(d::Dict, dd::Dict)::Bool
+    d.slots === dd.slots && d.keys === dd.keys && return true
     # Different keys may have the same short hash, which is all that `slots` holds
-    d.slots == dd.slots &&
-        all(
-            i -> !_is_filled(d.slots, i) ||
-                isequal(@inbounds(d.keys[i]), @inbounds(dd.keys[i])),
-            eachindex(d.slots)) &&
-        return nothing
+    return d.slots == dd.slots &&
+           all(
+        i -> !_is_filled(d.slots, i) ||
+            isequal(@inbounds(d.keys[i]), @inbounds(dd.keys[i])),
+        eachindex(d.slots))
+end
+function _check_layout(d::Dict, dd::Dict)
+    _same_layout(d, dd) && return nothing
     throw(ArgumentError("IRDiff: the shadow of a `Dict` must have the same keys, inserted in the same order"))
 end
 

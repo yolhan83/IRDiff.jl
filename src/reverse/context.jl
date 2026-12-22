@@ -42,7 +42,7 @@ struct DiffContext
     ow_shadow_slots::Dict{Int,TypedIndex}    # same, for the shadow of the overwritten element
     ow_slots::Dict{Int,TypedIndex}           # orig ssa_idx => (slot_id, eltype)
     cond_slots::Dict{Int,Int}                     # orig IfOp ssa_idx => slot_id
-    for_slots::Dict{Int,Tuple{Int,Int,Int}}     # orig ForOp ssa_idx => (lo_slot, n_slot, st_slot), 0: literal
+    for_slots::Dict{Int,Tuple{Int,Int,Int}}     # orig ForOp ssa_idx => (lo_slot, n_slot, st_slot), 0: known
     revolve_ckpt_slots::Dict{Int,TypedIndex} # orig ForOp ssa_idx => (ckpt_slot, state_t)
     while_slots::Dict{Int,Int}                    # orig WhileOp ssa_idx => k_slot
     loop_slots::Dict{Int,Tuple{Int,Int}}         # orig LoopOp ssa_idx => (cnt_slot, tag_slot)
@@ -54,6 +54,7 @@ struct DiffContext
     remat_getfield::Dict{Int,_RematGetfield}           # by orig ssa_idx
     remat_getindex::Dict{Int,_RematGetindex}
     remat_ops::Dict{Int,_RematOp}
+    known_sizes::Dict{Int,Int}                         # see `_is_known!`
     remat_seen::Vector{Int}  # scratch for a bounded walk of the expression DAG
     bc_arg_tuples::Set{Int}                            # tuples holding the arguments of a `Broadcasted`
     plain_broadcasts::Set{Int}                         # `Broadcasted` differentiated as ordinary structs

@@ -326,6 +326,37 @@ end
     return dst
 end
 
+const _AdjointOrTranspose = Union{LinearAlgebra.Adjoint,LinearAlgebra.Transpose}
+
+# Is the product `C = A * B` that of a matrix and of its own adjoint (or transpose), with derivatives that are
+# also the adjoint of each other? The two terms of its derivative are then adjoint too: one product gives both.
+@inline _is_gram(C, A, B, dA, dB)::Bool = false
+for (W, S) in ((LinearAlgebra.Adjoint, LinearAlgebra.BlasFloat),
+    (LinearAlgebra.Transpose, LinearAlgebra.BlasReal))
+    @eval begin
+        @inline _is_gram(C::Matrix{T}, A::Matrix{T}, B::$W{T,Matrix{T}}, dA::Matrix{T},
+        dB::$W{T,Matrix{T}}) where {T<:$S} = parent(B) === A && parent(dB) === dA
+        @inline _is_gram(C::Matrix{T}, A::$W{T,Matrix{T}}, B::Matrix{T},
+        dA::$W{T,Matrix{T}}, dB::Matrix{T}) where {T<:$S} = parent(A) === B &&
+                                                            parent(dA) === dB
+    end
+end
+
+# `M .+= M'`, by blocks: both sides of the diagonal are visited together
+function _add_adjoint!(M::Matrix)
+    n = LinearAlgebra.checksquare(M)
+    w = 32
+    @inbounds for J in 1:w:n, I in 1:w:J
+        for j in J:min(J + w - 1, n), i in I:min(I + w - 1, j)
+            s = M[i, j] + conj(M[j, i])
+            M[i, j] = s
+            M[j, i] = conj(s)
+        end
+    end
+    return M
+end
+_add_gram!(dst, A, B) = (LinearAlgebra.mul!(dst, A, B, true, true); nothing)
+
 """
     prim_matmul_rev!(dA, dB, A, B, dC)
 
@@ -345,6 +376,12 @@ Reverse pass for matrix/mat-vec/row-vec multiplication `C = A * B` (CPU & GPU).
     return nothing
 end
 @inline function prim_matmul_rev!(dA, dB, A, B, dC)
+    if _is_gram(dC, A, B, dA, dB)
+        # Both terms go to the same shadow: `(dC + dC') * B'` needs one product
+        S = _add_adjoint!(copy(dC))
+        return A isa _AdjointOrTranspose ? _add_gram!(dB, adjoint(A), S) :
+               _add_gram!(dA, S, adjoint(B))
+    end
     if dA !== nothing
         _add_product!(dA, dC, adjoint(B), true)
     end

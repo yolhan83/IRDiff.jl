@@ -25,8 +25,12 @@ Thrown when the control flow of a function cannot be rebuilt from its code, for 
     prepare_gradient(f, x, contexts...; backend=AutoIRDiff()) -> ADPrep
 
 Compile the gradient of `f(x, contexts...)` with respect to `x` and allocate its memory. The result can be given to
-[`value_and_gradient`](@ref) and the like for any argument of the same type and size. It must not be used by several
-tasks at once. Wrap a context in `Const` when it has no derivative.
+[`value_and_gradient`](@ref) and the like for any argument of the same type. It must not be used by several tasks at
+once. Wrap a context in `Const` when it has no derivative.
+
+!!! warning
+    Prepare with an argument of the size that you will run. With another size, the gradient is still correct, but the
+    buffers are built again: at every call, or when the size grows for a vector of numbers.
 """ prepare_gradient
 @doc """
     prepare_pullback(f, x, contexts...; backend=AutoIRDiff()) -> ADPrep
