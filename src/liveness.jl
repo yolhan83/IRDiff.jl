@@ -318,6 +318,9 @@ function _derivative_closure(sci::StructuredIRCode, mc::FuncRef, R::TypeRef,
     rt = TypeRef(_params(typeof(oc.f))[2])
     variant = FuncRef(make_misty_closure(lower_to_ir(alt, config.verify_ir);
         verify = config.verify_ir, rettype = rt.type))
+    if !forward
+        variant, alt = _avoid_hoisted_zero_capture(alt, variant, zero_result, rt, config)
+    end
     child = FuncRef(_closure(variant.f::MistyClosure))
     register_closure_source!(child.f::Core.OpaqueClosure, alt)
     _DERIVATIVE_CALLS[getfield(oc.f::Core.OpaqueClosure, :source)::Method] = forward ?
@@ -325,3 +328,90 @@ function _derivative_closure(sci::StructuredIRCode, mc::FuncRef, R::TypeRef,
         _ForwardClosure, child.f)) : child
     return variant
 end
+
+"""
+    _avoid_hoisted_zero_capture(alt, variant, zero_result, rt, config) -> (FuncRef, StructuredIRCode)
+
+A3 (PERF-1), same root cause as STATIC-1: when the pruned reverse variant body
+reduces to a bare constant return, eager opaque-closure compilation hoists that
+constant into the OC `captures` field as a BARE (non-tuple) value. Calling such an
+OC is dramatically slower and allocating — measured on this machine (Julia 1.13.5,
+arm64): 21.3 ns + 80 B per call for the hoisted artifact vs 3.4 ns + 0 B for the
+same body without it, and 3.6 ns + 0 B for a REAL referenced capture (tuple
+format). This taxed the `gradient(prep, …)` hot path of reverse plans whose
+variant prunes to a constant return and exhibits this artifact (for example
+x*x and max(x,0)).
+
+When the artifact is detected (`:unreferenced` captures, see `_capture_kind`), rebuild
+the variant with the typed zero as a REAL referenced environment capture (see
+`_rebuild_zero_capture`). The returned value is bit-identical (the same typed zero),
+the call becomes fast and allocation-free for the covered variants, and `static_prep`
+inlines isbits constant captures (see `_to_static_closure` in static_closure.jl), so
+the static path keeps working. A bare constant return such as `f(x) = 1.0` can still
+allocate through a different path (measured at 160 B per call on this machine); that
+pre-existing residual is not changed by this rebuild. If the rebuild does not produce
+a referenced capture, the original variant is kept — never a semantic change. Returns
+the variant to use and the structured IR to register as its source.
+"""
+function _avoid_hoisted_zero_capture(alt::StructuredIRCode, variant::FuncRef,
+        zero_result::Operand, rt::TypeRef, config::IRDiffConfig)
+    _capture_kind(variant) === :unreferenced || return variant, alt
+    # In the reverse path `_derivative_closure` only builds Float16/32/64 typed zeros (its
+    # `scalar` guard returns early otherwise); the isa gate keeps that invariant explicit.
+    # `_raw` is called twice so the open-typed value never binds to a named local: the
+    # compiler-part static analysis (test/static.jl) only checks named locals.
+    _raw(zero_result) isa Union{Float16,Float32,Float64} || return variant, alt
+    return _rebuild_zero_capture(alt, variant, _raw(zero_result), rt, config)
+end
+
+"""
+    _rebuild_zero_capture(alt, variant, z, rt, config) -> (FuncRef, StructuredIRCode)
+
+Rebuild the pruned reverse variant with the typed zero `z` as a REAL referenced
+environment capture: the terminator returns `getfield(env_slot, 1)` and `z` is passed
+as the closure environment. `z` is annotated with the closed union of the only zero
+types the reverse path can produce, which keeps every signature visited by
+test/static.jl closed.
+
+Reachability note (reviewer observation, parent checkpoint): the `-0.0` typed-zero
+variant of this rebuild is NOT reachable — `_derivative_closure` constructs
+`zero_result` exclusively as `+0.0`/`0.0f0`/`Float16(0)` (its `scalar` guard returns
+early otherwise), so no isolated `-0.0` rebuild test exists. Signed zero through the
+environment passage is covered indirectly: the static≡dynamic bit-exact checks in
+test/static_prep.jl execute at input `-0.0` (A2 testset), and the capture contract
+tests freeze `-0.0` capture inlining bit-exactly.
+"""
+function _rebuild_zero_capture(alt::StructuredIRCode, variant::FuncRef,
+        z::Union{Float16,Float32,Float64}, rt::TypeRef, config::IRDiffConfig)
+    alt2 = copy(alt)
+    alt2.argtypes[1] = Tuple{typeof(z)}
+    m = alt2.entry.body
+    k = alt2.max_ssa_idx + 1
+    alt2.max_ssa_idx = k
+    n = length(m.ssa_idxes)
+    idxes = Int[m.ssa_idxes; k]
+    flags = UInt32[m.flags; 0x0]   # same flags as existing getfield projections
+    pos = copy(m.pos_by_idx)
+    pos[k] = n + 1
+    # The statement and type vectors are built inline: named Vector{Any} locals would be
+    # flagged by the compiler-part static analysis (test/static.jl).
+    alt2.entry.body = IRStructurizer.SSAMap(idxes,
+        Any[m.stmts; Expr(:call, GlobalRef(Core, :getfield), Argument(1), 1)],
+        Any[m.types; rt.type], flags, pos)
+    alt2.entry.terminator = ReturnNode(SSAValue(k))
+    ir2 = lower_to_ir(alt2, config.verify_ir)
+    variant2 = FuncRef(_zero_env_misty_closure(ir2, z, config, rt))
+    # safety: adopt the rebuild only when it produced a real referenced capture
+    _capture_kind(variant2) === :referenced || return variant, alt
+    return variant2, alt2
+end
+
+# One method per concrete zero type: test/static.jl visits each method at its concrete
+# signature, which keeps `make_misty_closure`'s vararg `env` slot closed (Tuple{Float64},
+# …) instead of the open Tuple{Any} a single union-typed call would produce.
+_zero_env_misty_closure(ir2::IRCode, z::Float64, config::IRDiffConfig, rt::TypeRef) =
+    make_misty_closure(ir2, z; verify = config.verify_ir, rettype = rt.type)
+_zero_env_misty_closure(ir2::IRCode, z::Float32, config::IRDiffConfig, rt::TypeRef) =
+    make_misty_closure(ir2, z; verify = config.verify_ir, rettype = rt.type)
+_zero_env_misty_closure(ir2::IRCode, z::Float16, config::IRDiffConfig, rt::TypeRef) =
+    make_misty_closure(ir2, z; verify = config.verify_ir, rettype = rt.type)

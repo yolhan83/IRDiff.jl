@@ -236,6 +236,9 @@ const ALLOWED = mergewith(union,
         "_nested_return" => "st", "_take_after!" => "t tail",
         "_shift_getfields!" => "st", "_is_getfield_callee" => "f", "_set_parents!" => "op", "_child_blocks" => "op",
         "_walk_child_blocks" => "op"),
+    # 10. A2/A3 (agent fix A): the environment-slot walk over lowered `CodeInfo` — its
+    # worklist holds statements of Julia code tables, hence `Any` (same reason as category 5).
+    allowed("_code_references_env_slot" => "stack x"),
     # 8. The configuration of a rule of `EnzymeRules` (its type holds an entry of `overwritten` for each argument), and
     # the function called with keyword arguments
     allowed("_differentiate_block_fwd!" => "er_cfg", "_kw_enzyme_rule" => "F"),

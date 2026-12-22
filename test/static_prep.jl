@@ -259,4 +259,151 @@ _sp_call_oc(x::Float64, g) = g(x)
     end
 end
 
+# ---------------------------------------------------------------------------
+# A2: agent fix A — STATIC-1. Reverse `static_prep` for scalar plans whose
+# `gradient_mc` variant returns a typed zero: eager opaque-closure compilation
+# hoists that constant return into the OpaqueClosure `captures`; the lowered
+# source never references the environment slot, so the captures are unobservable
+# hoisting artifacts and `static_prep` now ignores them (real captures — a source
+# referencing its environment slot — are still refused).
+# ---------------------------------------------------------------------------
+
+@testset "A2: static_prep reverse const-return forms (STATIC-1)" begin
+    # The 16-form scalar map (breaker probe2d): 12 forms failed on main with
+    # "OpaqueClosure with captured variables", 4 passed; all 16 must pass now with
+    # correct value AND gradient.
+    forms = [
+        ("x*x", x -> x * x, 1.0, 2.0),
+        ("x*x*x", x -> x * x * x, 1.0, 3.0),
+        ("x+x", x -> x + x, 2.0, 2.0),
+        ("2x", x -> 2.0 * x, 2.0, 2.0),
+        ("x+1", x -> x + 1.0, 2.0, 1.0),
+        ("sin(x)", x -> sin(x), sin(1.0), cos(1.0)),
+        ("sin(x)*x", x -> sin(x) * x, sin(1.0), cos(1.0) + sin(1.0)),
+        ("x^2", x -> x^2, 1.0, 2.0),
+        ("identity", x -> x, 1.0, 1.0),
+        ("const 1.0", x -> 1.0, 1.0, 0.0),
+        ("const 0.0", x -> 0.0, 0.0, 0.0),
+        ("abs(x)", x -> abs(x), 1.0, 1.0),
+        ("max(x,0)", x -> max(x, 0.0), 1.0, 1.0),
+        # dérivée de la branche prise après suppression de la passe RB : à x=1.0 la
+        # branche then (0.0 constant) est prise, donc g=0.0 — plus d'élimination RB qui
+        # lissait vers la branche else. La forme reste dans la carte pour vérifier que
+        # le plan statique et le plan dynamique donnent le même résultat (static ≡ dynamic).
+        ("branched", x -> x == 1.0 ? 0.0 : 2.0 * (x - 1.0), 0.0, 0.0),
+        ("x/x", x -> x / x, 1.0, 0.0),
+        ("exp(x)", x -> exp(x), exp(1.0), exp(1.0)),
+    ]
+    for (name, f, v1, g1) in forms
+        p = IRDiff.prepare_gradient(f, 1.0)
+        sp = IRDiff.static_prep(p)
+        v, g = IRDiff.value_and_gradient(sp, f, 1.0)
+        # A2 bit-exact contract for non-NaN results: `===` (bits), not `≈` —
+        # static plan ≡ dynamic plan ≡ literal expectation. NaN sign/payload bits
+        # are explicitly not contractual; the NaN checks below use `isnan`.
+        vd, gd = IRDiff.value_and_gradient(p, f, 1.0)
+        @test v === vd
+        @test g === gd
+        @test v === v1
+        @test g === g1
+        # A2-ATK-1: execution at a point different from preparation — nothing baked.
+        v3, g3 = IRDiff.value_and_gradient(sp, f, 3.0)
+        v3d, g3d = IRDiff.value_and_gradient(p, f, 3.0)
+        @test v3 === v3d
+        @test g3 === g3d
+        @test v3 === f(3.0)               # primal === direct call
+        # idempotence
+        @test IRDiff.static_prep(sp) === sp
+    end
+    # signed zero / NaN at execution (bits)
+    f_xx(x) = x * x
+    sp_xx = IRDiff.static_prep(IRDiff.prepare_gradient(f_xx, 1.0))
+    v, g = IRDiff.value_and_gradient(sp_xx, f_xx, -0.0)
+    @test reinterpret(UInt64, v) == 0x0000000000000000
+    @test reinterpret(UInt64, g) == 0x8000000000000000
+    v, g = IRDiff.value_and_gradient(sp_xx, f_xx, NaN)
+    @test isnan(v) && isnan(g)
+    # F2 (parent arbitration): NaN sign and payload are not contractual between
+    # static and dynamic plans. In particular, do not compare their bits here.
+    f_recip(x) = 2.0 / x
+    p_recip = IRDiff.prepare_gradient(f_recip, 1.0)
+    sp_recip = IRDiff.static_prep(p_recip)
+    for z in (NaN, -NaN, reinterpret(Float64, 0x7ff8000000000042))
+        vs, gs = IRDiff.value_and_gradient(sp_recip, f_recip, z)
+        vd, gd = IRDiff.value_and_gradient(p_recip, f_recip, z)
+        @test isnan(vs) && isnan(gs) && isnan(vd) && isnan(gd)
+        @test isnan(f_recip(z))
+    end
+    # A2-ATK-5: zero allocations on the static reverse hot path (after warmup)
+    IRDiff.value_and_gradient(sp_xx, f_xx, 1.0)
+    IRDiff.value_and_gradient(sp_xx, f_xx, 1.0)
+    IRDiff.value_and_gradient(sp_xx, f_xx, 1.0)
+    @test (@allocated IRDiff.value_and_gradient(sp_xx, f_xx, 1.0)) == 0
+    @test (@allocated IRDiff.gradient(sp_xx, f_xx, 1.0)) == 0
+    # value_and_gradient! and value_and_pullback on a corrected form
+    buf = Ref(0.0)
+    IRDiff.value_and_gradient!(sp_xx, buf, f_xx, 2.0)
+    @test buf[] === 4.0
+    pb = IRDiff.static_prep(IRDiff.prepare_pullback(f_xx, 1.0))
+    v, pbk = IRDiff.value_and_pullback(pb, f_xx, 2.0, 1.0)
+    @test v === 4.0
+    @test pbk === 4.0
+    # A2-ATK-3: world-age — the static plan is baked on the method it was built
+    # from, exactly like the forward baseline (documented behavior, not a mix).
+    f_wa(x) = x * x
+    sp_wa = IRDiff.static_prep(IRDiff.prepare_gradient(f_wa, 1.0))
+    @eval f_wa(x) = x * x * x
+    v, g = IRDiff.value_and_gradient(sp_wa, f_wa, 1.0)
+    @test (v, g) == (1.0, 2.0)   # old method baked, as in forward mode
+    # Captures: the sound contract (A2+A3 integrated). A fully substitutable isbits
+    # constant capture is inlined as a literal — bit-exact, because the capture is a
+    # constant of the OC object and the static closure is memoized per OC. This is
+    # REQUIRED by A3: the rebuilt gradient_mc variant carries its typed zero as a
+    # referenced isbits capture, and static_prep must convert it (the 16-form map
+    # above exercises exactly that path). Anything NOT substitutable keeps the
+    # refusal: a non-isbits capture cannot be inlined as a literal.
+    function make_captured()
+        y = 42.0
+        return Base.Experimental.@opaque (x::Float64) -> x + y
+    end
+    oc = make_captured()
+    @test !isempty(oc.captures)
+    @test IRDiff._oc_source_references_env(oc)   # detector sees the real capture
+    sc = IRDiff._to_static_closure(oc)           # substitutable: converted bit-exactly
+    @test sc(1.0) === 43.0
+    @test sc(-0.0) === 42.0                      # signed zero preserved
+    @test oc(1.0) === sc(1.0)                    # same value as the original OC
+    function make_captured_ref()
+        y = Ref(42.0)
+        return Base.Experimental.@opaque (x::Float64) -> x + y[]
+    end
+    ocr = make_captured_ref()
+    @test IRDiff._oc_source_references_env(ocr)
+    @test_throws ArgumentError IRDiff._to_static_closure(ocr)   # non-isbits: still refused
+    # F-2 (reviewer addendum): quoted-capture OCs. A QuoteNode is quoted DATA,
+    # never an evaluated slot read, and Julia's lowering never places a slot
+    # reference inside one — such OCs have EMPTY captures (the quote reads no
+    # capture), the detector correctly answers false, and the conversion is
+    # correct. Frozen here as the invariant unit test (== is structural: freshly
+    # built Exprs are not ===).
+    function make_quoted()
+        y = 42.0
+        return Base.Experimental.@opaque (x::Float64) -> :(y)
+    end
+    ocq = make_quoted()
+    @test ocq.captures === ()
+    @test !IRDiff._oc_source_references_env(ocq)
+    scq = IRDiff._to_static_closure(ocq)
+    @test scq(1.0) == ocq(1.0)
+    function make_quoted2()
+        y = 42.0
+        return Base.Experimental.@opaque (x::Float64) -> :(x + y)
+    end
+    ocq2 = make_quoted2()
+    @test ocq2.captures === ()
+    @test !IRDiff._oc_source_references_env(ocq2)
+    scq2 = IRDiff._to_static_closure(ocq2)
+    @test scq2(1.0) == ocq2(1.0)
+end
+
 end # module StaticPrepTests
