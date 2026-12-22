@@ -10,7 +10,7 @@ const GROUPS = [
     ["modules", "regions.jl", "static.jl", "aqua.jl", "silent.jl"],
     ["containers.jl"],
     ["matrix.jl", "closure_stability.jl", "static_prep.jl"],
-    ["structured.jl", "redundant_branches.jl", "sparse.jl", "reverse.jl"],
+    ["structured.jl", "sparse.jl", "reverse.jl"],
     ["second_order.jl", "forward.jl"],
     ["forward_batch.jl", "dict_bigfloat.jl"],
     ["solve.jl", "overwritten_constants.jl", "audit_regressions.jl"]]

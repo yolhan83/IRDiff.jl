@@ -23,8 +23,7 @@ makedocs(;
         ],
         "Explanation" => [
             "Architecture" => "explanation/architecture.md",
-            "Limitations" => "explanation/limitations.md",
-            "Redundant branches" => "explanation/redundant_branches.md"
+            "Limitations" => "explanation/limitations.md"
         ],
         "API reference" => "reference/api.md"
     ],

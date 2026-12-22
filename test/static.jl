@@ -263,8 +263,7 @@ const BOUNDARY = Set(split("_activity _among _check_strict _closure _construct _
     _has_inactive_rule _inactive _is_registered_chainrule _has_ignored_rules _has_inactive_kwarg _is_type_below _is_type_kind _keytype _known_global _map_types _params \
     _params_from _promote_op _raw_field_types _return_type _show_string _type_list _type_params _valtype _widenconst _wrapper _zero_of"))
 const ALLOWED_FIELDS = Set(split("Constant.value FuncRef.f TypeRef.type IRDiffStructurizationError.func \
-    IRDiffStructurizationError.argtypes DiffContext.sub_plan_cache ForwardADPlan.mc FwdBuilder.in_progress _CachedPlan.plan _Key.parts \
-    _RBConst.v _RBSym.f _RBSym.args _RBEntry.stmt _RBEntry.typ"))
+    IRDiffStructurizationError.argtypes DiffContext.sub_plan_cache ForwardADPlan.mc FwdBuilder.in_progress _CachedPlan.plan _Key.parts"))
 
 # `#f#12` (body of a function with keyword arguments) and `#f##0` (closure) are parts of `f`
 base_name(name) = (m = match(r"^#([^#]+)#", name); m === nothing ? name : String(m[1]))
