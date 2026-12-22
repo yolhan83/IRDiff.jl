@@ -26,7 +26,7 @@ end
 
 # Latest-world calls are `Core.Builtin` on Julia 1.13 and would otherwise be skipped
 # silently by the builtin guard of `dispatches!` (demonstrated hole, audit §5.7 probe 8b).
-# Mirror of `_STRICT_DYNAMIC_ENTRIES` in `src/strict.jl`.
+# Mirror of `_STRICT_DYNAMIC_ENTRIES` in `src/compiler/strict.jl`.
 const _DYNAMIC_LATEST = (
     Base.invokelatest, Core._call_latest, Base.invoke_in_world, Core._call_in_world)
 

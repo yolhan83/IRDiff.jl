@@ -29,54 +29,129 @@ using ConstructionBase
 using PrecompileTools: @compile_workload, @setup_workload
 using LinearAlgebra
 
-# 1. Core shared types & configuration
-include("types.jl")
-include("static.jl")
+# What the whole package shares: types, configuration, shadows, tape, plans already compiled
+include("core/types.jl")
+include("core/static.jl")
+include("core/placeholder.jl")
+include("core/type_activity.jl")
+include("core/shadows.jl")
+include("core/cotangents.jl")
+include("core/tape.jl")
+include("core/cache.jl")
 
-# 2. Shadows, tape, cache
-include("placeholder.jl")
-include("shadows.jl")
-include("tape.jl")
-include("cache.jl")
+# Access to the compiler of Julia, and preparation of the code to differentiate
+include("compiler/compiler_compat.jl")
+include("compiler/interpreter.jl")
+include("compiler/early_returns.jl")
+include("compiler/array_loops.jl")
 
-# 3. Access to the compiler, interpreter and static analyses
-include("compiler_compat.jl")
-include("interpreter.jl")
-include("early_returns.jl")
-include("array_loops.jl")
-include("dependencies.jl")
-include("analysis.jl")
+# Facts about this code
+include("analysis/dependencies.jl")
+include("analysis/calls.jl")
+include("analysis/call_targets.jl")
+include("analysis/dataflow.jl")
+include("analysis/memory_roots.jl")
+include("analysis/activity.jl")
+include("analysis/recorded_values.jl")
+include("analysis/overwrites.jl")
+include("analysis/analyze.jl")
 
-# 4. Primitives and choice of the rules
-include("scalar_rules.jl")
-include("primitives.jl")
-include("rules.jl")
+# Rules of reverse mode, and choice of the rule of a call
+include("rules/scalar_rules.jl")
+include("rules/primitives.jl")
+include("rules/array_primitives.jl")
+include("rules/restored_memory.jl")
+include("rules/import_chainrule.jl")
+include("rules/enzyme_rules.jl")
+include("rules/chainrules.jl")
+include("rules/resolution.jl")
+include("rules/arrays/kinds.jl")
+include("rules/arrays/unbroadcast.jl")
+include("rules/arrays/scalar_dual.jl")
+include("rules/arrays/broadcast.jl")
+include("rules/arrays/fused_reverse.jl")
+include("rules/arrays/reductions.jl")
+include("rules/arrays/structure.jl")
+include("rules/arrays/indexing.jl")
+include("rules/arrays/linear_algebra.jl")
+include("rules/arrays/dispatch.jl")
 
-# 5. Rules of arrays on a GPU
-include("gpu_rules.jl")
+# Reverse mode: a pass that records, a pass that reads backwards
+include("reverse/run_time.jl")
+include("reverse/value_types.jl")
+include("reverse/builder.jl")
+include("reverse/strategies.jl")
+include("reverse/context.jl")
+include("reverse/rematerialization.jl")
+include("reverse/shadow_flow.jl")
+include("reverse/call_support.jl")
+include("reverse/transform.jl")
+include("reverse/statements.jl")
+include("reverse/primal_needs.jl")
+include("reverse/control_flow.jl")
+include("reverse/checkpointing.jl")
+include("reverse/forward_pass.jl")
+include("reverse/reverse_pass.jl")
+include("reverse/activities.jl")
+include("reverse/compile.jl")
+include("reverse/prepare.jl")
+include("reverse/execute.jl")
+include("reverse/api.jl")
 
-# 6. Reverse mode: structured differentiation, checkpointing and compilation
-include("differentiate.jl")
-include("compile.jl")
+# Rules of forward mode, for one direction and for several at once
+include("rules/forward/tangents.jl")
+include("rules/forward/scalars.jl")
+include("rules/forward/arrays.jl")
+include("rules/forward/kernels.jl")
+include("rules/forward/broadcast.jl")
+include("rules/forward/reductions.jl")
+include("rules/forward/linear_algebra.jl")
+include("rules/forward/ranges.jl")
+include("rules/forward/bridges.jl")
+include("rules/forward/resolution.jl")
+include("rules/batch/tangents.jl")
+include("rules/batch/scalars.jl")
+include("rules/batch/arrays.jl")
+include("rules/batch/dual.jl")
+include("rules/batch/broadcast.jl")
+include("rules/batch/reductions.jl")
+include("rules/batch/linear_algebra.jl")
+include("rules/batch/bridges.jl")
 
-# 7. Forward mode: tangents & jvp rules, then the tape-free structured transform
-include("forward_rules.jl")
-include("batch_rules.jl")
-include("vector_changes.jl")
-include("call_rewrites.jl")
-include("effects.jl")
-include("foreign_calls.jl")
-include("constant_writes.jl")
-include("factorization_rules.jl")
-include("spectral_rules.jl")
-include("solve_rules.jl")
-include("qr_rules.jl")
-include("dict_rules.jl")
-include("float_parts.jl")
-include("forward.jl")
-include("liveness.jl")
-include("static_closure.jl")
-include("strict.jl")
+# Functions replaced by loops, and rules shared by both modes
+include("rules/vector_changes.jl")
+include("rules/loops.jl")
+include("rules/factorization_rules.jl")
+include("rules/spectral_rules.jl")
+include("rules/solve_rules.jl")
+include("rules/qr_rules.jl")
+include("rules/dict_rules.jl")
+include("rules/float_parts.jl")
+include("rules/batch/reverse_code.jl")
+
+# Passes that name the functions above
+include("compiler/call_rewrites.jl")
+include("analysis/effects.jl")
+include("analysis/foreign_calls.jl")
+include("analysis/constant_writes.jl")
+
+# Forward mode: a single pass, without tape
+include("forward/plans.jl")
+include("forward/emission.jl")
+include("forward/control_flow.jl")
+include("forward/statements.jl")
+include("forward/calls.jl")
+include("forward/opaque_closures.jl")
+include("forward/run_time_calls.jl")
+include("forward/call_rewrites.jl")
+include("forward/compile.jl")
+include("forward/nested.jl")
+include("forward/api.jl")
+
+# From the generated code to a function of Julia
+include("compiler/liveness.jl")
+include("compiler/static_closure.jl")
+include("compiler/strict.jl")
 
 export AutoIRDiff, AutoIRDiffForward, Revolve, IRDiffConfig,
        ActivityKind, ACT_CONST, ACT_ACTIVE, ACT_DUPLICATED, ACT_MIXED, Mixed,
@@ -104,6 +179,8 @@ export AutoIRDiff, AutoIRDiffForward, Revolve, IRDiffConfig,
 # Re-exported EnzymeCore annotations
        Const, Active, Duplicated, DuplicatedNoNeed
 
+include("clear_caches.jl")
+include("extension_interface.jl")
 include("docstrings.jl")
 include("precompile.jl")
 

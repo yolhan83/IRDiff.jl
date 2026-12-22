@@ -177,12 +177,10 @@ function roots(op)
     sci = S.StructuredIRCode(Any[], Any[], entry, 0)
     push!(entry, op,
         op isa S.LoopOp ? Tuple{Vector{Float64},Vector{Float64}} : Tuple{Vector{Float64}})
-    ssas, args = Dict{Int,Vector{D.IRKey}}(), Dict{Int,Vector{D.IRKey}}()
-    outs = Dict{Int,Vector{Vector{D.IRKey}}}()
-    w = D._AnalysisWork(D._analysis_index(sci))
-    D._solve!(D._build_root_map!, w, entry, Set{Int}(), ssas, args, outs,
-        Set{Int}(), Set([1, 2]), Dict{Int,Vector{D.Operand}}())
-    return args, outs[1]
+    p = D._MemoryRoots(D._AnalysisWork(D._analysis_index(sci)), Set{Int}(), Set([1, 2]),
+        Dict{Int,Vector{D.Operand}}())
+    D._solve!(p, entry)
+    return p.variables, p.outputs[1]
 end
 
 @testset "One structural snapshot serves independent queries" begin

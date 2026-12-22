@@ -89,7 +89,7 @@ end
 
 # The compiler part handles operands, types and functions that are only known as `Any`: none of them may choose a method
 # at run time. The few calls that must (rules and types of other packages, compiler of Julia, closures and plans) are
-# all in the last section of `src/static.jl`.
+# all in the last section of `src/core/static.jl`.
 @testset "The compiler part has no dynamic call" begin
     SC, Types, Config = IRDiff.StructuredIRCode, IRDiff.TypeList, IRDiff.IRDiffConfig
     Activities = Tuple{Vararg{ActivityKind}}
@@ -109,20 +109,25 @@ end
         @test isempty(JET.get_reports(res))
     end
 
-    # JET does not follow `invokelatest`: it would hide a dynamic call anywhere else. The three calls of `forward.jl` are
-    # those of `forward_call`, which runs with the differentiated code. Every spelling counts, also in the extension.
+    # JET does not follow `invokelatest`: it would hide a dynamic call anywhere else. The three calls of
+    # `run_time_calls.jl` are those of `forward_call`, which runs with the differentiated code. Every spelling counts, also in the extension.
     latest = r"(invokelatest|_call_latest|invoke_in_world|_call_in_world\w*)\("
     counts = Dict{String,Int}()
-    for dir in ("src", "ext"), file in readdir(joinpath(pkgdir(IRDiff), dir))
-        n = count(latest, read(joinpath(pkgdir(IRDiff), dir, file), String))
-        n > 0 && (counts[file] = n)
+    for dir in ("src", "ext"), (path, _, files) in walkdir(joinpath(pkgdir(IRDiff), dir)),
+        file in files
+
+        endswith(file, ".jl") || continue
+        full = joinpath(path, file)
+        n = count(latest, read(full, String))
+        n > 0 && (counts[replace(relpath(full, pkgdir(IRDiff)), '\\' => '/')] = n)
     end
     # In `static.jl`, all of them are in the last section
-    static = read(joinpath(pkgdir(IRDiff), "src", "static.jl"), String)
+    static = read(joinpath(pkgdir(IRDiff), "src", "core", "static.jl"), String)
     @test !occursin(latest, first(split(static, "Boundary with open code")))
     # Both files are pinned: the boundary of `static.jl` must not grow silently either
     # (it was previously excluded from the count — audit §5.4, hole T1).
-    @test counts == Dict("forward.jl" => 3, "static.jl" => 24)
+    @test counts == Dict(
+        "src/forward/run_time_calls.jl" => 3, "src/core/static.jl" => 24)
 end
 
 # `target_modules = (IRDiff,)` throughout this file scopes the reports to this package.

@@ -38,6 +38,24 @@ to propagate activity and aliases, collect required primal values and generate b
 an allocation that needs a tangent from an argument that can safely be read again. Call effects, work queues and
 reachability seeds belong to individual queries. They never alter the structural facts seen by another query.
 
+## Where the code is
+
+| Folder | Content |
+| :--- | :--- |
+| `src/core/` | types and configuration, shadows, tape, plans already compiled |
+| `src/compiler/` | capture of the code, passes that change it before it is differentiated, compilation of the result |
+| `src/analysis/` | facts about the code: activity, memory, values to record, derivatives that would be lost |
+| `src/rules/` | rules of reverse mode; `arrays/` for whole arrays, `forward/` and `batch/` for forward mode |
+| `src/reverse/` | the two passes of reverse mode, and the functions that prepare and run them |
+| `src/forward/` | the single pass of forward mode, and the functions that prepare and run it |
+
+A function with its own treatment has its own method, `_forward_builtin!(::typeof(f), call)` for instance: supporting
+another function means writing a method, not adding a case to a list. The passes find the method by comparing the
+function with a table, so that no method is chosen when the program runs.
+
+Each cache belongs to one file, which defines how to empty it; `clear_plan_cache!` calls them all. The extensions use
+the exported functions and the names listed in `src/extension_interface.jl`.
+
 ## Numbers and memory
 
 A number has a *cotangent*, returned by the reverse pass. An array has a *shadow*, an array of the same size in which

@@ -204,7 +204,7 @@ const ALLOWED = mergewith(union,
         "_is_scalar_binary_func" => "f", "_save_rule_arrays!" => "ts"),
     # 3. Entry points: the signature and the activities of the call to differentiate
     allowed("analyze_structured_ir" => "numbers",
-        "differentiate_structured_ir" => "ret_type fwd_argtypes rev_argtypes",
+        "differentiate_structured_ir" => "ret_type",
         "compile_ad_plan_by_type" => "tt full_acts act_tup argtypes fwds_mc rev_mc",
         "get_or_compile_plan_by_type" => "tt full_acts argtypes cached plan",
         "compile_forward_plan" => "tt mask in_progress", "get_or_compile_forward_plan" => "tt mask in_progress cached plan",
@@ -213,18 +213,18 @@ const ALLOWED = mergewith(union,
     allowed("_CachedPlan" => "plan", "_store_plan!" => "plan",
         "store_plan!" => "plan", "lookup_plan" => "activities",
         "register_closure_source!" => "oc", "closure_source" => "oc", "DiffContext" => "sub_plan_cache",
-        "_differentiate_block_fwd!" => "child_plan", "_differentiate_block_rev!" => "child_plan arg_acts",
+        "_augment_child!" => "plan", "_reverse_child!" => "plan",
         "_capture_reverse" => "dummy_args", "FwdBuilder" => "in_progress", "_flags" => "mask",
         "_opaque_plan" => "cached in_progress mask oc plan", "_child_closure" => "mask rec tt",
         "_compile_forward_plan" => "closure in_progress mask mc rec", "_forward_closure_source" => "mask plan tt wide",
-        "_forward_function!" => "callee", "_forward_opaque!" => "callee mask", "_opaque_closure" => "plan",
+        "_forward_plan!" => "callee", "_forward_opaque!" => "callee mask", "_opaque_closure" => "plan",
         "_Key" => "parts", "_put!" => "d v value"),
     # 5. Tables of methods and code of Julia, whose elements are `Any`
     allowed("_scan_rule_world" => "fn",
         "resolve_method_instance" => "match matches tt", "_collect_memory_args" => "argtypes",
         "_check_while_loops" => "vals", "_collect_ir_locations" => "stmt", "_resolve_static_parameters!" => "stmt",
         "_position_of_parameter" => "tv", "_has_foreigncall" => "s", "_calls_foreign_code" => "s",
-        "_should_block_inlining_forward" => "u", "should_block_inlining" => "u", "_call_params" => "e",
+        "_should_block_inlining_forward" => "u", "_call_params" => "e",
         "_enzyme_arg_matches" => "target", "_enzyme_params_match_args" => "elem_p p sig", "_has_concrete_rrule" => "mm ms u",
         "_is_concrete_rrule_method" => "pf", "has_enzyme_rule" => "p_cfg p_func", "_matches_inactive" => "mm ms p2",
         "_has_concrete_frule" => "pf", "has_enzyme_forward_rule" => "p_func",
@@ -242,7 +242,7 @@ const ALLOWED = mergewith(union,
     allowed("_code_references_env_slot" => "stack x"),
     # 8. The configuration of a rule of `EnzymeRules` (its type holds an entry of `overwritten` for each argument), and
     # the function called with keyword arguments
-    allowed("_differentiate_block_fwd!" => "er_cfg", "_kw_enzyme_rule" => "F"),
+    allowed("_augment_enzyme!" => "er_cfg", "_kw_enzyme_rule" => "F"),
     # 9. Forward-closure capture also manipulates open result types and IR statements as data
     allowed("_independent_forward_result" => "T member members primals tangents",
         "_widen_forward_call_results!" => "callee stmt wide"),
@@ -262,7 +262,7 @@ function escapes(f)
     NEW_LOWERING ? f isa Function && parentmodule(f) === D :
     !(f in (getproperty, isempty))
 end
-# 6. The boundary with open code, in the last section of `src/static.jl`
+# 6. The boundary with open code, in the last section of `src/core/static.jl`
 const BOUNDARY = Set(split("_activity _among _check_strict _closure _construct _convert _eltype _error_string _extract_type _field_types _fieldnames \
     _has_inactive_rule _inactive _is_registered_chainrule _has_ignored_rules _has_inactive_kwarg _is_type_below _is_type_kind _keytype _known_global _map_types _params \
     _params_from _promote_op _raw_field_types _return_type _show_string _type_list _type_params _valtype _widenconst _wrapper _zero_of"))

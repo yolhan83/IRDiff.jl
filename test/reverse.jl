@@ -773,7 +773,7 @@ end
     # ciblés, au niveau IRS uniquement (pas de LLVM/codegen), déclarent la sémantique
     # d'internes précis nécessaires aux tests existants ; chacun raisonne sur
     # l'activité RÉELLE des arguments et du résultat
-    # (`IRDiff._active_foreigncall_decision`, src/foreign_calls.jl). Signature
+    # (`IRDiff._active_foreigncall_decision`, src/analysis/foreign_calls.jl). Signature
     # inconnue → erreur explicite, jamais de dérivée silencieusement fausse.
     D = IRDiff._active_foreigncall_decision
     TR = IRDiff.TypeRef
@@ -822,7 +822,7 @@ end
     # --- Intégration : cas supportés préservés (IRDiff supporte plus qu'Enzyme) ---
     # Enzyme 0.13.224 échoue en forward sur iddict_get (« Not yet implemented forward
     # for jl_eqtable_put ») ; IRDiff réussit dans les deux modes grâce aux règles
-    # sémantiques Dict/IdDict (src/dict_rules.jl). dict_values : parité (OK partout).
+    # sémantiques Dict/IdDict (src/rules/dict_rules.jl). dict_values : parité (OK partout).
     @test DI.gradient(B_f_iddict_get, B_FWD, 1.2) ≈ 1.0
     @test DI.gradient(B_f_iddict_get, B_REV, 1.2) ≈ 1.0
     @test DI.gradient(B_f_dict_values, B_FWD, 1.2) ≈ 1.0
@@ -845,7 +845,7 @@ end
     # forme kwcall `init`), dans `_rewritten_call` (pipeline REVERSE) ET
     # `_rewrite_forward_block!` (pipeline FORWARD), vers des boucles Julia ordinaires
     # séquentielles diferenciées nativement (`IRDiff._irc_mapreduce*`,
-    # src/call_rewrites.jl) — sur le modèle de l'override Enzyme (simple boucle
+    # src/compiler/call_rewrites.jl) — sur le modèle de l'override Enzyme (simple boucle
     # séquentielle, pas d'arbre pairwise), niveau IRS uniquement. Deux chemins :
     # AbstractArray CPU IndexLinear (boucle d'indices sur `LinearIndices`, axes
     # respectés, pas d'hypothèse 1:length ; IndexCartesian → chemin itérateur comme

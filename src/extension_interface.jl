@@ -1,0 +1,29 @@
+#=============================================================================
+ What the extensions may use, beside the exported functions
+
+ A function of this list keeps its arguments and its meaning when the code that it belongs to is rewritten; a test
+ checks that the extensions use nothing else of IRDiff.
+=============================================================================#
+
+const _EXTENSION_INTERFACE = (
+    # Reverse mode: one forward pass, then one reverse pass for each cotangent of the result
+    :execute_ad!,                # value, cotangents of the arguments and shadows
+    :execute_multi_pullback!,    # the same with several cotangents, read by a function given by the caller
+    :_call_ad,                   # runs a closure of a plan
+    :_fit_dret,                  # the cotangent that the reverse pass takes, from that of the caller
+    :_can_reverse_again,         # whether the reverse pass can run several times after one forward pass
+    :_input_activity,            # activity of the argument to differentiate
+    :_with_discarded_result,     # configuration of a plan whose caller does not use the result of the function
+    :_extract_arg_grad,          # gradient of an argument, from its cotangent and its shadow
+    :_store_grad!,               # the same, written in an array of the caller
+    # Forward mode: rules can be added to `jvp` and `jvp_batch`
+    :jvp, :jvp_batch,
+    :zero_tangent, :zero_tangent_batch,
+    :_tangent_prep,              # preparation that computes the tangent without the value
+    :_AUTO_FORWARD_LIMIT,        # largest number of directions chosen automatically
+    :EnzymeWidthError,           # a rule of `EnzymeRules` does not take this number of directions
+    # Binaries made by `juliac`
+    :_static_tangent, :_context_type,
+    # Functions compiled when the package is installed
+    :_Workload
+)

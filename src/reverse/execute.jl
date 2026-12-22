@@ -1,0 +1,197 @@
+#=============================================================================
+ Hot-Path Execution (Zero-Allocation, Strictly Type-Stable)
+=============================================================================#
+
+@inline _default_dret(::Nothing) = nothing
+@inline _default_dret(y::Real) = is_inactive_type(typeof(y)) ? nothing : one(y)
+@inline _default_dret(y::Complex{<:AbstractFloat}) = one(y)
+@inline _default_dret(y) = nothing
+
+@noinline _throw_no_default_dret(::Type{T}) where {T} = throw(ArgumentError(
+    "IRDiff reverse mode: no default output cotangent seed is defined for a primal result of type $T. " *
+    "Reverse-mode `derivative`/`gradient` seed the output cotangent with one for scalar (Number) results " *
+    "only. For a non-scalar active result, provide an explicit output cotangent (e.g. via `pullback`/" *
+    "`value_and_pullback` or `jacobian`) or define a rule for this function."))
+
+@inline function _resolve_dret(plan::AbstractReverseADPlan, y, dret)
+    plan.ret_activity == ACT_MIXED && return mixed_cotangent(y, dret)
+    if dret === nothing
+        d = _default_dret(y)
+        # B1: an active non-scalar result has no default seed. Fail with an explicit, documented
+        # ArgumentError instead of a silent zero seed (`_zero_bits`) or an internal TypeError
+        # inside the reverse opaque closure. Inactive (CONST) results and Number results keep
+        # the pre-existing behaviour (nothing seed / one seed).
+        if d === nothing && plan.ret_activity != ACT_CONST && !(y isa Number)
+            _throw_no_default_dret(typeof(y))
+        end
+        return d
+    end
+    return _structural(dret)
+end
+
+@inline _call_ad(mc::MistyClosure, args::Vararg{Any,N}) where {N} = mc.oc(args...)
+
+# Cotangent of the result that the reverse pass `oc` takes: `nothing` when the result is constant, and zero when there
+# is none for a result made of numbers
+@inline _fit_dret(mc::MistyClosure, dret) = _fit_dret(mc.oc, dret)
+@inline _fit_dret(oc::Core.OpaqueClosure{A}, dret) where {A} = _fit_dret(
+    fieldtype(A, 2), dret)
+@inline _fit_dret(::Type{Nothing}, dret) = nothing
+@inline _fit_dret(::Type{D}, dret) where {D} = dret
+@inline _fit_dret(::Type{D}, ::Nothing) where {D} = isbitstype(D) ? _zero_bits(D) :
+                                                    ((Nothing <: D) ? nothing :
+                                                     _throw_dret_mismatch(D))
+@inline _fit_dret(::Type{Nothing}, ::Nothing) = nothing
+@inline _fit_dret(::Type{BigFloat}, ::Nothing) = zero(BigFloat)
+
+@noinline _throw_dret_mismatch(::Type{D}) where {D} = throw(ArgumentError(
+    "IRDiff reverse mode: the reverse pass expects an output cotangent of type $D, but none was " *
+    "provided and no default seed exists for that type. Provide an explicit output cotangent " *
+    "(e.g. via `pullback`/`value_and_pullback`) or define a rule for this function."))
+
+"""
+    execute_ad!(prep::ADPrep, dret_in, f, args...)
+
+Execute forward and reverse AD passes on `prep` with zero heap allocations.
+Returns `(y, grads, prep.shadows)`.
+"""
+@inline function execute_ad!(prep::ADPrep, dret_in, f::F, args::Vararg{Any,N}) where {F,N}
+    return _execute_ad!(prep.plan.fwds_mc, prep, dret_in, f, args...)
+end
+
+@inline function _execute_ad!(
+        fw, prep::ADPrep, dret_in, f::F, args::Vararg{Any,N}) where {F,N}
+    reset!(prep.tape)
+    zero_shadow!(prep.shadows)
+    y = _call_ad(fw, prep.tape, f, args..., prep.shadows...)
+    dret = _resolve_dret(prep.plan, y, dret_in)
+    rev = prep.plan.rev_mc
+    grads = _call_ad(rev, prep.tape, _fit_dret(rev, dret), f, args..., prep.shadows...)
+    return (y, grads, prep.shadows)
+end
+
+@inline function execute_inplace_ad!(
+        prep::ADPrep, dy, f!::F, y, args::Vararg{Any,N}) where {F,N}
+    reset!(prep.tape)
+    zero_shadow!(prep.shadows)
+    _call_ad(prep.plan.fwds_mc, prep.tape, f!, y, args..., prep.shadows...)
+    accumulate_natural!(prep.shadows[2], dy)
+    rev = prep.plan.rev_mc
+    grads = _call_ad(
+        rev, prep.tape, _fit_dret(rev, nothing), f!, y, args..., prep.shadows...)
+    return (y, grads, prep.shadows)
+end
+
+@inline _extract_arg_grad(::Nothing, ::Nothing, x) = zero_rgrad(Core.Typeof(x))
+@inline _extract_arg_grad(g, ::Nothing, x) = g
+@inline _extract_arg_grad(::Nothing, sh, x) = make_shadow_copy(sh)
+@inline _extract_arg_grad(::Nothing, sh::Union{_SymmetricMatrix,_UnitTriangular}, x) = _natural(sh)
+@inline _extract_arg_grad(g, sh, x) = reconstruct_mixed_tangent(sh, g, Core.Typeof(x))
+
+@inline make_shadow_copy(::Nothing) = nothing
+@inline make_shadow_copy(x::Number) = x
+@inline make_shadow_copy(x::AbstractArray) = copy(x)
+@inline make_shadow_copy(x::Base.RefValue) = Ref(make_shadow_copy(x[]))
+@inline make_shadow_copy(x::Tuple) = map(make_shadow_copy, x)
+@inline make_shadow_copy(x::NamedTuple) = map(make_shadow_copy, x)
+@inline make_shadow_copy(x) = deepcopy(x)
+
+@inline function _store_grad!(dst::AbstractArray, ::Nothing, sh::AbstractArray)
+    copyto!(dst, sh isa _SymmetricMatrix ? _natural(sh) : sh)
+    return dst
+end
+@inline function _store_grad!(dst::AbstractArray, g::AbstractArray, ::Nothing)
+    copyto!(dst, g)
+    return dst
+end
+@inline function _store_grad!(dst::AbstractArray, ::Nothing, ::Nothing)
+    fill!(dst, zero(eltype(dst)))
+    return dst
+end
+@inline function _store_grad!(dst::Base.RefValue, g, ::Nothing)
+    dst[] = g
+    return dst
+end
+@inline function _store_grad!(dst::Base.RefValue, ::Nothing, sh::Base.RefValue)
+    dst[] = sh[]
+    return dst
+end
+@inline function _store_grad!(dst::Base.RefValue, ::Nothing, sh)
+    dst[] = sh
+    return dst
+end
+@inline function _store_grad!(dst, ::Nothing, sh)
+    zero_shadow!(dst)
+    accumulate_tangent!(dst, sh)
+    return dst
+end
+@inline function _store_grad!(dst, g, ::Nothing)
+    zero_shadow!(dst)
+    accumulate_tangent!(dst, g)
+    return dst
+end
+@inline _store_grad!(dst::Base.RefValue, ::Nothing, ::Nothing) = zero_shadow!(dst)
+@inline function _store_grad!(dst, ::Nothing, ::Nothing)
+    zero_shadow!(dst)
+    return dst
+end
+@inline function _store_grad!(dst, g, sh)
+    zero_shadow!(dst)
+    accumulate_tangent!(dst, reconstruct_mixed_tangent(sh, g, Core.Typeof(dst)))
+    return dst
+end
+
+@inline function _multi_rev_step!(
+        prep::ADPrep,
+        ptrs::Tuple,
+        dy_b,
+        f::F,
+        args::Tuple
+) where {F}
+    restore_ptrs!(prep.tape, ptrs)
+    zero_shadow!(prep.shadows)
+    rev = prep.plan.rev_mc
+    grads_b = _call_ad(
+        rev, prep.tape, _fit_dret(rev, _structural(dy_b)), f, args..., prep.shadows...)
+    return (grads_b, make_shadow_copy(prep.shadows))
+end
+
+@inline function _multi_full_step!(
+        prep::ADPrep,
+        dy_b,
+        f::F,
+        args::Tuple
+) where {F}
+    _, grads_b, sh_b = execute_ad!(prep, dy_b, f, args...)
+    return (grads_b, make_shadow_copy(sh_b))
+end
+
+# Whether the reverse pass can run several times after one forward pass. It cannot when it uses up what was
+# recorded: the tapes of the functions called, and those of the `EnzymeRules`, which may undo a mutation.
+@inline function _can_reverse_again(plan::AbstractReverseADPlan)::Bool
+    plan.has_overwrites && return false
+    for s in plan.tape_layout.slots
+        s.kind === :sub_tape && return false
+        s.kind === :enzyme_tape && return false
+    end
+    return true
+end
+
+@inline function execute_multi_pullback!(
+        prep::ADPrep, dys::NTuple{B,Any}, f::F, args::Vararg{Any,N}) where {B,F,N}
+    B == 0 && return (f(args...), ())
+    if _can_reverse_again(prep.plan)
+        reset!(prep.tape)
+        zero_shadow!(prep.shadows)
+        y = _call_ad(prep.plan.fwds_mc, prep.tape, f, args..., prep.shadows...)
+        ptrs = checkpoint_ptrs(prep.tape)
+        results = ntuple(b -> _multi_rev_step!(prep, ptrs, dys[b], f, args), Val(B))
+        return (y, results)
+    else
+        res1 = execute_ad!(prep, dys[1], f, args...)
+        y = res1[1]
+        r1 = (res1[2], make_shadow_copy(res1[3]))
+        rest = ntuple(b -> _multi_full_step!(prep, dys[b + 1], f, args), Val(B - 1))
+        return (y, (r1, rest...))
+    end
+end

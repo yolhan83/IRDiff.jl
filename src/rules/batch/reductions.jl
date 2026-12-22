@@ -1,0 +1,138 @@
+#=============================================================================
+ Reductions (`sum`, `prod`, `maximum`, `minimum`, `mapreduce`, `extrema`)
+=============================================================================#
+
+@inline function _reduce_batch_duals(::Val{B}, op, bc, nt::NamedTuple) where {B}
+    if haskey(nt, :dims) && !(nt.dims isa Colon)
+        rs = mapreduce(identity, op, Base.Broadcast.materialize(bc); nt...)
+        y = map(_bdual_val, rs)
+        dys = ntuple(b -> map(e -> _bdual_deriv(e, b), rs), Val(B))
+        return (y, TangentBatch(dys))
+    end
+    r = mapreduce(identity, op, bc; nt...)
+    return (_bdual_val(r), TangentBatch(ntuple(b -> _bdual_deriv(r, b), Val(B))))
+end
+
+@inline function _batch_dual_init(::Val{B}, nt::NamedTuple) where {B}
+    (haskey(nt, :init) && nt.init isa AbstractFloat) || return nt
+    z = zero(nt.init)
+    return merge(nt, (init = _BatchDual{B,typeof(z)}(nt.init, ntuple(_ -> z, Val(B))),))
+end
+
+@inline function _jvp_mapreduce_batch(
+        ::Val{B}, f, df, op, x, dx, nt::NamedTuple) where {B}
+    if df === nothing && !is_gpu_array(x) && !_has_batch_host_array(dx)
+        mask = _tangent_mask((dx,))
+        k = _batch_dual_kernel(Val(B), f, mask)
+        bops = _batch_bc_operands(Val(B), (dx,))
+        T = Base.promote_op(k, _bc_eltype(x), map(_bc_eltype, bops)...)
+        if T <: _BatchDualResult && T !== Union{}
+            bc = Base.Broadcast.instantiate(Base.Broadcast.broadcasted(k, x, bops...))
+            # Base types the result of a reduction after `init`, and `FastMath` operators have no dual method. New
+            # names in another function: reassigning `op` or `nt` here would make them unstable
+            return _reduce_batch_duals(
+                Val(B), _plain_op(op), bc, _batch_dual_init(Val(B), nt))
+        end
+    end
+    y, d1 = _jvp_mapreduce(f, _lane(df, 1), op, x, _lane(dx, 1), nt)
+    d1 === nothing && return (y, nothing)
+    rest = ntuple(
+        i -> _jvp_mapreduce(f, _lane(df, i + 1), op, x, _lane(dx, i + 1), nt)[2],
+        Val(B - 1))
+    return (y, _pack_batch(y, d1, rest))
+end
+
+@inline function _jvp_mapreduce_batch(::Val{B}, f::Base.ExtremaMap, df,
+        ::typeof(Base._extrema_rf), x, dx, nt::NamedTuple) where {B}
+    return _jvp_extrema_batch(
+        Val(B), f.f, tangent_getfield_batch(Val(B), f.f, df, :f), x, dx, nt)
+end
+
+@inline _bextrema_val(t::Tuple{Any,Any}) = (_bdual_val(t[1]), _bdual_val(t[2]))
+@inline _bextrema_deriv(t::Tuple{Any,Any}, b::Int) = (
+    _bdual_deriv(t[1], b), _bdual_deriv(t[2], b))
+
+@inline function _jvp_extrema_batch(::Val{B}, f, df, x, dx, nt::NamedTuple) where {B}
+    if df === nothing && !is_gpu_array(x) && !_has_batch_host_array(dx)
+        mask = _tangent_mask((dx,))
+        k = _batch_dual_kernel(Val(B), f, mask)
+        bops = _batch_bc_operands(Val(B), (dx,))
+        T = Base.promote_op(k, _bc_eltype(x), map(_bc_eltype, bops)...)
+        if T <: _BatchDualResult && T !== Union{}
+            bc = Base.Broadcast.instantiate(Base.Broadcast.broadcasted(k, x, bops...))
+            if haskey(nt, :dims) && !(nt.dims isa Colon)
+                rs = extrema(Base.Broadcast.materialize(bc); nt...)
+                y = map(_bextrema_val, rs)
+                dys = ntuple(b -> map(e -> _bextrema_deriv(e, b), rs), Val(B))
+                return (y, TangentBatch(dys))
+            end
+            r = extrema(bc; nt...)
+            return (_bextrema_val(r),
+                TangentBatch(ntuple(b -> _bextrema_deriv(r, b), Val(B))))
+        end
+    end
+    y, d1 = _jvp_extrema(f, _lane(df, 1), x, _lane(dx, 1), nt)
+    d1 === nothing && return (y, nothing)
+    rest = ntuple(
+        i -> _jvp_extrema(f, _lane(df, i + 1), x, _lane(dx, i + 1), nt)[2], Val(B - 1))
+    return (y, _pack_batch(y, d1, rest))
+end
+
+@inline function jvp_batch(
+        ::Val{B}, ::typeof(sum), xs::Tuple{_NumArray}, dxs::Tuple) where {B}
+    y = sum(xs[1])
+    dx = dxs[1]
+    dx === nothing && return (y, nothing)
+    return (y, TangentBatch(ntuple(b -> sum(@inbounds(dx.vals[b])), Val(B))))
+end
+@inline jvp_batch(
+::Val{B}, ::typeof(sum), xs::Tuple{Any,_NumArray}, dxs::Tuple) where {B} = _jvp_mapreduce_batch(
+    Val(B), xs[1], dxs[1], Base.add_sum, xs[2], dxs[2], (;))
+@inline function jvp_batch(::Val{B}, ::typeof(Core.kwcall),
+        xs::Tuple{NamedTuple,typeof(sum),_NumArray}, dxs::Tuple) where {B}
+    y = sum(xs[3]; xs[1]...)
+    dx = dxs[3]
+    dx === nothing && return (y, nothing)
+    dnt = _drop_init(xs[1])
+    return (y, TangentBatch(ntuple(b -> sum(@inbounds(dx.vals[b]); dnt...), Val(B))))
+end
+@inline jvp_batch(::Val{B}, ::typeof(Core.kwcall),
+xs::Tuple{NamedTuple,typeof(sum),Any,_NumArray}, dxs::Tuple) where {B} = _jvp_mapreduce_batch(
+    Val(B), xs[3], dxs[3], Base.add_sum, xs[4], dxs[4], xs[1])
+
+for (r, op) in ((prod, Base.mul_prod), (maximum, max), (minimum, min))
+    @eval begin
+        @inline jvp_batch(
+        ::Val{B}, ::typeof($r), xs::Tuple{_NumArray}, dxs::Tuple) where {B} = _jvp_mapreduce_batch(
+            Val(B), identity, nothing, $op, xs[1], dxs[1], (;))
+        @inline jvp_batch(
+        ::Val{B}, ::typeof($r), xs::Tuple{Any,_NumArray}, dxs::Tuple) where {B} = _jvp_mapreduce_batch(
+            Val(B), xs[1], dxs[1], $op, xs[2], dxs[2], (;))
+        @inline jvp_batch(::Val{B}, ::typeof(Core.kwcall),
+        xs::Tuple{NamedTuple,typeof($r),_NumArray}, dxs::Tuple) where {B} = _jvp_mapreduce_batch(
+            Val(B), identity, nothing, $op, xs[3], dxs[3], xs[1])
+        @inline jvp_batch(::Val{B}, ::typeof(Core.kwcall),
+        xs::Tuple{NamedTuple,typeof($r),Any,_NumArray}, dxs::Tuple) where {B} = _jvp_mapreduce_batch(
+            Val(B), xs[3], dxs[3], $op, xs[4], dxs[4], xs[1])
+    end
+end
+
+@inline jvp_batch(::Val{B}, ::typeof(mapreduce),
+xs::Tuple{Any,Any,_NumArray}, dxs::Tuple) where {B} = _jvp_mapreduce_batch(
+    Val(B), xs[1], dxs[1], xs[2], xs[3], dxs[3], (;))
+@inline jvp_batch(::Val{B}, ::typeof(Core.kwcall),
+xs::Tuple{NamedTuple,typeof(mapreduce),Any,Any,_NumArray}, dxs::Tuple) where {B} = _jvp_mapreduce_batch(
+    Val(B), xs[3], dxs[3], xs[4], xs[5], dxs[5], xs[1])
+
+@inline jvp_batch(
+::Val{B}, ::typeof(extrema), xs::Tuple{_NumArray}, dxs::Tuple) where {B} = _jvp_extrema_batch(
+    Val(B), identity, nothing, xs[1], dxs[1], (;))
+@inline jvp_batch(
+::Val{B}, ::typeof(extrema), xs::Tuple{Any,_NumArray}, dxs::Tuple) where {B} = _jvp_extrema_batch(
+    Val(B), xs[1], dxs[1], xs[2], dxs[2], (;))
+@inline jvp_batch(::Val{B}, ::typeof(Core.kwcall),
+xs::Tuple{NamedTuple,typeof(extrema),_NumArray}, dxs::Tuple) where {B} = _jvp_extrema_batch(
+    Val(B), identity, nothing, xs[3], dxs[3], xs[1])
+@inline jvp_batch(::Val{B}, ::typeof(Core.kwcall),
+xs::Tuple{NamedTuple,typeof(extrema),Any,_NumArray}, dxs::Tuple) where {B} = _jvp_extrema_batch(
+    Val(B), xs[3], dxs[3], xs[4], dxs[4], xs[1])

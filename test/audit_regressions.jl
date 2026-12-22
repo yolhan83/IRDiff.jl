@@ -1075,7 +1075,7 @@ end
     @test_throws BoundsError DI.gradient(x -> up(x, 0, 1), AutoIRDiff(), x)
 end
 
-# `for v in x` over an array becomes a loop on the indices (`src/array_loops.jl`), unless the body may change the size
+# `for v in x` over an array becomes a loop on the indices (`src/compiler/array_loops.jl`), unless the body may change the size
 @testset "Loops over the entries of an array" begin
     simple(x) = (s = zero(eltype(x));
     for v in x

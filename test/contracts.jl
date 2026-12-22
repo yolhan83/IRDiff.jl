@@ -428,4 +428,27 @@ _ct_through(x, b) = (b .= x; sum(abs2, b))
         # A forbidden call that is not in an `Expr`
         @test_throws ArgumentError IRDiff._static_conv(Core.ReturnNode(prepare_gradient))
     end
+
+    @testset "The extensions keep to their interface" begin
+        used = Set{Symbol}()
+        for (dir, _, files) in walkdir(joinpath(pkgdir(IRDiff), "ext")), file in files
+            for m in eachmatch(r"IRDiff\.@?([\w!]+)", read(joinpath(dir, file), String))
+                push!(used, Symbol(m[1]))
+            end
+        end
+        is_module(n) = getfield(IRDiff, n) isa Module &&
+                       parentmodule(getfield(IRDiff, n)) !== IRDiff
+        @test all(n -> isdefined(IRDiff, n), IRDiff._EXTENSION_INTERFACE)
+        # The macro `@ignore_rules` and the types of other packages are not parts of IRDiff that may change
+        internal = filter(used) do n
+            !Base.isexported(IRDiff, n) && !Base.isexported(IRDiff, Symbol('@', n)) &&
+                !is_module(n) && Base.binding_module(IRDiff, n) === IRDiff
+        end
+        @test internal == Set(IRDiff._EXTENSION_INTERFACE)
+    end
+
+    @testset "Calls on a dictionary that are replaced by their argument" begin
+        f(x) = (d = Dict(1 => x[1]); merge!(d); sizehint!(d, 8); d[1] * x[2])
+        @test gradient(f, [2.0, 3.0]) == [3.0, 2.0]
+    end
 end
