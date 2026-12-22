@@ -242,6 +242,13 @@ end
 
 # The compiler of Julia
 _widenconst(@nospecialize(T))::Type = Base.invokelatest(CC.widenconst, T)::Type
+function _generate_closure(
+        world::UInt, @nospecialize(sig), @nospecialize(rt_lb), @nospecialize(rt),
+        src::Core.CodeInfo, nargs::Int, do_compile::Bool, @nospecialize(env...))::Core.OpaqueClosure
+    return Base.invoke_in_world(world, Base.Experimental.generate_opaque_closure,
+        sig, rt_lb, rt, src, nargs, false, env...;
+        mod = IRDiff, do_compile = do_compile, isinferred = false)::Core.OpaqueClosure
+end
 function _return_type(@nospecialize(f), @nospecialize(tt), world::UInt)
     Base.invokelatest(CC.return_type, f, tt, world)
 end

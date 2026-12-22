@@ -12,6 +12,15 @@
 @inline _unwrap_arg(x::EnzymeCore.MixedDuplicated) = x.val
 
 @inline _arg_activity(x) = classify_type(Core.Typeof(x))
+
+# Activity of the argument to differentiate, asked when the derivative is prepared
+function _input_activity(@nospecialize(x))::ActivityKind
+    T = Core.Typeof(x)
+    _hides_activity(TypeRef(T)) &&
+        throw(ArgumentError("IRDiff reverse mode cannot differentiate \
+$(_hidden_message(TypeRef(T))). Give concrete types to the fields of the argument, for example with type parameters."))
+    return classify_type(T)
+end
 @inline _arg_activity(::EnzymeCore.Const) = ACT_CONST
 @inline _arg_activity(::EnzymeCore.Active) = ACT_ACTIVE
 @inline _arg_activity(::EnzymeCore.Duplicated) = ACT_DUPLICATED
@@ -210,14 +219,15 @@ function compile_ad_plan_by_type(
 
     ir_fwd = lower_to_ir(sci_fwd, config.verify_ir)
     ir_rev = lower_to_ir(sci_rev, config.verify_ir)
-    fwds_mc = make_misty_closure(ir_fwd; verify = config.verify_ir)
-    rev_mc = make_misty_closure(ir_rev; verify = config.verify_ir)
+    fwds_mc = make_misty_closure(ir_fwd; verify = config.verify_ir, world = world)
+    rev_mc = make_misty_closure(ir_rev; verify = config.verify_ir, world = world)
     _check_strict(fwds_mc, "reverse plan (forward pass)", TypeRef(tt))
     _check_strict(rev_mc, "reverse plan (reverse pass)", TypeRef(tt))
     register_closure_source!(fwds_mc.oc, sci_fwd)
     register_closure_source!(rev_mc.oc, sci_rev)
 
-    gradient_mc = _derivative_closure(sci_fwd, FuncRef(fwds_mc), ret_type, false, config)
+    gradient_mc = _derivative_closure(
+        sci_fwd, FuncRef(fwds_mc), ret_type, false, config, world)
     act_tup = full_acts
     return _construct(
         CompiledADPlan,
@@ -256,10 +266,7 @@ function get_or_compile_plan(
     tt = Tuple{Core.Typeof(f),argtypes.parameters...}
     numbers = _cached_number_types(tt, world).type
     if numbers !== Union{}
-        config = IRDiffConfig(
-            config.checkpointing, config.chainrules_fallback, config.verify_ir,
-            config.prune_throws, config.forward, numbers, config.aliased, config.discard_result,
-            config.width, config.enzyme_rules, config.chainrules_warn, config.restore_inputs)
+        config = _with_numbers(config, TypeRef(numbers))
     end
     return get_or_compile_plan_by_type(
         tt, full_acts, config; world, f = FuncRef(f), argtypes)

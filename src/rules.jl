@@ -228,6 +228,7 @@ function has_enzyme_rule(f::FuncRef, argtypes::TypeRef, own_only::Bool = false,
     ms = try
         methods(EnzymeCore.EnzymeRules.augmented_primal, query_sig.type)
     catch
+        _rethrow_interrupt()
         return false
     end
 
@@ -677,17 +678,52 @@ end
     ChainRulesCore.rrule_via_ad(rcfg::IRDiffRuleConfig, f, args...)
 
 Delegate higher-order AD callbacks from ChainRules (e.g. `sum(f, x)`,
-`mapreduce`) back into `IRDiff`'s `value_and_pullback`.
+`mapreduce`) back into `IRDiff`'s reverse mode.
+
+`f` runs once, here: its effects are not repeated, and the pullback reverses the execution that returned the value.
+Some reverse passes use up what this execution recorded. The pullback then runs `f` again when it is applied another
+time, and throws an `ArgumentError` when `f` does not return the same value.
 """
 function ChainRulesCore.rrule_via_ad(rcfg::IRDiffRuleConfig, f, args...)
     # One preparation per call: ChainRules may apply the pullbacks in any order
     prep = prepare_ad(f, args...; config = rcfg.config)
-    y = f(args...)
-    function irdiff_rrule_via_ad_pullback(dy)
-        _, grads, shadows = execute_ad!(prep, ChainRulesCore.unthunk(dy), f, args...)
-        return map(_to_cr_tangent, map(_extract_arg_grad, grads, shadows, (f, args...)))
+    y = _record!(prep, f, args...)
+    return y, _RecordedPullback(prep, f, args, y, checkpoint_ptrs(prep.tape), false)
+end
+
+# Forward pass alone
+function _record!(prep::ADPrep, f, args...)
+    reset!(prep.tape)
+    zero_shadow!(prep.shadows)
+    return _call_ad(prep.plan.fwds_mc, prep.tape, f, args..., prep.shadows...)
+end
+
+mutable struct _RecordedPullback{P,F,A<:Tuple,Y,I<:Tuple}
+    const prep::P
+    const f::F
+    const args::A
+    const y::Y
+    const ptrs::I
+    used::Bool
+end
+
+function (pb::_RecordedPullback)(dy)
+    (; prep, f, args) = pb
+    if pb.used
+        if _can_reverse_again(prep.plan)
+            restore_ptrs!(prep.tape, pb.ptrs)
+            zero_shadow!(prep.shadows)
+        else
+            isequal(_record!(prep, f, args...), pb.y) || throw(ArgumentError(
+                "IRDiff: this pullback of `$f` cannot be applied again. The function does not return the same value \
+                when it runs another time: it modifies its arguments, or depends on a state."))
+        end
     end
-    return y, irdiff_rrule_via_ad_pullback
+    pb.used = true
+    rev = prep.plan.rev_mc
+    dret = _fit_dret(rev, _resolve_dret(prep.plan, pb.y, ChainRulesCore.unthunk(dy)))
+    grads = _call_ad(rev, prep.tape, dret, f, args..., prep.shadows...)
+    return map(_to_cr_tangent, map(_extract_arg_grad, grads, prep.shadows, (f, args...)))
 end
 
 #=============================================================================
@@ -738,6 +774,12 @@ Select the AD rule strategy for calling `f` with `argtypes` in strict priority:
 4. `:enzyme`
 5. `:chainrule`
 6. `:recurse`
+
+Exceptions to this order:
+- a rule named with [`@import_chainrule`](@ref) comes before those of `EnzymeRules`;
+- a call with keywords that has an `EnzymeRules` rule takes it before the primitives;
+- [`@ignore_rules`](@ref) skips the rules of other packages, not the primitives;
+- calls on immutable arrays and on dual numbers of another package only take an imported or an `EnzymeRules` rule.
 """
 function resolve_call_rule(
         f::FuncRef, argtypes::TypeRef, config::IRDiffConfig)::Symbol

@@ -241,12 +241,12 @@ end
     y = max(a, b)
     da_y = _as_type(y, _tz(da, y))
     db_y = _as_type(y, _tz(db, y))
-    return (y, ifelse(a > b, da_y, ifelse(a < b, db_y, (da_y + db_y) / 2)))
+    return (y, ifelse(a > b, da_y, ifelse(a < b, db_y, da_y / 2 + db_y / 2)))
 end
 
 @inline function _scalar_min_jvp(a, b, da, db)
     y = min(a, b)
     da_y = _as_type(y, _tz(da, y))
     db_y = _as_type(y, _tz(db, y))
-    return (y, ifelse(a < b, da_y, ifelse(a > b, db_y, (da_y + db_y) / 2)))
+    return (y, ifelse(a < b, da_y, ifelse(a > b, db_y, da_y / 2 + db_y / 2)))
 end

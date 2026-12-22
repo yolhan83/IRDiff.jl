@@ -97,6 +97,7 @@ function _collect_call_effects!(
             resolve_call_rule(
                 f, TypeRef(Tuple{_raw_types(types[(via_value ? 1 : 2):end])...}), config)
         catch
+            _rethrow_interrupt()
             :recurse
         end
         params = if rule === :recurse
@@ -126,6 +127,7 @@ function _call_params(tt::TypeRef, config::IRDiffConfig, world::UInt)::_CallPara
         CC.is_effect_free(Base.infer_effects(
             F.instance, Tuple{_raw_types(types[2:end])...}; world = world))
     catch
+        _rethrow_interrupt()
         false
     end
     in_progress = get!(() -> _Key[], task_local_storage(), :IRDiff_reading)::Vector{_Key}

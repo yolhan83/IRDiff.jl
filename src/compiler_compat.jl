@@ -1,4 +1,4 @@
-# Compiler compatibility layer for Julia 1.13 & IRDiff.jl
+# Compiler compatibility layer for Julia 1.13 and 1.14 & IRDiff.jl
 
 get_world_counter()::UInt = Base.get_world_counter()
 
@@ -13,11 +13,19 @@ ir_verify(ir::IRCode) = CC.verify_ir(ir)
 
 widen_type(T::TypeRef)::TypeRef = TypeRef(widen_type(T.type))
 
+# A failed query means that the types are too general to answer. An interruption says nothing about them: taken for an
+# answer, it would hide a rule. To call in a `catch` block.
+function _rethrow_interrupt()
+    last(current_exceptions()).exception isa InterruptException && rethrow()
+    return nothing
+end
+
 function infer_return_type(f::FuncRef, @nospecialize(tt::Type{<:Tuple}),
         world::UInt = get_world_counter())
     return try
         widen_type(_return_type(f.f, tt, world))
     catch
+        _rethrow_interrupt()
         Any
     end
 end
@@ -34,6 +42,29 @@ function resolve_method_instance(
     end
     match = only(matches)
     return CC.specialize_method(match)
+end
+
+# Whether a call by dispatch with arguments of type `tt` can only run the method `m`
+function _only_method(tt::TypeRef, m::Method, world::UInt)::Bool
+    matches = Base._methods_by_ftype(tt.type, 4, world)
+    matches isa Vector || return false
+    isempty(matches) && return false
+    for match in matches
+        (match::Core.MethodMatch).method === m || return false
+    end
+    return true
+end
+
+# `invoke(f, Tuple{Real}, x)` may run another method than `f(x)`
+function _invokes_other_method(mi::Union{Nothing,MethodInstance,Core.CodeInstance},
+        tt::TypeRef, world::UInt)::Bool
+    mi === nothing && return false
+    mi isa Core.CodeInstance && return _invokes_other_method(
+        CC.get_ci_mi(mi)::MethodInstance, tt, world)
+    mi.def isa Method || return false
+    # The types of the arguments may be less precise in the generated code than where the method was chosen
+    return !_only_method(tt, mi.def, world) &&
+           !_only_method(TypeRef(mi.specTypes), mi.def, world)
 end
 
 function _resolve_gr_val(@nospecialize(x))
@@ -81,9 +112,42 @@ else
     _partition_globalref(x::GlobalRef) = x
 end
 
+# The global that an operand designates, whatever the version of Julia
+function _global_of(o::Operand)::Union{Nothing,GlobalRef}
+    _raw(o) isa GlobalRef && return _raw(o)::GlobalRef
+    @static if isdefined(Core, :BindingPartition) && isdefined(Base, :partition_owner)
+        _raw(o) isa Core.BindingPartition &&
+            return Base.partition_owner(_raw(o)::Core.BindingPartition).globalref::GlobalRef
+    end
+    return nothing
+end
+# The global that `global x = v` writes
+function _assigned_global(stmt::Expr)::Union{Nothing,GlobalRef}
+    stmt.head === :(=) && length(stmt.args) == 2 || return nothing
+    return _global_of(Operand(stmt.args[1]))
+end
+
 _sanitize_ir_globalrefs!(ir::IRCode)::IRCode = _replace_globals!(ir, _is_global)
 # Resolve constant partitions at capture, except user values whose identity must survive IR copies
-_resolve_const_partitions!(ir::IRCode)::IRCode = _replace_globals!(ir, _is_const_partition)
+_resolve_const_partitions!(ir::IRCode)::IRCode = _replace_globals!(
+    _global_assignments!(ir), _is_const_partition)
+# Julia 1.13 optimizes `global x = v` into `setglobal!(module, :x, v)`: IRStructurizer.copy cannot copy the module. It gets
+# the form that Julia 1.14 uses (see `_assigned_global`), until the final closure is lowered.
+function _global_assignments!(ir::IRCode)::IRCode
+    for i in eachindex(ir.stmts.stmt)
+        ir.stmts.stmt[i] isa Expr || continue
+        stmt = ir.stmts.stmt[i]::Expr
+        stmt.head === :call && length(stmt.args) == 4 || continue
+        f, mod, name = Operand(stmt.args[1]), Operand(stmt.args[2]), Operand(stmt.args[3])
+        is_set = _raw(f) === Core.setglobal! ||
+                 _raw(f) isa GlobalRef && (_raw(f)::GlobalRef).name === :setglobal!
+        is_set && _raw(mod) isa Module && _raw(name) isa QuoteNode &&
+            _quote_value(name) isa Symbol || continue
+        ir.stmts.stmt[i] = Expr(
+            :(=), GlobalRef(_raw(mod)::Module, _quote_value(name)::Symbol), stmt.args[4])
+    end
+    return ir
+end
 
 # Julia 1.14: the library of a `ccall`, `(:name, lib)`, may hold a partition inside an expression
 function _resolve_nested_partitions!(ex::Expr)
@@ -127,6 +191,8 @@ function _replace_globals!(ir::IRCode, is::F)::IRCode where {F}
             if nv !== s.val
                 stmts[i] = ReturnNode(nv)
             end
+        elseif s isa Core.GotoIfNot && is(s.cond)
+            stmts[i] = Core.GotoIfNot(_resolve_gr_val(s.cond), s.dest)
         elseif s isa Core.PiNode && is(s.val)
             stmts[i] = Core.PiNode(_resolve_gr_val(s.val), s.typ)
         elseif s isa Core.PhiNode
@@ -140,6 +206,28 @@ function _replace_globals!(ir::IRCode, is::F)::IRCode where {F}
                 end
             end
         end
+    end
+    return ir
+end
+
+# The generated code is inferred again, from calls resolved by dispatch: an `invoke` of another method than the one that
+# dispatch selects keeps its method, which the builtin `invoke` accepts in place of a signature.
+function _invoked_instance(@nospecialize(x))::Union{Nothing,MethodInstance}
+    x isa Core.CodeInstance && return CC.get_ci_mi(x)::MethodInstance
+    return x isa MethodInstance ? x : nothing
+end
+function _keep_invoked_methods!(ir::IRCode, world::UInt)
+    for i in eachindex(ir.stmts.stmt)
+        ir.stmts.stmt[i] isa Expr || continue
+        stmt = ir.stmts.stmt[i]::Expr
+        stmt.head === :invoke || continue
+        mi = _invoked_instance(stmt.args[1])
+        mi === nothing && continue
+        types = _map_types(
+            k -> widen_type(CC.argextype(stmt.args[k], ir)), 2:length(stmt.args))
+        _invokes_other_method(mi, TypeRef(Tuple{_raw_types(types)...}), world) || continue
+        ir.stmts.stmt[i] = Expr(
+            :call, Core.invoke, stmt.args[2], mi.def::Method, stmt.args[3:end]...)
     end
     return ir
 end
@@ -173,8 +261,19 @@ function _rewrite_codeinfo_for_inference(@nospecialize(x))
         return Core.PhiNode(copy(x.edges), vals)
     elseif x isa PiNode
         return _rewrite_codeinfo_for_inference(x.val)
+    elseif _is_unhandled_node(x)
+        throw(ArgumentError("IRDiff cannot generate code with a `$(nameof(typeof(x)))`"))
     end
     return x
+end
+
+# A node of the IR of Julia that may contain values, and that the functions that rewrite the generated code do not know:
+# those of `try`/`catch`, which the structured IR does not have, or a node of a later version of Julia
+function _is_unhandled_node(@nospecialize(x))::Bool
+    T = typeof(x)
+    return T.name.module === Core && endswith(String(nameof(T)), "Node") &&
+           !(x isa Union{Core.GotoNode,QuoteNode,ReturnNode,PiNode,Core.PhiNode,
+               Core.UpsilonNode,Core.NewvarNode,LineNumberNode})
 end
 
 """
@@ -196,6 +295,7 @@ function make_misty_closure(
         do_compile::Bool = true,
         optimize::Bool = true,
         narrow_return::Bool = false,
+        world::UInt = get_world_counter(),
         @nospecialize(rettype::Union{Nothing,Type}=nothing)
 )
     ir = CC.copy(ir)
@@ -211,7 +311,7 @@ function make_misty_closure(
         return MistyClosure(ir, env...; do_compile = do_compile)
     end
 
-    ir_ci = CC.copy(ir)
+    ir_ci = _keep_invoked_methods!(CC.copy(ir), world)
     ir_ci.debuginfo.def === nothing && (ir_ci.debuginfo.def = :var"IRDiff generated")
     nargtypes = length(ir_ci.argtypes)
     src = ccall(:jl_new_code_info_uninit, Ref{CodeInfo}, ())
@@ -240,15 +340,15 @@ function make_misty_closure(
     rt = rettype === nothing ? CC.compute_ir_rettype(ir_ci) : rettype
     # An explicit `rettype` is also the lower bound: the type of the closure then does not depend on inference
     rt_lb = rettype === nothing || narrow_return ? Union{} : rettype
-    oc = Base.Experimental.generate_opaque_closure(
-        sig, rt_lb, rt, src, nargtypes - 1, false, env...;
-        mod = IRDiff, do_compile = do_compile, isinferred = false
-    )
-    # B1/CRASH-1: an eagerly compiled opaque closure whose type parameter declares a
+    # A closure is inferred and runs in the world of the task that creates it, which may be older than that of the
+    # captured code (a function defined by the caller, a plan asked for an explicit world)
+    oc = _generate_closure(world, sig, rt_lb, rt, src, nargtypes - 1, do_compile, env...)
+    invoke(_track_closure!, Tuple{Core.OpaqueClosure}, oc)
+    # An eagerly compiled opaque closure whose type parameter declares a
     # return type that disagrees with the return type Julia infers for its code corrupts
-    # memory when called through the generic (dynamic) dispatch path — observed as a
-    # segfault in `typekeyvalue_hash` for forward plans whose return type is a
-    # non-concrete Union with an inactive tangent (e.g. `f(x::Int) = x == 0 ? 0 : (x,)`).
+    # memory when called through the generic (dynamic) dispatch path, for example a
+    # forward plan whose return type is a non-concrete Union with an inactive tangent
+    # (`f(x::Int) = x == 0 ? 0 : (x,)`).
     # Eager compilation bakes a return layout that disagrees with the closure's type
     # parameter; deferring compilation to the first call compiles consistently and
     # returns correct values through every call path. Detect the mismatch (only possible
@@ -258,10 +358,7 @@ function make_misty_closure(
     # with `invoke` so this compiler-part call remains statically dispatched (JET).
     if do_compile && !Base.isconcretetype(rt) &&
        !(invoke(_oc_return_consistent, Tuple{Core.OpaqueClosure,Type}, oc, sig)::Bool)
-        oc = Base.Experimental.generate_opaque_closure(
-            sig, rt_lb, rt, src, nargtypes - 1, false, env...;
-            mod = IRDiff, do_compile = false, isinferred = false
-        )
+        oc = _generate_closure(world, sig, rt_lb, rt, src, nargtypes - 1, false, env...)
     end
     return _construct(MistyClosure, oc, Ref(ir))::MistyClosure
 end
@@ -269,7 +366,7 @@ end
 # Whether the eager compilation of `oc` agrees with the return type its own type
 # parameter declares. `Base.return_types` re-runs inference on the closure's code; when
 # it disagrees with the declared parameter, calls through the generic dispatch path read
-# the return value with the wrong layout (B1/CRASH-1: segfault in `typekeyvalue_hash`).
+# the return value with the wrong layout.
 # An inference failure is treated as inconsistent: lazy compilation is the safe direction.
 function _oc_return_consistent(oc::Core.OpaqueClosure, sig::Type)::Bool
     param = Base.unwrap_unionall(typeof(oc)).parameters[2]
@@ -363,7 +460,21 @@ an error.
 function lower_to_ir(sci::StructuredIRCode, verify::Bool = true)
     verify && _verify_structured_ir(sci, true)
     _check_while_loops(sci.entry)
-    return CC.IRCode(sci)
+    return _lower_global_assignments!(CC.IRCode(sci))
+end
+
+# The inference of an opaque closure does not accept the global of `_assigned_global` as a target in Julia 1.14
+# ("Internal error: during type inference"). `setglobal!` does the same store.
+function _lower_global_assignments!(ir::IRCode)::IRCode
+    for i in eachindex(ir.stmts.stmt)
+        ir.stmts.stmt[i] isa Expr || continue
+        stmt = ir.stmts.stmt[i]::Expr
+        g = _assigned_global(stmt)
+        g === nothing && continue
+        ir.stmts.stmt[i] = Expr(
+            :call, Core.setglobal!, g.mod, QuoteNode(g.name), stmt.args[2], QuoteNode(:release))
+    end
+    return ir
 end
 function _check_while_loops(block::Block)
     for inst in instructions(block)

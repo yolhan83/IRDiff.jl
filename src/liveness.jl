@@ -297,7 +297,7 @@ end
 # A typed zero preserves the closure ABI, including nested calls. Keep all
 # effects, checks, tape writes and values that feed the derivative.
 function _derivative_closure(sci::StructuredIRCode, mc::FuncRef, R::TypeRef,
-        forward::Bool, config::IRDiffConfig)::FuncRef
+        forward::Bool, config::IRDiffConfig, world::UInt)::FuncRef
     scalar = R.type === Float64 || R.type === Float32 || R.type === Float16
     scalar || (forward && R.type <: Array && isconcretetype(R.type)) || return mc
     t = terminator(sci.entry)
@@ -317,9 +317,10 @@ function _derivative_closure(sci::StructuredIRCode, mc::FuncRef, R::TypeRef,
     oc = FuncRef(_closure(mc.f::MistyClosure))
     rt = TypeRef(_params(typeof(oc.f))[2])
     variant = FuncRef(make_misty_closure(lower_to_ir(alt, config.verify_ir);
-        verify = config.verify_ir, rettype = rt.type))
+        verify = config.verify_ir, world = world, rettype = rt.type))
     if !forward
-        variant, alt = _avoid_hoisted_zero_capture(alt, variant, zero_result, rt, config)
+        variant, alt = _avoid_hoisted_zero_capture(
+            alt, variant, zero_result, rt, config, world)
     end
     child = FuncRef(_closure(variant.f::MistyClosure))
     register_closure_source!(child.f::Core.OpaqueClosure, alt)
@@ -332,15 +333,10 @@ end
 """
     _avoid_hoisted_zero_capture(alt, variant, zero_result, rt, config) -> (FuncRef, StructuredIRCode)
 
-A3 (PERF-1), same root cause as STATIC-1: when the pruned reverse variant body
-reduces to a bare constant return, eager opaque-closure compilation hoists that
-constant into the OC `captures` field as a BARE (non-tuple) value. Calling such an
-OC is dramatically slower and allocating — measured on this machine (Julia 1.13.5,
-arm64): 21.3 ns + 80 B per call for the hoisted artifact vs 3.4 ns + 0 B for the
-same body without it, and 3.6 ns + 0 B for a REAL referenced capture (tuple
-format). This taxed the `gradient(prep, …)` hot path of reverse plans whose
-variant prunes to a constant return and exhibits this artifact (for example
-x*x and max(x,0)).
+When the body of the pruned reverse variant is only a constant return, the eager compilation of an opaque
+closure stores that constant in `captures` as a bare value instead of a tuple. A call of such a closure
+allocates and is several times slower, in the hot path of `gradient(prep, …)` (for example for `x*x` and
+`max(x, 0)`).
 
 When the artifact is detected (`:unreferenced` captures, see `_capture_kind`), rebuild
 the variant with the typed zero as a REAL referenced environment capture (see
@@ -348,13 +344,12 @@ the variant with the typed zero as a REAL referenced environment capture (see
 the call becomes fast and allocation-free for the covered variants, and `static_prep`
 inlines isbits constant captures (see `_to_static_closure` in static_closure.jl), so
 the static path keeps working. A bare constant return such as `f(x) = 1.0` can still
-allocate through a different path (measured at 160 B per call on this machine); that
-pre-existing residual is not changed by this rebuild. If the rebuild does not produce
+allocate through a different path, which this rebuild does not change. If the rebuild does not produce
 a referenced capture, the original variant is kept — never a semantic change. Returns
 the variant to use and the structured IR to register as its source.
 """
 function _avoid_hoisted_zero_capture(alt::StructuredIRCode, variant::FuncRef,
-        zero_result::Operand, rt::TypeRef, config::IRDiffConfig)
+        zero_result::Operand, rt::TypeRef, config::IRDiffConfig, world::UInt)
     _capture_kind(variant) === :unreferenced || return variant, alt
     # In the reverse path `_derivative_closure` only builds Float16/32/64 typed zeros (its
     # `scalar` guard returns early otherwise); the isa gate keeps that invariant explicit.
@@ -363,7 +358,7 @@ function _avoid_hoisted_zero_capture(alt::StructuredIRCode, variant::FuncRef,
     # assertion preserves that gate for inference and avoids a runtime dispatch.
     _raw(zero_result) isa Union{Float16,Float32,Float64} || return variant, alt
     return _rebuild_zero_capture(alt, variant,
-        _raw(zero_result)::Union{Float16,Float32,Float64}, rt, config)
+        _raw(zero_result)::Union{Float16,Float32,Float64}, rt, config, world)
 end
 
 """
@@ -375,16 +370,11 @@ as the closure environment. `z` is annotated with the closed union of the only z
 types the reverse path can produce, which keeps every signature visited by
 test/static.jl closed.
 
-Reachability note (reviewer observation, parent checkpoint): the `-0.0` typed-zero
-variant of this rebuild is NOT reachable — `_derivative_closure` constructs
-`zero_result` exclusively as `+0.0`/`0.0f0`/`Float16(0)` (its `scalar` guard returns
-early otherwise), so no isolated `-0.0` rebuild test exists. Signed zero through the
-environment passage is covered indirectly: the static≡dynamic bit-exact checks in
-test/static_prep.jl execute at input `-0.0` (A2 testset), and the capture contract
-tests freeze `-0.0` capture inlining bit-exactly.
+`z` is never `-0.0`: `_derivative_closure` only builds positive zeros. test/static_prep.jl checks that signed
+zeros go through captures and static closures unchanged.
 """
 function _rebuild_zero_capture(alt::StructuredIRCode, variant::FuncRef,
-        z::Union{Float16,Float32,Float64}, rt::TypeRef, config::IRDiffConfig)
+        z::Union{Float16,Float32,Float64}, rt::TypeRef, config::IRDiffConfig, world::UInt)
     alt2 = copy(alt)
     alt2.argtypes[1] = Tuple{typeof(z)}
     m = alt2.entry.body
@@ -402,7 +392,7 @@ function _rebuild_zero_capture(alt::StructuredIRCode, variant::FuncRef,
         Any[m.types; rt.type], flags, pos)
     alt2.entry.terminator = ReturnNode(SSAValue(k))
     ir2 = lower_to_ir(alt2, config.verify_ir)
-    variant2 = FuncRef(_zero_env_misty_closure(ir2, z, config, rt))
+    variant2 = FuncRef(_zero_env_misty_closure(ir2, z, config, rt, world))
     # safety: adopt the rebuild only when it produced a real referenced capture
     _capture_kind(variant2) === :referenced || return variant, alt
     return variant2, alt2
@@ -411,12 +401,15 @@ end
 # One method per concrete zero type: test/static.jl visits each method at its concrete
 # signature, which keeps `make_misty_closure`'s vararg `env` slot closed (Tuple{Float64},
 # …) instead of the open Tuple{Any} a single union-typed call would produce.
-function _zero_env_misty_closure(ir2::IRCode, z::Float64, config::IRDiffConfig, rt::TypeRef)
-    make_misty_closure(ir2, z; verify = config.verify_ir, rettype = rt.type)
+function _zero_env_misty_closure(
+        ir2::IRCode, z::Float64, config::IRDiffConfig, rt::TypeRef, world::UInt)
+    make_misty_closure(ir2, z; verify = config.verify_ir, world = world, rettype = rt.type)
 end
-function _zero_env_misty_closure(ir2::IRCode, z::Float32, config::IRDiffConfig, rt::TypeRef)
-    make_misty_closure(ir2, z; verify = config.verify_ir, rettype = rt.type)
+function _zero_env_misty_closure(
+        ir2::IRCode, z::Float32, config::IRDiffConfig, rt::TypeRef, world::UInt)
+    make_misty_closure(ir2, z; verify = config.verify_ir, world = world, rettype = rt.type)
 end
-function _zero_env_misty_closure(ir2::IRCode, z::Float16, config::IRDiffConfig, rt::TypeRef)
-    make_misty_closure(ir2, z; verify = config.verify_ir, rettype = rt.type)
+function _zero_env_misty_closure(
+        ir2::IRCode, z::Float16, config::IRDiffConfig, rt::TypeRef, world::UInt)
+    make_misty_closure(ir2, z; verify = config.verify_ir, world = world, rettype = rt.type)
 end

@@ -24,9 +24,12 @@ IRDiff aims at a right derivative or an error. This page lists what throws, then
 | Number rebuilt from its bits (`reinterpret`) | error | error | a rule |
 | Memory accessed through a pointer | error | yes | the array itself |
 | Values whose type is not inferred (`Any`, boxed variables, globals that are not `const`) | error | yes, slower | `@code_warntype` |
+| Active value written into a global, a captured buffer or a `DI.Constant`, then read | error | error, also if it is not read | `DI.Cache`, or a rule |
 | `Dict` whose keys are active | error | yes | active values, not keys |
 | `IdDict` whose type of values is not concrete, iteration on one whose keys may be active | error | error | `IdDict{Symbol,Float64}()` |
 | Function only known when the program runs (`Ref{Any}`, arguments splatted from an `Any`), kernels of KernelAbstractions | error | yes, kernels excepted | an argument or a `const` |
+| `invoke` of a method that is not the most specific one, on active values | error | error | a function with its own name |
+| Active value whose inferred type is abstract (a type of your own), returned by a call or read from a field, an array or a `Dict` | error | yes | a concrete type, or a small `Union` |
 | Recursive functions | error | yes | a loop, or a rule |
 | `Base.invokelatest`, `eval` | error | error | call the function itself |
 | `setprecision(f, n)` whose result has a type that is not inferred | error | error | a result of a single type |
@@ -72,6 +75,31 @@ message(safe_log, AutoIRDiff(), [0.5])
 
 Functions that may *throw* are fine: only catching is not supported.
 
+## Buffers
+
+A global, an object captured by the function and a `DI.Constant` have no place for a derivative. Writing an active value
+there and reading it back would lose this derivative:
+
+```@example limits
+const BUFFER = zeros(2)
+function with_buffer(x)
+    BUFFER .= x .^ 2
+    return sum(BUFFER)
+end
+message(with_buffer, AutoIRDiff(), [1.0, 2.0])
+```
+
+Give the buffer to the function as an argument, and pass it as a `DI.Cache`:
+
+```@example limits
+with_buffer(x, buffer) = (buffer .= x .^ 2; sum(buffer))
+DI.gradient(with_buffer, AutoIRDiff(), [1.0, 2.0], DI.Cache(zeros(2)))
+```
+
+When the arguments cannot change, write a [rule](../tutorials/rules.md) for the function that writes and reads the buffer.
+Reverse mode accepts a value that is written and never read back, such as a log. It takes two different arguments, or two
+fields of an argument, for different memory, and trusts a rule for what it writes.
+
 ## Types that are not inferred
 
 A variable captured and modified by a closure is the usual cause:
@@ -102,12 +130,18 @@ DI.gradient(with_ref, AutoIRDiff(), [1.0, 2.0])
   function branch-free or provide a rule if another convention is needed.
 - **A function that modifies its argument** is evaluated once per pass. Forward mode makes several for a gradient, each on
   the already modified argument. Copy the argument inside the function.
-- **A mutable global or a cache** hidden in a function is not an argument: pass it as `DI.Cache`.
+- **The same buffer given twice**, as two constant arguments or in two fields of a captured object: an active value written
+  through one and read through the other has no derivative.
 - **Points without derivative** give the one of a side, or zero, as most tools do: `abs(0.0)`, `max(x, x)`.
 - **Vectors of `eigen` and `svd`** have no derivative when eigenvalues or singular values are equal. Results can be
   nonfinite or depend on the basis chosen by the factorization.
+- **The same array twice in the argument**, as in `(A, A)` or in two fields of a struct, has a single shadow: each of its
+  two places in the gradient holds the total.
+- **Large reductions** (`sum`, `mapreduce`) of the differentiated function are computed from left to right, not pairwise:
+  the last bits of the value may differ from those of Base.
 - **A wrong rule** gives a wrong derivative.
-- **A prepared object** holds memory that is reused: do not share it between tasks. Plain arrays returned by
+- **A prepared object** holds memory that is reused: do not share it between tasks, and
+  do not run it again inside the function that it differentiates. Plain arrays returned by
   [`value_and_gradient`](@ref) are copied (use [`value_and_gradient!`](@ref) to avoid allocating), but mutable fields
   inside a hybrid ([`Mixed`](@ref)) struct gradient alias the preparation's shadow memory and are overwritten by the
   next call.

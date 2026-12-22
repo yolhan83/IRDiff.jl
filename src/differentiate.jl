@@ -49,6 +49,8 @@ end
     return nothing
 end
 
+# The field holds an immutable value: `zero_shadow!` returns a new one and leaves `dv` as it is. Fields that hold
+# memory go through `_restore_field!`, since zeroing them in place would erase the cotangent that is returned.
 @inline function _ir_setfield_rev!(s, ds, field, saved, ::Val{OW}) where {OW}
     dv = Core.getfield(ds, field)
     Core.setfield!(ds, field, zero_shadow!(dv))
@@ -63,6 +65,40 @@ end
         Core.setfield!(s, field, saved)
     end
     return nothing
+end
+
+# A field may be undefined, or hold `nothing`: both differ from a recorded value
+@inline _saved_field(s, field, ::Type{F}) where {F} = isdefined(s, field) ?
+                                                      Some{F}(Core.getfield(s, field)) :
+                                                      nothing
+# Julia cannot make a field undefined again: it then keeps the last value
+@inline _restore_field!(s, field, ::Nothing) = nothing
+@inline _restore_field!(s, field, saved::Some) = (
+Core.setfield!(s, field, something(saved)); nothing)
+
+# Type of the values that the field `fld` of a `T` may hold
+function _stored_field_type(T::TypeRef, fld::Operand)::TypeRef
+    T = TypeRef(widen_type(T.type))
+    T.type isa DataType && Base.isconcretetype(T.type) || return TypeRef(Any)
+    name = _raw(fld) isa QuoteNode ? Constant(_quote_value(fld)) : Constant(_raw(fld))
+    if name.value isa Symbol
+        hasfield(T.type, name.value::Symbol) &&
+            return TypeRef(fieldtype(T.type, name.value::Symbol))
+    elseif name.value isa Int
+        1 <= name.value::Int <= fieldcount(T.type) &&
+            return TypeRef(fieldtype(T.type, name.value::Int))
+    end
+    return TypeRef(Any)
+end
+
+# Whether `setfield!(::S, fld, ::T)` stores a reference to memory that has a shadow. The shadow of the object must
+# then refer to that of the value, as the object refers to the value. An `Array` is not concerned: its fields are
+# those of its implementation.
+function _is_memory_field(S::TypeRef, T::TypeRef)::Bool
+    S, T = TypeRef(widen_type(S.type)), TypeRef(widen_type(T.type))
+    S.type isa Type && S.type <: Array && return false
+    return !isbitstype(T.type) && _holds_memory(T) && !_inactive(T.type) &&
+           _activity(T.type) != ACT_ACTIVE
 end
 
 function _is_dynamic_field(fld::Operand)
@@ -193,6 +229,9 @@ const _REV_ACT_ADVANCE = UInt8(3)
 const _REV_ACT_REVERSE = UInt8(4)
 const _REVOLVE_SCHED_LOCK = ReentrantLock()
 const _REVOLVE_SCHED_CACHE = Dict{Tuple{Int,Int},Vector{Tuple{UInt8,Int,Int}}}()
+# A schedule takes a memory proportional to the number of steps, which may change at each execution. An execution
+# keeps its own reference to the schedule that it follows.
+const _REVOLVE_SCHED_CACHE_SIZE = 32
 
 function _cached_revolve_schedule(
         n_steps::Int, n_checkpoints::Int)::Vector{Tuple{
@@ -210,6 +249,8 @@ function _cached_revolve_schedule(
                   sym === :advance ? _REV_ACT_ADVANCE : _REV_ACT_REVERSE
             u8_sched[i] = (tag, a, b)
         end
+        length(_REVOLVE_SCHED_CACHE) >= _REVOLVE_SCHED_CACHE_SIZE &&
+            empty!(_REVOLVE_SCHED_CACHE)
         _REVOLVE_SCHED_CACHE[key] = u8_sched
         return u8_sched
     end
@@ -439,7 +480,7 @@ mutable struct SCIBuilder
     next_barg::Int
     tape_layout::TapeLayout
     tape_arg::Argument
-    stack_cache::Dict{Tuple{UInt,Int},SSAValue}
+    stack_cache::Dict{Tuple{Block,Int},SSAValue}
     arg_offset::Int
     n_orig_args::Int
     has_overwrites::Bool
@@ -453,7 +494,7 @@ function SCIBuilder(tape_layout::TapeLayout, arg_offset::Int,
         next_barg,
         tape_layout,
         Argument(2),
-        Dict{Tuple{UInt,Int},SSAValue}(),
+        Dict{Tuple{Block,Int},SSAValue}(),
         arg_offset,
         n_orig_args,
         false,
@@ -524,7 +565,7 @@ end
 
 function emit_get_stack!(
         b::SCIBuilder, block::Block, slot_id::Int, eltype::TypeRef)::SSAValue
-    key = (objectid(block), slot_id)
+    key = (block, slot_id)
     cached = get(b.stack_cache, key, nothing)
     cached !== nothing && return cached
     stk = emit!(
@@ -668,7 +709,7 @@ function _index_tape!(
             _lift_tape_block!(b, block, body, stacks[id], uses[id], op, n_iter,
                 extra) || continue
             delete!(body.body, id)
-            delete!(b.stack_cache, (objectid(body), stacks[id]))
+            delete!(b.stack_cache, (body, stacks[id]))
             continue
         end
         call = _statement(body.body[uses[id][1]].stmt)::Expr
@@ -684,7 +725,7 @@ function _index_tape!(
             stmt = Expr(:call, GlobalRef(IRDiff, access),
                 data, base, _raws(extra)..., call.args[3:end]...))
         delete!(body.body, id)
-        delete!(b.stack_cache, (objectid(body), stacks[id]))
+        delete!(b.stack_cache, (body, stacks[id]))
     end
     return nothing
 end
@@ -2212,9 +2253,8 @@ function _may_be_active(T::TypeRef)::Bool
     T.type isa Union &&
         return _may_be_active(TypeRef(T.type.a)) || _may_be_active(TypeRef(T.type.b))
     Base.isconcretetype(T.type) && return _activity(T.type) != ACT_CONST
-    return typeintersect(
-        T.type, Union{AbstractFloat,Complex,AbstractArray,Tuple,NamedTuple}) !==
-           Union{}
+    # A type of the user, too: its subtypes may hold numbers, and `_activity` does not look at them
+    return !_inactive(T.type)
 end
 
 # A rule writes the derivative with respect to an array in its shadow: without it, it would be lost silently
@@ -2478,7 +2518,38 @@ function _differentiate_block_fwd!(
             is_ow = idx in ctx.analysis.overwritten_stmts
             if is_ow
                 fwd_b.has_overwrites = true
-                ft = _orig_type(v, ctx.arg_types, ctx.ssa_types)
+            end
+            st = _orig_type(s, ctx.arg_types, ctx.ssa_types)
+            vt = _orig_type(v, ctx.arg_types, ctx.ssa_types)
+            ds = get_shadow(am_fwd, s)
+            if _is_memory_field(st, vt)
+                dv = get_shadow(am_fwd, v)
+                if _raw(ds) !== nothing
+                    fwd_b.has_overwrites = true
+                    _raw(dv) === nothing && (dv = Operand(emit!(
+                        fwd_b, fwd_block, Expr(:call, make_shadow, _raw(fv)),
+                        TypeRef(shadow_type_for_arg(vt, ACT_DUPLICATED)))))
+                    act == ACT_CONST || (am_fwd.shadows[orig_ssa] = dv)
+                    dv = _full_shadow!(fwd_b, fwd_block, fv, dv, vt)
+                end
+                FT = _stored_field_type(st, fld)
+                old_t = TypeRef(Union{Nothing,Some{FT.type}})
+                for (slots, o) in zip(
+                    (ctx.ow_slots, ctx.ow_shadow_slots), Operand[fs, ds])
+                    # The shadow is always restored: its cleanup must only reach the memory that it was created with
+                    (slots === ctx.ow_slots ? is_ow : _raw(o) !== nothing) || continue
+                    old = emit!(fwd_b, fwd_block,
+                        Expr(:call, GlobalRef(IRDiff, :_saved_field),
+                            _raw(o), _raw(fld), FT.type), old_t)
+                    slot = add_slot!(fwd_b.tape_layout, old_t, :overwrite)
+                    slots[idx] = TypedIndex(slot, old_t.type)
+                    emit_push!(fwd_b, fwd_block, slot, old_t, Operand(old))
+                end
+                _raw(ds) === nothing || emit!(fwd_b, fwd_block,
+                    Expr(:call, Core.setfield!, _raw(ds), _raw(fld), _raw(dv)), vt)
+            elseif is_ow
+                FT = _stored_field_type(st, fld)
+                ft = FT.type === Any ? vt : FT
                 old_v = emit!(
                     fwd_b, fwd_block, Expr(:call, Core.getfield, _raw(fs), _raw(fld)), ft)
                 slot = add_slot!(fwd_b.tape_layout, ft, :overwrite)
@@ -2992,10 +3063,16 @@ function _differentiate_block_fwd!(
                 throw(ArgumentError("IRDiff reverse mode has no rule for `$(fn.f)` with arguments \
                     $(call_argtypes.type). Define a `ChainRulesCore.rrule` for it."))
             end
+            callee_types = TypeRef(Tuple{_raw_types(_map_types(
+                (a) -> _orig_type(a, ctx.arg_types, ctx.ssa_types).type,
+                callees))...})
+            # The plan is that of the method found by dispatch
+            if is_invoke && _invokes_other_method(mi, callee_types, ctx.world)
+                throw(ArgumentError("IRDiff reverse mode cannot differentiate `invoke` of `$(mi)`: another method of \
+                    `$(fn.f)` is more specific. Define a `ChainRulesCore.rrule` for the function that contains it."))
+            end
             child_plan = get_or_compile_plan_by_type(
-                Tuple{_raw_types(_map_types(
-                    (a) -> _orig_type(a, ctx.arg_types, ctx.ssa_types).type,
-                    callees))...},
+                callee_types.type,
                 Tuple(_orig_activity(a, ctx.analysis) for a in callees),
                 _child_config(ctx.config, idx in ctx.analysis.aliased_calls,
                     idx in ctx.analysis.restore_calls); world = ctx.world)
@@ -3815,6 +3892,28 @@ function _differentiate_block_rev!(
                 s, fld, v = args[1], args[2], args[3]
                 rs = resolve_val(am_rev, s)
                 ds = get_shadow(am_rev, s)
+                vt = _orig_type(v, ctx.arg_types, ctx.ssa_types)
+                fld_val = _is_dynamic_field(fld) ? resolve_val(am_rev, fld) :
+                          _raw(fld) isa QuoteNode ? fld : Operand(QuoteNode(_raw(fld)))
+                if _is_memory_field(_orig_type(s, ctx.arg_types, ctx.ssa_types), vt)
+                    # What was read from the field has accumulated in the shadow of `v` itself. Only the numbers next
+                    # to the memory have a cotangent of their own.
+                    if _raw(ds) !== nothing && _orig_activity(v, ctx.analysis) == ACT_MIXED
+                        elem = emit!(rev_b, rev_block,
+                            Expr(:call, Core.getfield, _raw(ds), _raw(fld_val)), vt)
+                        dv = _emit_element_cotangent!(rev_b, rev_block, elem, ds, vt)
+                        accum_adj!(rev_b, rev_block, am_rev, v, Operand(dv), vt)
+                    end
+                    for (slots, o) in zip((ctx.ow_shadow_slots, ctx.ow_slots),
+                        _operands(Any[_raw(ds), _raw(rs)]))
+                        haskey(slots, idx) || continue
+                        saved = emit_pop!(rev_b, rev_block, slots[idx]...)
+                        emit!(rev_b, rev_block,
+                            Expr(:call, GlobalRef(IRDiff, :_restore_field!),
+                                _raw(o), _raw(fld_val), saved), TypeRef(Nothing))
+                    end
+                    continue
+                end
                 is_ow = haskey(ctx.ow_slots, idx)
                 saved = if is_ow
                     slot, et = ctx.ow_slots[idx]
@@ -3822,9 +3921,6 @@ function _differentiate_block_rev!(
                 else
                     nothing
                 end
-                vt = _orig_type(v, ctx.arg_types, ctx.ssa_types)
-                fld_val = _is_dynamic_field(fld) ? resolve_val(am_rev, fld) :
-                          _raw(fld) isa QuoteNode ? fld : Operand(QuoteNode(_raw(fld)))
                 dv = emit!(
                     rev_b,
                     rev_block,
@@ -4897,7 +4993,7 @@ end
 
 # The cotangent a reverse branch yields for an outer active value: the branch's accumulated
 # adjoint, or the placeholder zero materialized before the IfOp when the branch never
-# touched the value (B2/MAIN-1: the placeholder stands for "no contribution yet").
+# touched the value (the placeholder stands for "no contribution yet").
 @inline function _if_yield_adj(am::AdjointMap, v, placeholders::Dict{IRKey,Operand})
     a = get_adj(am, Operand(v))
     _raw(a) !== nothing && return a
@@ -4934,7 +5030,7 @@ function _diff_if_rev!(
     outer_active = _outer_active_values(ctx.analysis, op.then_region, op.else_region)
 
     # Materialize zero cotangents before IfOp so both branches have identical YieldOp types.
-    # B2/MAIN-1: a zero materialized here is only a PLACEHOLDER for the yield types — it
+    # A zero materialized here is only a PLACEHOLDER for the yield types — it
     # records "no contribution yet", not a real +0.0 contribution. Accumulating into it
     # would compute `(+0.0) + (-0.0) == +0.0` (RNE) and lose the sign of a -0.0
     # contribution. The branch maps therefore start WITHOUT the placeholder (the first
@@ -5657,6 +5753,7 @@ function differentiate_structured_ir(
     tape_layout = TapeLayout()
     ctx = DiffContext(sci, analysis, arg_types, shadow_types, config, world, index)
     _check_lost_derivatives(sci, analysis, arg_activities, arg_types, ctx.ssa_types)
+    _check_constant_writes(sci, arg_activities, arg_types, config, world, index)
 
     # Pre-scan primal needs on entry block so TBR slots are complete
     _, extra_tbr = _compute_block_primal_needs(ctx, sci.entry, Set{Int}())

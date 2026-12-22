@@ -11,6 +11,7 @@ docs/build/
 env
 node_modules
 # Working notes and prototypes stay local
+/AGENTS.md
 /AUDIT.md
 /CODE_AUDIT.md
 /HANDOFF.md

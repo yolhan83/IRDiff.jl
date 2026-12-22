@@ -457,12 +457,22 @@ end
     return _ScalarDual(
         y, ifelse(x.val < lo || x.val > hi, zero(y), convert(typeof(y), x.deriv)))
 end
-@inline function Base.clamp(x::_ScalarDual, lo::_ScalarDual, hi::_ScalarDual)
-    y = clamp(x.val, lo.val, hi.val)
-    d = ifelse(x.val < lo.val, convert(typeof(y), lo.deriv),
-        ifelse(x.val > hi.val, convert(typeof(y), hi.deriv), convert(typeof(y), x.deriv)))
+# `_ScalarDual <: Real`: without a method of its own, a dual bound would be taken for a constant
+@inline Base.clamp(x::_ScalarDual, lo::_ScalarDual, hi::_ScalarDual) = _clamp_dual(
+    x, lo, hi)
+@inline Base.clamp(x::_ScalarDual, lo::_ScalarDual, hi::Real) = _clamp_dual(x, lo, hi)
+@inline Base.clamp(x::_ScalarDual, lo::Real, hi::_ScalarDual) = _clamp_dual(x, lo, hi)
+@inline function _clamp_dual(x::_ScalarDual, lo::Real, hi::Real)
+    y = clamp(x.val, _dual_value(lo), _dual_value(hi))
+    d = ifelse(x.val < _dual_value(lo), _dual_deriv(typeof(y), lo),
+        ifelse(x.val > _dual_value(hi), _dual_deriv(typeof(y), hi),
+            convert(typeof(y), x.deriv)))
     return _ScalarDual(y, d)
 end
+@inline _dual_value(x::Real) = x
+@inline _dual_value(x::_ScalarDual) = x.val
+@inline _dual_deriv(::Type{T}, ::Real) where {T} = zero(T)
+@inline _dual_deriv(::Type{T}, x::_ScalarDual) where {T} = convert(T, x.deriv)
 @inline Base.ifelse(c::Bool, a::_ScalarDual, b::_ScalarDual) = _ScalarDual(
     ifelse(c, a.val, b.val), ifelse(c, a.deriv, b.deriv))
 @inline Base.ifelse(c::Bool, a::_ScalarDual, b::Real) = _ScalarDual(
@@ -1399,6 +1409,21 @@ function _cat_rev_loop!(
     return _cat_rev_loop!(Val(K + 1), Val(N), offset + len_k, dAs, dy, As, dims)
 end
 
+# Cotangents of the numbers among the concatenated values, which have no shadow: those of the arrays are `nothing`
+@inline _cat_number_cotangents(::Tuple{}, dy, ::Int, ::Int) = ()
+@inline function _cat_number_cotangents(As::Tuple, dy, offset::Int, dims::Int)
+    n = _cat_dim_size(As[1], dims)
+    return (_cat_number_cotangent(As[1], dy, offset, dims),
+        _cat_number_cotangents(Base.tail(As), dy, offset + n, dims)...)
+end
+@inline _cat_number_cotangent(A, dy, ::Int, ::Int) = nothing
+@inline function _cat_number_cotangent(A::T, dy, offset::Int, dims::Int) where {T<:Number}
+    is_inactive_type(T) && return nothing
+    # A reduction, since the entry cannot be read from the device alone
+    d = sum(selectdim(dy, dims, offset:offset))
+    return convert(T, T <: Real ? real(d) : d)
+end
+
 @inline function _cat_slice_ranges(offsets::Tuple, A, ::Val{ND}, dims::Tuple) where {ND}
     return ntuple(Val(ND)) do d
         pos = findfirst(==(d), dims)
@@ -1557,7 +1582,36 @@ function gpu_getindex_gather_rev!(dx::AbstractMatrix{T}, dy::AbstractMatrix,
     return dx
 end
 
-@inline gpu_getindex_gather_rev!(dx, dy, idx...) = gpu_getindex_slice_rev!(dx, dy, idx...)
+# Indices for which a view of the shadow receives each cotangent once
+const _SliceIndex = Union{Integer,Colon,AbstractUnitRange,StepRange}
+# `Bool <: Integer`, but a mask selects the positions where it is true
+function gpu_getindex_gather_rev!(dx::AbstractArray, dy, mask::AbstractArray{Bool})
+    return gpu_scatter_add!(dx, _device_index(dx, _mask_positions(mask)), dy)
+end
+function gpu_getindex_gather_rev!(
+        dx::AbstractMatrix, dy::AbstractMatrix, ::Colon, mask::AbstractArray{Bool})
+    return gpu_getindex_gather_rev!(dx, dy, :, _device_index(dx, _mask_positions(mask)))
+end
+function gpu_getindex_gather_rev!(
+        dx::AbstractMatrix, dy::AbstractMatrix, mask::AbstractArray{Bool}, ::Colon)
+    return gpu_getindex_gather_rev!(dx, dy, _device_index(dx, _mask_positions(mask)), :)
+end
+# Any other combination may repeat an entry: the positions are computed on the host, from the indices of an array of
+# the same size
+function gpu_getindex_gather_rev!(dx, dy, idx...)
+    dx === nothing && return nothing
+    all(i -> i isa _SliceIndex, idx) && return gpu_getindex_slice_rev!(dx, dy, idx...)
+    positions = LinearIndices(axes(dx))[map(_host_index, idx)...]
+    return gpu_scatter_add!(dx, _device_index(dx, vec(collect(positions))), dy)
+end
+
+_host_index(i) = i
+_host_index(i::AbstractArray) = i isa AbstractRange || !is_gpu_array(i) ? i : Array(i)
+_mask_positions(mask::AbstractArray{Bool}) = findall(vec(_host_index(mask)))
+function _device_index(dx, idx::AbstractArray)
+    is_gpu_array(dx) && !is_gpu_array(idx) ?
+    copyto!(similar(dx, Int, length(idx)), idx) : idx
+end
 
 @inline function gpu_setindex_fwd!(A, v, ::Val{NeedSave}, idx...) where {NeedSave}
     saved = NeedSave ? copy(view(A, idx...)) : nothing
@@ -1726,9 +1780,22 @@ end
 
 @inline _gpu_inv(A::AbstractMatrix) = is_gpu_array(A) ? (A \ _gpu_identity_like(A)) : inv(A)
 
+# With `X = A⁺ B`, the cotangent of `B` is `Y = A⁺ᴴ dX` and that of `A` is `-Y Xᴴ`. When `A` is not square, `A` also
+# acts through the residual `B - A X` (more rows than columns) or through the part of `dX` outside of the image of
+# `Aᴴ` (more columns), as in `_solve_matrix_rev!` on the CPU. `\` applies `A⁺` and `A⁺ᴴ`.
 function gpu_ldiv_rev!(dA, dB, A, B, X, dX)
     (dA === nothing && dB === nothing) && return (dA, dB)
     Y = adjoint(A) \ dX
+    m, n = size(A, 1), size(A, 2)
+    if m > n
+        _check_full_rank(adjoint(A), Y, dX)
+        dA === nothing ||
+            _add_outer!(dA, B .- A * X, A \ Y)
+    elseif m < n
+        _check_full_rank(A, X, B)
+        dA === nothing ||
+            _add_outer!(dA, adjoint(A) \ X, dX .- adjoint(A) * Y)
+    end
     if dB !== nothing
         dB .+= Y
     end
@@ -1741,6 +1808,23 @@ function gpu_ldiv_rev!(dA, dB, A, B, X, dX)
         end
     end
     return (dA, dB)
+end
+
+# dA += U Vᴴ
+_as_columns(U::AbstractVector) = reshape(U, :, 1)
+_as_columns(U::AbstractMatrix) = U
+function _add_outer!(dA, U, V)
+    T = eltype(dA)
+    LinearAlgebra.mul!(dA, _as_columns(U), adjoint(_as_columns(V)), one(T), one(T))
+    return nothing
+end
+# A wide matrix has full rank only if `W Z = C` has a solution for any `C`. The derivative of `A \ B` does not exist
+# otherwise, and the CPU rule throws the same error.
+function _check_full_rank(W, Z, C)
+    r = LinearAlgebra.norm(W * Z .- C)
+    scale = LinearAlgebra.norm(W) * LinearAlgebra.norm(Z) + LinearAlgebra.norm(C)
+    r <= sqrt(eps(typeof(r))) * scale || _throw_rank_deficient()
+    return nothing
 end
 
 @inline function gpu_det_rev!(dA, A, y, dy)
@@ -1925,6 +2009,10 @@ end
 @inline gpu_fwd(fn, args...) = (fn(args...), nothing)
 
 # Unified reverse dispatcher: accumulates into shadows in-place & returns tuple of active scalar grads
+function gpu_rev(f, dy, rtape, args::Tuple, shadows::Tuple)
+    throw(ArgumentError("IRDiff reverse mode has no rule for `$f` over GPU arrays with arguments of types \
+        $(map(typeof, args))"))
+end
 @inline function gpu_rev(
         ::typeof(Base.Broadcast.materialize), dy, rtape, args::Tuple, shadows::Tuple)
     dy === nothing && return (nothing,)
@@ -2134,13 +2222,13 @@ end
 @inline function gpu_rev(::typeof(Base.vcat), dy, rtape, args::Tuple, shadows::Tuple)
     dy === nothing && return map(_ -> nothing, args)
     gpu_vcat_rev!(shadows, dy, args)
-    return map(_ -> nothing, args)
+    return _cat_number_cotangents(args, dy, 1, 1)
 end
 
 @inline function gpu_rev(::typeof(Base.hcat), dy, rtape, args::Tuple, shadows::Tuple)
     dy === nothing && return map(_ -> nothing, args)
     gpu_hcat_rev!(shadows, dy, args)
-    return map(_ -> nothing, args)
+    return _cat_number_cotangents(args, dy, 1, 2)
 end
 
 @inline function gpu_rev(

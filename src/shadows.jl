@@ -200,10 +200,24 @@ end
 @inline make_shadow(x::Base.ReshapedArray) = reshape(make_shadow(parent(x)), size(x))
 @inline make_shadow(x::Transpose) = transpose(make_shadow(parent(x)))
 @inline make_shadow(x::Adjoint) = adjoint(make_shadow(parent(x)))
-@inline make_shadow(x::Tuple) = map(make_shadow, x)
-@inline make_shadow(x::NamedTuple) = map(make_shadow, x)
-@inline make_shadow(x::Base.RefValue{T}) where {T} = is_inactive_type(T) ? nothing :
-                                                     Ref(make_shadow(x[]))
+# Two components that share their memory have shadows that share theirs, as the fields of a struct do
+@inline make_shadow(x::Union{Tuple,NamedTuple}) = _may_share(typeof(x)) ?
+                                                  _make_component_shadow(
+    x, IdDict{Any,Any}()) : map(make_shadow, x)
+function _make_component_shadow(x::Union{Tuple,NamedTuple}, seen::IdDict{Any,Any})
+    map(
+        y -> _make_component_shadow(y, seen), x)
+end
+function _make_component_shadow(x::T, seen::IdDict{Any,Any}) where {T}
+    return is_inactive_type(T) ? nothing : _zero_field(x, seen)
+end
+# A `Ref{Real}` keeps its parameter, whatever it holds
+@inline function make_shadow(x::Base.RefValue{T}) where {T}
+    is_inactive_type(T) && return nothing
+    T <: Number && Base.isconcretetype(T) && return Ref{T}(zero(x[]))
+    return _may_share(typeof(x)) ? _zero_field(x, IdDict{Any,Any}()) :
+           _zero_field_noshare(x)
+end
 @inline make_shadow(x::Core.GenericMemory{kind,T}) where {kind,T} = is_inactive_type(T) ?
                                                                     nothing :
                                                                     _zero_array(x)
@@ -405,11 +419,15 @@ function _zero_nth_field!(x, i::Int, v::V) where {V}
     return nothing
 end
 
+# An abstract field may hold memory, which belongs to another value
+@inline _zero_number_field(v::V) where {V} = classify_type(V) == ACT_ACTIVE ?
+                                             zero_shadow!(v) : v
+
 # Set the numbers of a mutable struct to zero, and leave the memory that it references alone
 @generated function zero_shadow_numbers!(x::T) where {T}
     sets = map(1:fieldcount(T)) do i
         classify_type(fieldtype(T, i)) == ACT_ACTIVE || return nothing
-        :(setfield!(x, $i, _zero_value(getfield(x, $i), nothing)))
+        :(isdefined(x, $i) && setfield!(x, $i, _zero_number_field(getfield(x, $i))))
     end
     return Expr(:block, sets..., :(return x))
 end

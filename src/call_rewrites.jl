@@ -155,10 +155,16 @@ end
 const _SUM_INNER_BLOCK = 64
 const _SUM_OUTER_BLOCK = 4096
 
+# A sum starts from `-0.0`, which changes no number: `0.0` would lose the sign of a sum of `-0.0`
+@inline _sum_start(::Type{T}) where {T} = -zero(T)
+# `sum` widens the small integers
+@inline _sum_type(::Type{T}) where {T} = Base.promote_op(Base.add_sum, T, T)
+
 function _sum_loop(f::F, x::AbstractArray) where {F}
     n = length(x)
-    T = Base.promote_op(f, eltype(x))
-    s = zero(T)
+    n == 0 && return Base.mapreduce_empty(f, Base.add_sum, eltype(x))
+    T = _sum_type(Base.promote_op(f, eltype(x)))
+    s = _sum_start(T)
     if n <= _SUM_INNER_BLOCK
         for i in 1:n
             s += f(x[i])
@@ -171,11 +177,11 @@ function _sum_loop(f::F, x::AbstractArray) where {F}
         outer_start = (k - 1) * _SUM_OUTER_BLOCK
         outer_end = min(outer_start + _SUM_OUTER_BLOCK, n)
         n_mid = cld(outer_end - outer_start, _SUM_INNER_BLOCK)
-        s_mid = zero(T)
+        s_mid = _sum_start(T)
         for j in 1:n_mid
             mid_start = outer_start + (j - 1) * _SUM_INNER_BLOCK
             mid_end = min(mid_start + _SUM_INNER_BLOCK, outer_end)
-            s_in = zero(T)
+            s_in = _sum_start(T)
             for i in (mid_start + 1):mid_end
                 s_in += f(x[i])
             end
@@ -193,17 +199,17 @@ function _mapreduce_loop(f::F, op::O, x::AbstractArray) where {F,O}
         T = Base.promote_op(
             op, Base.promote_op(f, eltype(x)), Base.promote_op(f, eltype(x)))
         if T <: Number && Base.isconcretetype(T)
-            s = zero(T)
+            s = _sum_start(T)
             n_outer = cld(n, _SUM_OUTER_BLOCK)
             for k in 1:n_outer
                 outer_start = (k - 1) * _SUM_OUTER_BLOCK
                 outer_end = min(outer_start + _SUM_OUTER_BLOCK, n)
                 n_mid = cld(outer_end - outer_start, _SUM_INNER_BLOCK)
-                s_mid = zero(T)
+                s_mid = _sum_start(T)
                 for j in 1:n_mid
                     mid_start = outer_start + (j - 1) * _SUM_INNER_BLOCK
                     mid_end = min(mid_start + _SUM_INNER_BLOCK, outer_end)
-                    s_in = zero(T)
+                    s_in = _sum_start(T)
                     for i in (mid_start + 1):mid_end
                         s_in = op(s_in, f(x[i]))
                     end
@@ -214,7 +220,7 @@ function _mapreduce_loop(f::F, op::O, x::AbstractArray) where {F,O}
             return s
         end
     end
-    v = f(x[1])
+    v = Base.mapreduce_first(f, op, x[1])
     for i in 2:n
         v = op(v, f(x[i]))
     end
@@ -222,72 +228,26 @@ function _mapreduce_loop(f::F, op::O, x::AbstractArray) where {F,O}
 end
 
 # ---------------------------------------------------------------------------
-# B3/MAIN-15 (arbitrage parent « reset mapreduce — boucles IRS génériques ») :
-# redirection de l'appel PUBLIC `Base.mapreduce` vers des boucles Julia
-# ordinaires, séquentielles, diferenciées nativement par IRDiff — sur le modèle
-# de l'override Enzyme (`override_bc_mapreduceimpl` est une simple boucle
-# séquentielle qui ne reproduit PAS l'arbre pairwise de Base), intégrée au
-# niveau IRS/IRStructurizer uniquement : aucun LLVM IR, codegen ou intrinsèque
-# de plus bas niveau, aucune pile `Any` manuelle ni tape adjoint écrit à la main.
+# The public calls `mapreduce(f, op, itr)` and `mapreduce(f, op, itr; init)` become ordinary sequential loops, which are
+# then differentiated like any other loop, in both modes. The public call is replaced rather than `mapreduce_impl`, which
+# iterators that are not arrays never reach. The loops call none of the reductions of Base, so they are not replaced again.
 #
-# Point d'intégration : l'appel public `mapreduce` (3 arguments, et la forme
-# `kwcall` avec `init`), dans `_rewritten_call` (pipeline REVERSE,
-# `rewrite_calls!` via `_capture_reverse`, src/compile.jl) et dans
-# `_rewrite_forward_block!` (pipeline FORWARD, src/forward.jl). Remonter à
-# l'appel public plutôt que `mapreduce_impl` couvre les DEUX familles :
-# les `AbstractArray` (qui passent par `_mapreduce`/`mapreduce_impl`) ET les
-# itérateurs quelconques (générateurs, tuples, itérateurs custom,
-# `Iterators.product`…) qui passent par `mapfoldl` et ne rencontrent jamais
-# `mapreduce_impl`. Garde anti-récursion : les corps ci-dessous n'appellent
-# jamais `mapreduce`/`_mapreduce`/`mapreduce_impl`/`mapfoldl`, donc la
-# redirection ne peut pas se ré-appliquer à elle-même.
+# - `AbstractArray` with `IndexLinear`: loop on `LinearIndices(A)`, whatever the axes. The others are iterated, as Base does.
+# - Any other iterator: `iterate` only, without `length`, `getindex` nor `axes`.
 #
-# Deux chemins (dispatch Julia ordinaire) :
-# - `AbstractArray` CPU `IndexLinear` : boucle d'indices séquentielle sur
-#   `LinearIndices(A)` — respecte les axes (y compris décalés) et l'indexation
-#   linéaire définie pour tout `AbstractArray` ; pas d'hypothèse `1:length`.
-#   `IndexCartesian` délègue au chemin itérateur, comme `Base._mapreduce`.
-# - itérateur quelconque : boucle sur `iterate`/`Iterators.rest`, sans exiger
-#   `length`, `getindex` ni `axes`. `Tuple`/`NamedTuple` sont exclus de la
-#   redirection (chemin natif Base `afoldl` conservé — voir la garde
-#   `_is_mapreduce_redirectable`) ; générateurs, itérateurs custom,
-#   `Iterators.product`, Dict, etc. prennent ce chemin.
+# Kept from Base: `mapreduce_empty_iter` without elements and `init`, `mapreduce_first` for the first element, and `init`
+# used once at the start and returned as it is for an empty collection.
 #
-# Sémantiques Base conservées (Julia 1.13, reduce.jl / reducedim.jl) :
-# - vide sans `init` : `Base.mapreduce_empty_iter` (IteratorEltype/eltype,
-#   spécialisations `identity`/`abs`/`abs2` de `mapreduce_empty`, ArgumentError
-#   d'eltype inconnu) ;
-# - singleton : `Base.mapreduce_first(f, op, a1)` (= `reduce_first(op, f(a1))`) ;
-# - `init` : utilisé exactement une fois, au début (`v = op(init, f(y1))`),
-#   retourné tel quel pour une collection vide — comme `Base._mapreduce_dim`
-#   (tableaux) et `Base.mapfoldl` (itérateurs).
+# Not kept: Base reduces large arrays pairwise, the loops from left to right. The last bits of the result may differ.
 #
-# ORDRE DE CALCUL : cette redirection est séquentielle. Base peut utiliser un
-# arbre pairwise sur les grandes collections : l'ordre et les derniers bits
-# peuvent donc différer. Conformément à l'arbitrage parent, on valide la justesse
-# numérique et les dérivées, sans exigence générale bit-à-bit avec Base.
-#
-# Signatures NON couvertes par cette redirection (comportement Base natif
-# conservé, listé plutôt que prétendu universel) : `dims` (y compris `dims=:`
-# en forme kwcall), entrées multiples `mapreduce(f, op, itr, itrs...)`,
-# `mapreduce(f, op, ::Number)` (méthode Base dédiée), `Tuple`/`NamedTuple`
-# (chemin natif `afoldl`, non reproduit), `SkipMissing`, et tout itérateur dont
-# le protocole `iterate` n'est pas diferenciable nativement (blocker documenté
-# au cas par cas, pas de garde spécifique à un MWE).
-# GPU : exclu par les gardes (règles GPU existantes inchangées, pas d'indexage
-# scalaire interdit).
-
-# Garde : collection rédirigeable — `AbstractArray` concret CPU (GPU exclu), ou
-# tout autre type concret non `Number` implémentant le protocole `iterate`.
-# `Tuple`/`NamedTuple` sont EXCLUS : Base a un chemin dédié (`_foldl_impl` →
-# `afoldl`, déroulé jusqu'à 32 éléments) que cette redirection ne reproduit pas
-# (règle parent : pas de déroulage massif), et le chemin natif de main y est déjà
-# correct — les rediriger ne gagnerait rien et ralentirait le forward.
+# Whether `T` is a collection that the loops accept. Not `Number`, which has a method of its own in Base, nor `Tuple`
+# and `NamedTuple`, which Base unrolls and IRDiff differentiates as they are, nor the arrays of a GPU, which have rules.
+# Calls with `dims` or several collections do not come here.
 function _is_mapreduce_redirectable(T::TypeRef)::Bool
     T.type isa DataType || return false
     Base.isconcretetype(T.type) || return false
-    T.type <: Number && return false  # `mapreduce(f, op, ::Number)` : méthode Base dédiée
-    T.type <: Union{Tuple,NamedTuple} && return false  # chemin natif Base (afoldl), voir ci-dessus
+    T.type <: Number && return false
+    T.type <: Union{Tuple,NamedTuple} && return false
     is_gpu_array_type(T) && return false
     _type_contains_gpu(T) && return false
     T.type <: AbstractArray && return true
@@ -408,28 +368,37 @@ function _reduce_loop(kw::NamedTuple, ::typeof(reduce), op, x::AbstractArray)
 end
 function _reduce_loop(kw::@NamedTuple{init::I}, ::typeof(mapreduce),
         f::F, op::O, x::AbstractArray) where {I,F,O}
+    # As in Base, `init` is returned as it is when there is nothing to reduce, and enters `op` without conversion
+    isempty(x) && return kw.init
     R = Base.promote_op(op, I, Base.promote_op(f, eltype(x)))
-    v = convert(R, kw.init)
     if (op === Base.:+ || op === Base.add_sum) && length(x) > _SUM_INNER_BLOCK &&
        R <: Number && Base.isconcretetype(R)
-        return op(v, _mapreduce_loop(f, op, x))
+        return op(kw.init, _mapreduce_loop(f, op, x))
     end
-    for i in 1:length(x)
+    v = op(kw.init, f(x[1]))
+    for i in 2:length(x)
         v = op(v, f(x[i]))
     end
     return v
 end
+# The operators that Base reduces over `dims` without `init`; it throws for any other one
+const _DimsOperator = Union{typeof(+),typeof(Base.add_sum),typeof(*),
+    typeof(Base.mul_prod),typeof(max),typeof(min)}
 function _reduce_loop(kw::@NamedTuple{dims::D}, ::typeof(mapreduce), f::F, op::O,
-        x::AbstractArray{T,N}) where {D,F,O,T,N}
+        x::AbstractArray{T,N}) where {D,F,O<:_DimsOperator,T,N}
     kw.dims isa Colon && return _mapreduce_loop(f, op, x)
     dims = kw.dims
     reduced = ntuple(d -> d in dims, Val(N))
     isempty(x) &&
         throw(ArgumentError("IRDiff reverse mode does not support reductions of empty arrays"))
-    R = Base.promote_op(f, T)
+    # The type of the values once reduced: `add_sum` widens the small integers
+    E = Base.promote_op(f, T)
+    R = Base.promote_op(op, E, E)
     y = Array{R}(undef, ntuple(d -> reduced[d] ? 1 : size(x, d), Val(N)))
     if all(reduced)
-        y[1] = _mapreduce_loop(f, op, x)
+        v = _mapreduce_loop(f, op, x)
+        # Base starts the sums over `dims` from zero, those of a whole array from their first element
+        y[1] = op isa Union{typeof(+),typeof(Base.add_sum)} && R <: Number ? zero(R) + v : v
         return y
     end
     if (op === Base.:+ || op === Base.add_sum) && R <: Number && Base.isconcretetype(R)
@@ -489,13 +458,16 @@ function _is_sum_over_arrays(F::TypeRef, T::TypeRef)::Bool
     return R.type isa DataType && R.type <: Number && Base.isconcretetype(R.type)
 end
 
+# Ranges indexed from 1; those of other packages may have other axes
+const _PlainRange = Union{UnitRange{Int},Base.OneTo{Int}}
+
 # `sum(f, x)` over numbers: the rule of ChainRules prepares one gradient per element, which forward mode cannot
 # differentiate. That of `sum(abs2, x)` does not.
 function _is_mapped_sum(F::TypeRef, T::TypeRef)::Bool
     F.type <: Union{typeof(abs2),Type} && return false
     Base.isconcretetype(F.type) || return false
     E = TypeRef(_eltype(T.type))
-    (T.type <: AbstractUnitRange{Int} || _is_number(E, TypeRef(Union{}))) &&
+    (T.type <: _PlainRange || _is_number(E, TypeRef(Union{}))) &&
         Base.isconcretetype(E.type) || return false
     R = TypeRef(_return_type(Tuple{F.type,E.type}))
     return _is_number(R, TypeRef(Union{})) && Base.isconcretetype(R.type)
@@ -593,7 +565,7 @@ function _rewritten_call(
         return Expr(:call, _map_broadcast!, _raws(args)...)
     elseif f.f === Base.sum && n == 2 &&
            (_is_struct_array(types[2], numbers) ||
-            (types[2].type <: AbstractUnitRange{Int} && _is_active_function(types[1]) &&
+            (types[2].type <: _PlainRange && _is_active_function(types[1]) &&
              _is_mapped_sum(types[1], types[2])) ||
             _is_sum_over_arrays(types[1], types[2]) ||
             _is_plain_array(types[2]) &&
@@ -608,9 +580,7 @@ function _rewritten_call(
             return Expr(:call, _matmul_loop, _raws(args)...)
         end
     elseif f.f === Base.mapreduce && n == 3 && _is_mapreduce_redirectable(types[3])
-        # B3/MAIN-15 (arbitrage parent « reset mapreduce ») : redirect the public
-        # call to IRDiff's own sequential loops (see the note above
-        # `_irc_mapreduce`), covering both CPU AbstractArray and any iterable.
+        # See the note above `_is_mapreduce_redirectable`
         return Expr(:call, _irc_mapreduce, _raws(args)...)
     elseif f.f === Core.kwcall && n == 5 && types[1].type <: NamedTuple{(:init,)} &&
            types[2].type === typeof(Base.mapreduce) && _is_mapreduce_redirectable(types[5])
@@ -681,11 +651,11 @@ end
 # iterations of `args`. When the callee is statically known and every applied argument is
 # a tuple built in this block from known elements, the call is exactly the direct call
 # `f(elements...)`: rewrite it so that the reverse pass differentiates the callee's own
-# code instead of refusing the indirect call (B3/MAIN-14: an n-ary `+` chain lowers to
+# code instead of refusing the indirect call (an n-ary `+` chain lowers to
 # `_apply_iterate(iterate, afoldl, ...)` once Julia's inlining limit is reached, and the
 # reverse lost-derivative guard refuses that indirect call even though callee and
 # arguments are entirely static). Anything less static is left untouched, so the guard
-# keep refusing genuinely dynamic calls.
+# keeps refusing genuinely dynamic calls.
 function _rewrite_static_apply!(block::Block)
     for inst in collect(instructions(block))
         stmt = _statement(inst)
@@ -735,7 +705,7 @@ function rewrite_calls!(
     # Reverse over forward reuses the already differentiated structured body.
     differentiated = !isempty(arg_types) && arg_types[1].type <: _ForwardClosure
     _rewrite_splats!(sci, arg_types)
-    # B3/MAIN-14: turn fully static `_apply_iterate` calls into direct calls (see below).
+    # Turn fully static `_apply_iterate` calls into direct calls (see below).
     _rewrite_static_apply!(sci.entry)
     verify && _verify_structured_ir(sci, differentiated)
     ssa_types = TypeMap()
@@ -744,9 +714,39 @@ function rewrite_calls!(
         _rewrite_number_calls!(sci.entry, arg_types, ssa_types, numbers)
         verify && _verify_structured_ir(sci, differentiated)
     end
+    _branch_on_memory!(sci.entry, arg_types, ssa_types)
     _rewrite_calls!(sci.entry, arg_types, ssa_types, numbers)
     verify && _verify_structured_ir(sci, differentiated)
     return sci
+end
+
+# `ifelse(c, a, b)` returns one of the two objects: its shadow must be the shadow of this object, not a cotangent to
+# share between `a` and `b`. When the values refer to memory it becomes `c ? a : b`, whose regions already pass
+# shadows on. Both values are computed before the call in either case.
+function _branch_on_memory!(block::Block, arg_types::TypeList, ssa_types::TypeMap)
+    for inst in collect(instructions(block))
+        stmt = _statement(inst)
+        if stmt isa ControlFlowOp
+            _walk_child_blocks(b -> _branch_on_memory!(b, arg_types, ssa_types), stmt)
+            continue
+        end
+        call = _extract_call(stmt)
+        f, args = call.fn, call.args
+        (f.f === Core.ifelse || f.f === Base.ifelse) && length(args) == 3 || continue
+        R = TypeRef(widen_type(_result_type(inst).type))
+        any(T -> _activity(widen_type(T.type)) in (ACT_DUPLICATED, ACT_MIXED),
+            (R, _orig_type(args[2], arg_types, ssa_types),
+                _orig_type(args[3], arg_types, ssa_types))) || continue
+        regions = map(args[2:3]) do v
+            Block(BlockArgument[], IRStructurizer.SSAMap(), YieldOp(Any[_raw(v)]), block)
+        end
+        out = IRStructurizer.insert_before!(
+            block, inst, IfOp(_raw(args[1]), regions[1], regions[2]), Tuple{R.type})
+        ssa_types[out.ssa_idx] = Tuple{R.type}
+        _replace_statement!(
+            block, inst.ssa_idx, Expr(:call, Core.getfield, SSAValue(out.ssa_idx), 1))
+    end
+    return nothing
 end
 
 # Calls on dual numbers: conversions that do nothing are removed, and the constants are converted to the type of

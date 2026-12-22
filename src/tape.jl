@@ -84,7 +84,33 @@ const _Interleaved = Val{:interleaved}
     a, base, lo, iv, st, x)
 @inline _load_entry(a, base, n, k, ::_Interleaved) = _load_entry(a, base, n, k)
 
-@inline reset!(s::Stack) = (s.ptr = 0; s)
+# The entries are still there after they are popped: a reverse pass may run several times on one tape. Here nothing reads
+# them any more, and the references that they hold would keep the objects of the longest execution alive. Stacks of
+# plain arrays are left as they are, because `_acquire_shadow!` takes the arrays of the previous execution again. So are
+# short ones: the next execution overwrites these few entries, and growing the stack again would cost more than the
+# derivative of a small function.
+const _KEPT_REFERENCES = 32
+@inline function reset!(s::Stack{T}) where {T}
+    if T <: Tape
+        _holds_references(T) && _reset_entries!(s.data)
+    elseif _holds_references(T)
+        length(s.data) > _KEPT_REFERENCES && empty!(s.data)
+    end
+    s.ptr = 0
+    return s
+end
+function _reset_entries!(tapes::Vector{<:Tape})
+    for i in eachindex(tapes)
+        isassigned(tapes, i) && reset!(@inbounds(tapes[i]))
+    end
+    return nothing
+end
+function _any_reference(@nospecialize(T))::Bool
+    T <: Tape && return any(S -> _any_reference(eltype(fieldtype(S, :data))),
+        fieldtypes(fieldtype(T, :stacks)))
+    return !(T <: _ScratchArray || isbitstype(T) || Base.isbitsunion(T))
+end
+@generated _holds_references(::Type{T}) where {T} = _any_reference(T)
 
 @inline function reset!(t::Tape{S}) where {S<:Tuple}
     _reset_tuple!(t.stacks)

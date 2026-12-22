@@ -82,8 +82,10 @@ function _latest_rule_world(world::UInt)::UInt
     end
 end
 
+# The closures of a plan run in the world of the plan: it does not stand for an older one, whatever the bounds of its
+# `CodeInstance`s are, since a call that is resolved when the program runs would see newer methods.
 @inline function _entry_is_valid(entry::_CachedPlan, world::UInt, rule_world::UInt)::Bool
-    entry.world >= rule_world || return false
+    rule_world <= entry.world <= world || return false
     for ci in entry.cis
         (ci.min_world <= world <= ci.max_world) || return false
     end
@@ -213,6 +215,8 @@ function clear_plan_cache!()
         end
         empty!(_FWD_RULE_CACHE)
         empty!(_CALL_PARAMS_CACHE)
+        empty!(_MEMORY_SUMMARIES)
+        empty!(_EFFECT_FREE_CALLS)
         empty!(_CLOSURE_SOURCES)
         empty!(_DERIVATIVE_CALLS)
         lock(_STATIC_LOCK) do

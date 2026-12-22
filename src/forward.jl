@@ -101,6 +101,8 @@ mutable struct FwdBuilder
     config::IRDiffConfig
     world::UInt
     in_progress::_InProgress
+    active::BitSet                    # original arguments that have a tangent
+    loses_stored::Union{Nothing,Bool} # see `_loses_stored_memory`; `nothing` until a statement asks for it
 end
 
 # Whether a value is defined: known now, or given by a `Bool` of the emitted code
@@ -734,6 +736,12 @@ function _forward_stmt!(
             args = Operand[_val(e, a) for a in _operands(stmt.args)]
             e.vals[ssa] = Operand(_emit!(
                 b, block, Expr(stmt.head, _raws(args)..., _raws(shadows)...), typ))
+        elseif _assigned_global(stmt) !== nothing &&
+               _raw(_tangent(e, Operand(stmt.args[2]))) !== nothing
+            # The global has no tangent, and the program may read it afterwards
+            _emit_unsupported!(b, block,
+                "the assignment to a global variable of a value that depends on the differentiated arguments")
+            e.vals[ssa] = _val(e, Operand(stmt.args[2]))
         else
             e.vals[ssa] = Operand(_emit!(b, block, _remap_expr(e, stmt), typ))
         end
@@ -793,7 +801,8 @@ function _forward_new!(
     return nothing
 end
 
-# They only read and return an integer, which has no derivative (`objectid` in `Base.mightalias`)
+# They only read and return an integer, which has no derivative: `objectid` in `Base.mightalias`, or `memcmp`, a
+# comparison, whose result is constant between two jumps
 const _INTEGER_FOREIGN_CALLS = (:jl_object_id, :jl_type_hash, :memcmp)
 
 const _MEMORY_COPY_CALLS = (
@@ -861,30 +870,14 @@ function _forward_foreigncall!(
        !(_foreigncall_name(stmt) in _INTEGER_FOREIGN_CALLS) &&
        any(a -> _raw(_tangent(e, a)) !== nothing, _operands(stmt.args))
         if haskey(b.lost, idx)
-            # B3/MAIN-6 (arbitrage utilisateur final) + arbitrage parent « défaut
-            # Enzyme + support IRDiff » : a foreign call that the dependency
-            # analysis flags as losing a derivative (`b.lost`, see
-            # `_lost_derivatives` — true data dependence on the differentiated
-            # arguments, not the mere presence of a tangent slot) is a
-            # COMPILE-TIME error in forward mode too. Previously the throw was
-            # emitted on the statement and only fired when the path was taken at
-            # runtime, so e.g. x=1.0 silently returned 0.0 although the function
-            # contains an active ccall. The decision reasons on the real activity
-            # of the operands and the result; the semantic handlers for specific
-            # runtime intrinsics — each documented and tested, no name-prefix
-            # exemption — live in `src/foreign_calls.jl`
-            # (`_active_foreigncall_decision`). Default `:error`; `:lazy` keeps
-            # the pre-existing runtime-lazy throw below, which fires if the path
-            # is executed with active operands, so no derivative is ever
-            # silently wrong.
+            # `_lost_derivatives` found that the result depends on the differentiated arguments: an error at compile
+            # time, even if the call is on a branch that this input does not take, where the derivative would
+            # otherwise depend on the input. The exceptions are the exact intrinsics that
+            # `_active_foreigncall_decision` knows; `:lazy` keeps the error at run time emitted below.
             value_ops = _operands(stmt.args[6:end])
             flags = Bool[_raw(_tangent(e, a)) !== nothing for a in value_ops]
-            # Champ `argtypes` du foreigncall (valeur d'IR ouverte) : vérifié en
-            # ligne, puis dispatch concret dans `_svec_sig_ok` — la signature
-            # Base 1.13 est isolée dans `src/foreign_calls.jl` ; toute signature
-            # inconnue donne `sig_ok = false` → `:error`. Seules des données
-            # concrètement typées franchissent la frontière du handler (le
-            # compiler part doit rester analysable statiquement, test/static.jl).
+            # The field `argtypes` of a foreign call may be any value of the IR: it is checked here, so that only
+            # concrete types reach the handler (test/static.jl). An unknown signature gives `:error`.
             sig_ok = stmt.args[3] isa Core.SimpleVector && _svec_sig_ok(stmt.args[3])
             if _active_foreigncall_decision(
                 _foreigncall_name(stmt), typ, flags, sig_ok) === :error
@@ -1019,7 +1012,7 @@ function _forward_call!(
                            _BCShadow))
         is_write = _has_known_targets(fn)
         if ct.type !== Nothing && !isbitstype(typ.type) && !is_alias && !is_write &&
-           !(idx in b.read_only)
+           !(idx in b.read_only) && !_may_return_shared(b, fn, fn_raw, args)
             d = _emit_zero_tangent!(b, block, y)
             _mark_materialized!(b, d)
             _set_tangent!(b, e, Operand(ssa), Operand(d))
@@ -1111,6 +1104,42 @@ function _forward_intrinsic!(
     return nothing
 end
 
+# Whether a call without active arguments may return memory that it did not allocate, such as a global buffer. A new zero
+# tangent would hide that this memory has none: what is written there would then be lost when it is read another way.
+function _may_return_shared(
+        b::FwdBuilder, fn::FuncRef, fn_raw::Operand, args::Vector{Operand})::Bool
+    (fn.f isa Core.Builtin || _is_alloc_fn(fn)) && return false
+    FT = fn.f === nothing ? _orig_type(b, fn_raw) : TypeRef(Core.Typeof(fn.f))
+    # What a constant dictionary holds
+    _among(fn.f,
+        (_dict_get, _dict_getindex, _dict_get_call, _dict_get!,
+            _dict_get!_call, _dict_pop!, _dict_iterate)) &&
+        return true
+    # The functions of IRDiff in the code of a reverse pass manage their memory themselves
+    FT.type isa DataType && (FT.type.name::Core.TypeName).module === IRDiff && return false
+    types = vcat(TypeList[FT.type], _map_types((a) -> _orig_type(b, a).type, args))
+    all(T -> _is_library_type(T) && !_holds_memory(T), types.refs) && return false
+    tt = TypeRef(Tuple{_raw_types(types)...})
+    Base.isdispatchtuple(tt.type) || return false
+    summary = _memory_summary(tt, b.config, b.world)
+    return !isempty(summary.returned) || any(!isempty, values(summary.fields))
+end
+
+# An array stored in memory without tangent, and written afterwards: the tangent written is not seen from there
+function _check_stored_memory!(
+        b::FwdBuilder, block::Block, dest::Operand, value::Operand, dvalue::Operand)
+    (_is_nothing(dest) && !_is_nothing(dvalue) && _is_memory_arg(_orig_type(b, value))) ||
+        return nothing
+    if b.loses_stored === nothing
+        b.loses_stored = _loses_stored_memory(
+            b.source, b.active, b.orig_arg_types, b.config, b.world, b.index)
+    end
+    b.loses_stored === true && _emit_unsupported!(b, block,
+        "a function that stores an array in a global or in constant memory, when this array may receive derivatives \
+        afterwards. Give this buffer to the function as an argument and pass it as `DI.Cache`, or")
+    return nothing
+end
+
 function _forward_builtin!(
         b::FwdBuilder, e::FwdEnv, idx::Int, fn::FuncRef, args::Vector{Operand},
         fargs::Vector{Operand}, ds::Vector{Operand},
@@ -1118,6 +1147,7 @@ function _forward_builtin!(
     ssa = SSAValue(idx)
     set!(d) = _set_tangent!(b, e, Operand(ssa), Operand(d))
     if fn.f === Core.setfield!
+        _check_stored_memory!(b, block, ds[1], args[3], ds[3])
         primal!()
         if _is_batched(b)
             set!(_emit_helper!(b, block, tangent_setfield_batch!,
@@ -1127,6 +1157,7 @@ function _forward_builtin!(
                 Operand[ds[1], fargs[2], fargs[3], ds[3], fargs[4:end]...]))
         end
     elseif fn.f === Core.memoryrefset!
+        _check_stored_memory!(b, block, ds[1], args[2], ds[2])
         primal!()
         if _is_batched(b)
             set!(_emit_helper!(b, block, tangent_memoryrefset_batch!,
@@ -1936,7 +1967,7 @@ function _rewrite_forward_block!(
             Expr(:call, _map_loop, _raws(args)...)
         elseif f.f === Base.mapreduce && length(args) == 3 &&
                _is_mapreduce_redirectable(types[3])
-            # B3/MAIN-15 (arbitrage parent « reset mapreduce ») : same sequential
+            # The same sequential
             # loops as the reverse pass (see src/call_rewrites.jl, note above
             # `_irc_mapreduce`), so both modes share the summation order.
             Expr(:call, _irc_mapreduce, _raws(args)...)
@@ -2044,7 +2075,8 @@ function _compile_forward_plan(
     lost = _lost_derivatives(sci, active_args, (), index.dead, sci_types, index.types)
     b = FwdBuilder(emissions, sci.entry, 0, 0, TypeMap(), closure_types, index,
         sci_types, _read_only_allocations(index), lost,
-        _maybe_undef_values(index), Set{IRKey}(), R, config, world, in_progress)
+        _maybe_undef_values(index), Set{IRKey}(), R, config, world, in_progress,
+        BitSet(i for i in eachindex(active_args) if active_args[i]), nothing)
     entry = Block()
     e = FwdEnv()
     for i in 1:n_fixed
@@ -2081,13 +2113,13 @@ function _compile_forward_plan(
     narrow = mi !== nothing && !rec.used && !Base.isconcretetype(R.type)
     mc = make_misty_closure(
         lower_to_ir(sci_fwd, config.verify_ir); verify = config.verify_ir,
-        narrow_return = narrow, rettype = Tuple{
+        narrow_return = narrow, world = world, rettype = Tuple{
             R.type,D.type})
     register_closure_source!(mc.oc, sci_fwd)
     _check_strict(mc, "forward plan", tt)
     closure = _construct(_ForwardClosure, mc.oc)::_ForwardClosure
     rec.used && Core.setfield!(rec, :closure, closure)
-    tangent_mc = _derivative_closure(sci_fwd, FuncRef(mc), R, true, config)
+    tangent_mc = _derivative_closure(sci_fwd, FuncRef(mc), R, true, config, world)
     tangent_closure = FuncRef(_construct(
         typeof(closure), _closure(tangent_mc.f::MistyClosure)))
     return _construct(

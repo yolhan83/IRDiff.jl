@@ -1,0 +1,431 @@
+# The contracts of IRDiff at the limits of the language and of its caches: the value of the function is that of Julia, and
+# the derivative is right or the call throws.
+using Test
+using IRDiff
+using LinearAlgebra
+using JLArrays
+using ChainRulesCore
+import DifferentiationInterface as DI
+
+const _CT_R = AutoIRDiff(chainrules_warn = false)
+const _CT_F = AutoIRDiffForward(chainrules_warn = false)
+const _CT_BOTH = (_CT_R, _CT_F)
+
+function _ct_fd(f, x)
+    map(eachindex(x)) do i
+        a, b = copy(x), copy(x)
+        a[i] += 1e-6
+        b[i] -= 1e-6
+        (f(a) - f(b)) / 2e-6
+    end
+end
+_ct_same(a, b) = a === b || (isnan(a) && isnan(b))
+
+_ct_mut!(x) = (x[1] += 1; x[1]^2)
+
+mutable struct _CtBox{T}
+    v::T
+end
+_ct_set!(b, v) = (b.v = v; nothing)
+@noinline _ct_set_call!(b, v) = (b.v = v; nothing)
+
+@noinline _ct_real(x::Real) = x^2
+@noinline _ct_real(x::Float64) = 5x
+@noinline _ct_int(x::Integer) = x + 1
+@noinline _ct_int(x::Int) = x + 100
+
+abstract type _CtShape end
+for n in 1:6
+    T = Symbol(:_CtShape, n)
+    @eval struct $T <: _CtShape
+        a::Float64
+    end
+    @eval @noinline _ct_area(s::$T) = $n * s.a^2
+end
+const _CT_SHAPES = Any[_CtShape1, _CtShape2]
+@noinline _ct_make(x, i)::_CtShape = _CT_SHAPES[i](x)
+@noinline _ct_any_area(s::_CtShape) = _ct_area(s)::Float64
+struct _CtHolder
+    s::_CtShape
+end
+mutable struct _CtMutableHolder
+    s::_CtShape
+end
+@noinline _ct_held(h) = _ct_any_area(h.s)
+@noinline _ct_held_field(h) = (s = h.s; s isa _CtShape2 ? 2 * s.a^2 : 0.0)
+@noinline _ct_get(h) = h.s
+
+const _CT_BUF, _CT_TABLE, _CT_REF = [0.0, 0.0], [3.0, 4.0], Ref(0.0)
+const _CT_HELD, _CT_LOG = Ref([0.0]), _CtBox(0.0)
+global _ct_global::Float64 = 0.0
+@noinline _ct_put(x) = (_CT_BUF[1] = x; x)
+@noinline _ct_take() = _CT_BUF[1]
+@noinline _ct_buffer() = _CT_BUF
+@noinline _ct_put_in(b, x) = (b[1] = x; x)
+@noinline _ct_take_from(b) = b[1]
+@noinline _ct_two(b, c, x) = (c[1] = x; (b, c))
+@noinline _ct_ruled(x) = (_CT_BUF[1] = x; _CT_BUF[1]^2)
+ChainRulesCore.rrule(::typeof(_ct_ruled), x) = _ct_ruled(x), d -> (NoTangent(), 2x * d)
+_ct_throws(f) =
+    try
+        f()
+        false
+    catch
+        true
+    end
+const _CT_DICT = Dict(:a => [0.0])
+@noinline _ct_pair() = (_CT_BUF, [0.0])
+@noinline _ct_new(n) = zeros(n)
+@noinline _ct_hold(v) = (_CT_HELD[] = v; nothing)
+@noinline _ct_hold_and_write(x) = (v = [0.0]; _CT_HELD[] = v; v[1] = x; nothing)
+@noinline _ct_held_result() = (v = [0.0]; _CT_HELD[] = v; v)
+_ct_captured(b) = x -> (b[1] = x; b[1]^2)
+_ct_through(x, b) = (b .= x; sum(abs2, b))
+
+@testset "Contracts" begin
+    @testset "Active values in constant memory" begin
+        read_back = (
+            "element" => x -> (_CT_BUF[1] = x; _CT_BUF[1]^2),
+            "Ref" => x -> (_CT_REF[] = x; _CT_REF[]^2),
+            "mutable struct" => x -> (_CT_LOG.v = x; _CT_LOG.v^2),
+            "array in a Ref" => x -> (_CT_HELD[] = [x]; _CT_HELD[][1]^2),
+            "array stored, then written" => x -> (v = [0.0];
+            _CT_HELD[] = v;
+            v[1] = x;
+            _CT_HELD[][1]^2),
+            "global that is not constant" => x -> (global _ct_global = x; _ct_global^2),
+            "view" => x -> (v = view(_CT_BUF, 1:1); v[1] = x; _CT_BUF[1]^2),
+            "broadcast" => x -> (_CT_BUF .= x; sum(abs2, _CT_BUF)),
+            "copy" => x -> (_CT_BUF[1] = x; c = copy(_CT_BUF); c[1]^2),
+            "chosen by a branch" => x -> (b = x > 0 ? _CT_BUF : _CT_TABLE; b[1] = x; b[1]^2),
+            "write in a call" => x -> (y = _ct_put(x); _CT_BUF[1] * y),
+            "read in a call" => x -> (_CT_BUF[1] = x; _ct_take()^2),
+            "write and read in calls" => x -> (y = _ct_put(x); _ct_take() * y),
+            "buffer returned by a call" => x -> (_ct_buffer()[1] = x; _ct_buffer()[1]^2),
+            "loop" => x -> (_CT_BUF[1] = 1.0;
+            for _ in 1:3
+                _CT_BUF[1] *= x
+            end;
+            _CT_BUF[1]),
+            "read by the next iteration" => x -> (s = 0.0;
+            for _ in 1:3
+                s += _CT_BUF[1] * x
+                _CT_BUF[1] = x
+            end;
+            s),
+            "captured" => _ct_captured([0.0]),
+            "in a tuple returned by a call" => x -> (_ct_pair()[1][1] = x; _CT_BUF[1]^2),
+            "in a dictionary" => x -> (b = get(_CT_DICT, :a, nothing); b[1] = x; _CT_DICT[:a][1]^2),
+            "stored by a call, then written" => x -> (v = [0.0];
+            _ct_hold(v);
+            v[1] = x;
+            _CT_HELD[][1]^2),
+            "stored and written by a call" => x -> (_ct_hold_and_write(x); _CT_HELD[][1]^2),
+            "stored and returned by a call" => x -> (v = _ct_held_result();
+            v[1] = x;
+            _CT_HELD[][1]^2))
+        for (name, f) in read_back
+            @testset "$name" begin
+                @test_throws "may be read afterwards" DI.derivative(f, _CT_R, 2.0)
+                @test_throws ArgumentError DI.derivative(f, _CT_F, 2.0)
+            end
+        end
+        # New arrays, and constant memory that is only read or that receives constants
+        for f in (x -> (b = _ct_new(1); b[1] = x; b[1]^2),
+                x -> (b = copy(_CT_BUF); b[1] = x; b[1]^2),
+                x -> (b = map(t -> 2t, _CT_BUF); b[1] = x; b[1]^2),
+                x -> (d = Dict(:a => [0.0]); d[:a][1] = x; d[:a][1]^2),
+                x -> (v = [0.0]; v[1] = 3.0; _CT_HELD[] = v; x^2 + 0 * _CT_HELD[][1])),
+            backend in _CT_BOTH
+
+            @test DI.derivative(f, backend, 2.0) ≈ 4.0
+        end
+        # The result itself is the memory
+        @test_throws "may be read afterwards" DI.derivative(
+            x -> (_CT_BUF[1] = x; _CT_BUF), _CT_R, 2.0)
+
+        # Nothing is lost when the active value is not read back
+        kept = (
+            "write only" => x -> (_CT_BUF[1] = x; x^2),
+            "write only, in a call" => x -> _ct_put(x)^2,
+            "another array is read" => x -> (_CT_BUF[1] = x; _CT_TABLE[1] * x + x^2 - 3x),
+            "read before" => x -> (s = _CT_BUF[2]; _CT_BUF[2] = x; x^2 + 0 * s),
+            "constant written" => x -> (fill!(_CT_BUF, 1.0); x^2 * _CT_BUF[1]),
+            "the other branch reads" => x -> x > 0 ? (_CT_BUF[1] = x; x^2) : _CT_BUF[1] * x,
+            "local array" => x -> (b = [0.0]; _ct_put_in(b, x); _ct_take_from(b)^2),
+            "two arrays in one result" => x -> (b = [0.0];
+            c = _ct_two(_CT_TABLE, b, x);
+            c[2][1] = 2x;
+            c[1][1] * x + c[2][1]^2 / 4 - 3x),
+            "with a rule" => x -> _ct_ruled(x), "the function has a rule" => _ct_ruled)
+        for (name, f) in kept
+            @testset "$name" begin
+                @test DI.derivative(f, _CT_R, 2.0) ≈ 4.0
+            end
+        end
+
+        point, buffer = [1.0, 2.0], [0.0, 0.0]
+        message = try
+            DI.gradient(_ct_through, _CT_R, point, DI.Constant(buffer))
+        catch e
+            sprint(showerror, e)
+        end
+        for part in (
+            "_ct_through", "argument 2", "DI.Cache", "EnzymeRules.reverse", "rrule")
+            @test occursin(part, message)
+        end
+        for backend in _CT_BOTH
+            @test DI.gradient(_ct_through, backend, point, DI.Cache(buffer)) ≈ [2.0, 4.0]
+        end
+    end
+
+    @testset "rrule_via_ad runs the function once" begin
+        x = [1.0]
+        y, pb = rrule_via_ad(IRDiffRuleConfig(IRDiffConfig()), _ct_mut!, x)
+        @test y === 4.0 && x == [2.0]
+        @test pb(1.0)[2] == [4.0]
+        @test x == [2.0]
+        z = [1.0, 2.0]
+        _, pb = rrule_via_ad(IRDiffRuleConfig(IRDiffConfig()), v -> sum(abs2, v), z)
+        @test pb(1.0)[2] == [2.0, 4.0]
+        @test pb(2.0)[2] == [4.0, 8.0]
+    end
+
+    @testset "ifelse on memory" begin
+        fs = (x -> sum(ifelse(x[1] > 0, x, 2x)),
+            x -> (y = 3 .* x;
+            z = ifelse(x[1] > 0, x .+ 0, y);
+            z[2] = z[2]^2;
+            sum(z) +
+            sum(y)),
+            x -> (r = ifelse(x[1] > 0, Ref(x[1]), Ref(3x[2])); r[]^2),
+            x -> (r = ifelse(x[1] > 0, (x, x[2]), (2x, x[1])); sum(r[1]) * r[2]))
+        for f in fs, x in ([1.0, 2.0], [-1.0, 2.0]), b in _CT_BOTH
+            @test DI.gradient(f, b, x)≈_ct_fd(f, x) rtol=1e-6
+        end
+        f = first(fs)
+        so = DI.SecondOrder(_CT_F, _CT_R)
+        @test DI.hessian(x -> f(x)^2, so, [1.0, 2.0]) ≈ [2.0 2.0; 2.0 2.0]
+    end
+
+    @testset "setfield! of an array" begin
+        for set! in (_ct_set!, _ct_set_call!)
+            fs = (x -> (b = _CtBox(zero(x)); set!(b, 2x); sum(abs2, b.v)),
+                x -> (b = _CtBox(2x); s = sum(b.v); set!(b, 3x); s * sum(b.v)),
+                x -> (b = _CtBox(zero(x));
+                y = 2x;
+                set!(b, y);
+                b.v[1] *= x[2];
+                sum(b.v) +
+                sum(y)),
+                x -> (b = _CtBox(x);
+                s = 0.0;
+                for i in 1:3
+                    set!(b, b.v .* x)
+                    s += sum(b.v)
+                end;
+                s))
+            for f in fs, b in _CT_BOTH
+                @test DI.gradient(f, b, [1.0, 2.0])≈_ct_fd(f, [1.0, 2.0]) rtol=1e-6
+            end
+        end
+    end
+
+    @testset "setfield! and ifelse at the second order" begin
+        f(x) = (b = _CtBox(zero(x)); _ct_set!(b, x .^ 3); y = ifelse(x[1] > 0, b.v, x); sum(y))
+        for b in (DI.SecondOrder(_CT_F, _CT_R), _CT_R)
+            @test DI.hessian(f, b, [1.0, 2.0]) ≈ [6.0 0.0; 0.0 12.0]
+        end
+    end
+
+    @testset "The same array in several components" begin
+        A = [1.0]
+        s = make_shadow((A, A))
+        @test s[1] === s[2]
+        s = make_shadow((a = A, b = (A,)))
+        @test s.a === s.b[1]
+        @test make_shadow(Ref{Real}(1.0)) isa Base.RefValue{Real}
+        f(x) = ((a, b) = (x, x); a[1] = a[1] * b[2]; sum(a) * sum(b))
+        for b in _CT_BOTH
+            @test DI.gradient(f, b, [1.0, 2.0]) == [16.0, 16.0]
+        end
+    end
+
+    @testset "Values and types of the reductions" begin
+        for b in _CT_BOTH
+            f = x -> sum(mapreduce(identity, Base.add_sum, Int8[100, 100]; dims = 1)) * x
+            @test DI.value_and_derivative(f, b, 1.0) == (200.0, 200.0)
+            f = x -> mapreduce(identity, +, Float64[]; init = 0) isa Int ? x : 2x
+            @test DI.derivative(f, b, 1.0) == 1.0
+            for f in (
+                x -> sum(y -> y * x, fill(-0.0, 3)), x -> sum(y -> y * x, fill(-0.0, 100)),
+                x -> mapreduce(y -> y * x, +, fill(-0.0, 100)),
+                x -> sum(fill(-0.0 * x, 4, 3); dims = 1)[1])
+                @test DI.value_and_derivative(f, b, 1.0)[1] === f(1.0)
+            end
+        end
+    end
+
+    @testset "Values of the functions on the parts of a number" begin
+        for b in _CT_BOTH,
+            (f, x) in (
+                (prevfloat, Inf), (nextfloat, -Inf), (nextfloat, Inf), (nextfloat, 1.0),
+                (x -> modf(x)[1], -2.0), (x -> modf(x)[1], -Inf), (
+                    x -> ldexp(x, -1040), 1.1e-10))
+
+            y, d = DI.value_and_derivative(x -> f(x), b, x)
+            @test _ct_same(y, f(x))
+            @test d == (f(1.1e-10) == ldexp(1.1e-10, -1040) ? ldexp(1.0, -1040) : 1.0)
+        end
+        for f in (x -> nextfloat(x)^3, x -> prevfloat(x)^3, x -> modf(x + 1)[1]^3,
+                x -> ldexp(x, 2)^3 / 64),
+            b in (_CT_R, _CT_F, DI.SecondOrder(_CT_F, _CT_R),
+                DI.SecondOrder(_CT_R, _CT_F))
+
+            @test DI.second_derivative(f, b, 0.3)≈1.8 rtol=1e-12
+        end
+        for b in _CT_BOTH
+            @test DI.derivative(x -> x^0.0, b, 0.0) == 0.0
+            @test DI.derivative(x -> sum([x, x] .^ 0.0), b, 0.0) == 0.0
+            @test DI.gradient(x -> x[1]^x[2], b, [0.0, 0.0])[1] == 0.0
+            @test DI.derivative(x -> abs2(complex(complex(x, 2x))), b, 1.5) ≈ 15.0
+        end
+        @test DI.pushforward(x -> max(x[1], x[2]), _CT_F, [1.0, 1.0], ([1e308, 1e308],)) ==
+              (1e308,)
+    end
+
+    @testset "invoke of a method that dispatch does not select" begin
+        # On a constant: the value of the function is kept
+        f(x) = x * invoke(_ct_int, Tuple{Integer}, round(Int, x))
+        g(x) = invoke(_ct_real, Tuple{Real}, x) + 0.0
+        for b in _CT_BOTH
+            @test DI.value_and_derivative(f, b, 3.2) == (f(3.2), 4.0)
+            @test_throws "invoke" DI.derivative(g, b, 3.2)
+        end
+    end
+
+    @testset "Values of an abstract type" begin
+        fs = (x -> _ct_any_area(_ct_make(x, 2)), x -> _ct_area(_ct_make(x, 2))::Float64,
+            x -> _ct_any_area(_CtShape[_CtShape2(x)][1]),
+            x -> _ct_area(Dict{Symbol,_CtShape}(:a => _CtShape2(x))[:a])::Float64,
+            x -> _ct_held(_CtHolder(_CtShape2(x))),
+            x -> _ct_held_field(_CtHolder(_CtShape2(x))),
+            x -> (m = _CtMutableHolder(_CtShape1(0.0)); m.s = _CtShape2(x); _ct_held(m)))
+        for f in fs
+            @test DI.derivative(f, _CT_F, 2.0) == 8.0
+            @test_throws ArgumentError DI.derivative(f, _CT_R, 2.0)
+        end
+        h = _CtHolder(_CtShape2(2.0))
+        @test_throws "_CtHolder" DI.gradient(_ct_held, _CT_R, h)
+        @test_throws ArgumentError DI.pullback(
+            x -> _ct_get(_CtHolder(_CtShape2(x))), _CT_R, 2.0, (_CtShape2(1.0),))
+        # The type is found, or the value is constant
+        @test DI.derivative(x -> _ct_area(_CtHolder(_CtShape2(x)).s), _CT_R, 2.0) == 8.0
+        @test DI.derivative(
+            x -> x * _ct_held_field(_CtHolder(_CtShape2(3.0))), _CT_R, 2.0) ==
+              18.0
+    end
+
+    @testset "GPU rules" begin
+        X = [1.0 2 3; 4 5 6]
+        for inds in (
+                (Bool[1, 0], :), (:, Bool[1, 0, 1]), (Bool[1 0 1; 0 1 0],), ([1, 1], 2),
+                ([1, 1], [3, 3, 1]), (Bool[1, 0], [2, 2])), to in (identity, JLArray)
+            f(x) = sum(abs2, x[inds...])
+            dX = to(zero(X))
+            IRDiff.gpu_getindex_gather_rev!(dX, to(2 .* X[inds...]), inds...)
+            @test vec(Array(dX))≈_ct_fd(f, X) rtol=1e-6
+        end
+        for A in ([1.0 2; 3 4], [1.0 2; 3 4; 5 7], [1.0 3 5; 2 4 7]),
+            B in ([1.0, 2, 4][1:size(A, 1)], [1.0 2; 2 -1; 4 3][1:size(A, 1), :])
+
+            Y = A \ B
+            dA, dB = zero(A), zero(B)
+            IRDiff.gpu_ldiv_rev!(dA, dB, A, B, Y, 2 .* Y)
+            @test vec(dA)≈_ct_fd(a -> sum(abs2, a \ B), A) rtol=1e-5
+            @test vec(dB)≈_ct_fd(b -> sum(abs2, A \ b), B) rtol=1e-5
+        end
+        A, b = [1.0 2; 2 4; 3 6], [1.0, 2, 4]
+        @test_throws ArgumentError IRDiff.gpu_ldiv_rev!(
+            zero(A), zero(b), A, b, A \ b, [1.0, 0.0])
+        x = [1.0, 2.0, 3.0]
+        for f in (x -> sum(abs2, vcat(x[1:2], sum(x))),
+            x -> sum(abs2, hcat(sum(x), permutedims(x))))
+            @test Array(DI.gradient(f, _CT_R, JLArray(x)))≈_ct_fd(f, x) rtol=1e-6
+        end
+    end
+
+    @testset "Caches: options, redefinitions and worlds" begin
+        m = Module()
+        for (name, value) in (
+            (:IRDiff, IRDiff), (:DI, DI), (:ChainRulesCore, ChainRulesCore))
+            Core.eval(m, :(const $name = $value))
+        end
+        Core.eval(m, :(using .IRDiff, .ChainRulesCore))
+        @eval m begin
+            r(x) = x^2
+            ChainRulesCore.rrule(::typeof(r), x) = (x^2, dy -> (NoTangent(), 1000x * dy))
+            ChainRulesCore.frule((_, dx), ::typeof(r), x) = (x^2, 1000x * dx)
+            mid(x) = r(x) + 1
+            nested(x) = mid(x) * 1.0
+            slope(B, on) = DI.derivative(
+                nested, B(chainrules_fallback = on, chainrules_warn = false), 3.0)
+            # A rule whose pullback calls `coef`
+            g(x) = x^2
+            coef(x) = 2x
+            ChainRulesCore.rrule(::typeof(g), x) = (g(x), dy -> (NoTangent(), coef(x) * dy))
+            IRDiff.@import_chainrule g(::Float64)
+            with_rule(x) = 3 * g(x)
+            h(x) = x^2
+            old(x) = h(x) + 0.0
+            function plan(world)
+                p = IRDiff.get_or_compile_plan(old, Tuple{Float64},
+                    (ACT_CONST, ACT_ACTIVE), IRDiffConfig(); world = world)
+                tape = IRDiff._empty_tape(p.tape_type.type)
+                y = p.fwds_mc.oc(tape, old, 2.0, nothing, nothing)
+                return y, p.rev_mc.oc(tape, 1.0, old, 2.0, nothing, nothing)[2]
+            end
+        end
+        for B in (AutoIRDiff, AutoIRDiffForward)
+            @test [@invokelatest(m.slope(B, on)) for on in (false, true, false)] ==
+                  [6.0, 3000.0, 6.0]
+        end
+        slope() = @invokelatest DI.derivative(@invokelatest(m.with_rule), _CT_R, 2.0)
+        @test slope() == 12.0
+        @eval m coef(x)=20x
+        @test slope() == 120.0
+        world = Base.get_world_counter()
+        @eval m h(x)=x^3
+        @test @invokelatest(m.plan(Base.get_world_counter())) == (8.0, 12.0)
+        @test @invokelatest(m.plan(world)) == (4.0, 4.0)
+        @test @invokelatest(m.plan(Base.get_world_counter())) == (8.0, 12.0)
+    end
+
+    @testset "The tape drops its references" begin
+        s = Stack{Any}()
+        r = Ref(1.0)
+        foreach(_ -> push_tape!(s, r), 1:100)
+        reset!(s)
+        @test isempty(s.data) && s.ptr == 0
+        s = Stack{Float64}()
+        push_tape!(s, 1.0)
+        n = length(s.data)
+        reset!(s)
+        @test length(s.data) == n && s.ptr == 0
+    end
+
+    @testset "Unknown nodes of the IR are refused" begin
+        src = copy(only(code_lowered(sin, Tuple{Float64})))
+        for node in (Core.PhiCNode(Any[1]), Core.EnterNode(1))
+            src.code = Any[node, Core.ReturnNode(nothing)]
+            @test IRDiff._code_references_env_slot(src)
+            @test IRDiff._inline_constant_captures!(copy(src), (1.0,)) === nothing
+            @test_throws ArgumentError IRDiff._static_conv(node)
+            @test_throws ArgumentError IRDiff._rewrite_codeinfo_for_inference(node)
+        end
+        src.code = Any[Core.GotoNode(2), Core.ReturnNode(nothing)]
+        @test !IRDiff._code_references_env_slot(src)
+        # A forbidden call that is not in an `Expr`
+        @test_throws ArgumentError IRDiff._static_conv(Core.ReturnNode(prepare_gradient))
+    end
+end

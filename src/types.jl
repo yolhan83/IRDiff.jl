@@ -70,7 +70,7 @@ end
 Revolve() = Revolve(0)
 
 """
-    AutoIRDiff{C, CR} <: ADTypes.AbstractADType
+    AutoIRDiff{C, CR, ER, W} <: ADTypes.AbstractADType
 
 Reverse-mode AD backend powered by `IRStructurizer.jl` and `MistyClosures.jl`.
 
@@ -109,7 +109,7 @@ _val(x::Bool) = Val(x)
 ADTypes.mode(::AutoIRDiff) = ADTypes.ReverseMode()
 
 """
-    AutoIRDiffForward{CR, CS} <: ADTypes.AbstractADType
+    AutoIRDiffForward{CR, CS, ER, W} <: ADTypes.AbstractADType
 
 Forward-mode AD backend: a single tape-free pass over the same structured IR as [`AutoIRDiff`](@ref).
 
@@ -173,13 +173,13 @@ end
 """
     IRDiffConfig
 
-Internal immutable compilation configuration (hashable for cache keys).
+Internal immutable compilation configuration: every option that changes the generated code, hence part of the keys of the
+caches. Not part of the public API; use [`AutoIRDiff`](@ref) and [`AutoIRDiffForward`](@ref).
 """
 struct IRDiffConfig
     checkpointing::Union{Nothing,Revolve}
     chainrules_fallback::Bool
     verify_ir::Bool
-    prune_throws::Bool
     forward::Bool
     # Types of the dual numbers of another package found in the arguments: handled as numbers (the derivative
     # of `*` is a product), not as the structs that they are
@@ -197,64 +197,39 @@ struct IRDiffConfig
     # A caller reads the previous contents of an array modified by this plan.
     restore_inputs::Bool
 end
-function IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throws, forward,
-        numbers, aliased, discard_result, width, enzyme_rules, chainrules_warn)
-    IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throws, forward,
-        numbers, aliased, discard_result, width, enzyme_rules, chainrules_warn, false)
-end
-function IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throws, forward,
-        numbers, aliased, discard_result, width)
-    IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throws, forward,
-        numbers, aliased, discard_result, width, true)
-end
-function IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throws, forward,
-        numbers, aliased, discard_result, width, enzyme_rules)
-    IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throws, forward,
-        numbers, aliased, discard_result, width, enzyme_rules, true)
-end
-function IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throws, forward)
-    IRDiffConfig(
-        checkpointing, chainrules_fallback, verify_ir, prune_throws,
-        forward, TypeRef(Union{}), false, false, 1)
-end
-function IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throws, forward,
-        numbers, aliased, discard_result)
-    IRDiffConfig(
-        checkpointing, chainrules_fallback, verify_ir, prune_throws,
-        forward, numbers, aliased, discard_result, 1)
-end
 
+# The configuration `c` with other values for the fields that a compilation changes
+function _derived_config(c::IRDiffConfig; numbers::TypeRef = c.numbers,
+        aliased::Bool = c.aliased, discard_result::Bool = c.discard_result,
+        width::Int = c.width, restore_inputs::Bool = c.restore_inputs)
+    return IRDiffConfig(c.checkpointing, c.chainrules_fallback, c.verify_ir, c.forward,
+        numbers, aliased, discard_result, width, c.enzyme_rules, c.chainrules_warn,
+        restore_inputs)
+end
+_with_numbers(c::IRDiffConfig, numbers::TypeRef) = _derived_config(c; numbers)
 function _child_config(c::IRDiffConfig, aliased::Bool, restore::Bool)
-    c.aliased === aliased && c.restore_inputs === restore ? c :
-    IRDiffConfig(c.checkpointing, c.chainrules_fallback, c.verify_ir,
-        c.prune_throws, c.forward, c.numbers, aliased, false, c.width, c.enzyme_rules,
-        c.chainrules_warn, restore)
+    c.aliased === aliased && c.restore_inputs === restore && return c
+    return _derived_config(
+        c; aliased, discard_result = false, restore_inputs = restore)
 end
 function _with_discarded_result(c::IRDiffConfig, discard::Bool)
-    c.discard_result === discard ? c :
-    IRDiffConfig(c.checkpointing, c.chainrules_fallback, c.verify_ir,
-        c.prune_throws, c.forward, c.numbers, c.aliased, discard, c.width, c.enzyme_rules,
-        c.chainrules_warn, c.restore_inputs)
+    return c.discard_result === discard ? c : _derived_config(c; discard_result = discard)
 end
 function _with_width(c::IRDiffConfig, width::Int)
-    c.width === width ? c :
-    IRDiffConfig(c.checkpointing, c.chainrules_fallback, c.verify_ir,
-        c.prune_throws, c.forward, c.numbers, c.aliased, c.discard_result, width, c.enzyme_rules,
-        c.chainrules_warn, c.restore_inputs)
+    return c.width === width ? c : _derived_config(c; width)
 end
 
 function IRDiffConfig(;
         checkpointing::Union{Nothing,Revolve} = nothing,
         chainrules_fallback::Bool = true,
         verify_ir::Bool = true,
-        prune_throws::Bool = true,
         forward::Bool = false,
         width::Int = 1,
         enzyme_rules::Bool = true,
         chainrules_warn::Bool = true
 )
-    IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, prune_throws, forward,
-        TypeRef(Union{}), false, false, width, enzyme_rules, chainrules_warn)
+    IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, forward,
+        TypeRef(Union{}), false, false, width, enzyme_rules, chainrules_warn, false)
 end
 
 function IRDiffConfig(backend::AutoIRDiff)
@@ -283,7 +258,7 @@ end
     Stack{T}
 
 Zero-allocation reusable stack backed by a `Vector{T}` and cursor `ptr::Int`.
-`reset!(s)` sets `s.ptr = 0` without freeing capacity.
+`reset!(s)` sets `s.ptr = 0` and drops the references that `s` holds, without freeing capacity.
 """
 mutable struct Stack{T}
     data::Vector{T}
@@ -489,7 +464,7 @@ function Base.setindex!(m::IRMap{V}, x::V, v::Union{IRRef,Operand}) where {V}
     m.dict[_ir_key(v)::IRKey] = x
     return m
 end
-# B2/MAIN-1: used by `_diff_if_rev!` to hide a placeholder zero cotangent from the branch
+# Used by `_diff_if_rev!` to hide a placeholder zero cotangent from the branch
 # maps (the first accumulation inside a branch must replace it, not add to it).
 function Base.delete!(m::IRMap, v::Union{IRRef,Operand})
     k = _ir_key(v)
@@ -539,9 +514,10 @@ abstract type AbstractForwardADPlan <: AbstractADPlan end
 abstract type _AbstractForwardClosure end
 
 """
-    CompiledADPlan{F, R, TL}
+    CompiledADPlan{F, R, TL, Act}
 
-Immutable, thread-safe compiled AD plan cached per `(MethodInstance, world_age, activities, config)`.
+Immutable, thread-safe compiled AD plan. The cache finds it by `(MethodInstance, activities, config)`, and compiles it
+again when a method or a rule that it depends on is redefined.
 """
 struct CompiledADPlan{F,R,TL,Act<:Tuple} <: AbstractReverseADPlan
     mi::Core.MethodInstance
@@ -562,8 +538,9 @@ end
 """
     ADPrep{P<:AbstractReverseADPlan, S, T, InPlace}
 
-Mutable per-thread preparation object holding preallocated shadows and reusable `Tape`. `InPlace` tells whether it is for a
-function `f!(y, x)`.
+Mutable preparation object holding preallocated shadows and a reusable `Tape`. `InPlace` tells whether it is for a
+function `f!(y, x)`. An execution uses the shadows and the tape until it returns: a preparation belongs to one task, and
+the differentiated function must not run the same preparation again (reentrancy). This is not checked.
 """
 mutable struct ADPrep{P<:AbstractReverseADPlan,S,T,InPlace}
     plan::P

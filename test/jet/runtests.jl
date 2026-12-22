@@ -122,7 +122,7 @@ end
     @test !occursin(latest, first(split(static, "Boundary with open code")))
     # Both files are pinned: the boundary of `static.jl` must not grow silently either
     # (it was previously excluded from the count — audit §5.4, hole T1).
-    @test counts == Dict("forward.jl" => 3, "static.jl" => 23)
+    @test counts == Dict("forward.jl" => 3, "static.jl" => 24)
 end
 
 # `target_modules = (IRDiff,)` throughout this file scopes the reports to this package.

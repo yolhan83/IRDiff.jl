@@ -33,13 +33,13 @@ using LinearAlgebra
 include("types.jl")
 include("static.jl")
 
-# 2. Task 1: Shadows, Tape, Cache (Modules 1 & 7)
+# 2. Shadows, tape, cache
 include("placeholder.jl")
 include("shadows.jl")
 include("tape.jl")
 include("cache.jl")
 
-# 3. Task 2: Julia 1.13 Compiler compat, Interpreter & Static Analyses (Modules 2 & 3)
+# 3. Access to the compiler, interpreter and static analyses
 include("compiler_compat.jl")
 include("interpreter.jl")
 include("early_returns.jl")
@@ -47,15 +47,15 @@ include("array_loops.jl")
 include("dependencies.jl")
 include("analysis.jl")
 
-# 4. Task 3a: Primitives & Rules Engine (Module 5)
+# 4. Primitives and choice of the rules
 include("scalar_rules.jl")
 include("primitives.jl")
 include("rules.jl")
 
-# 5. Task 4a: GPU High-Level Rules (Module 6)
+# 5. Rules of arrays on a GPU
 include("gpu_rules.jl")
 
-# 6. Task 3b: Structured AD Differentiation, Checkpointing & Compilation (Module 4)
+# 6. Reverse mode: structured differentiation, checkpointing and compilation
 include("differentiate.jl")
 include("compile.jl")
 
@@ -66,6 +66,7 @@ include("vector_changes.jl")
 include("call_rewrites.jl")
 include("effects.jl")
 include("foreign_calls.jl")
+include("constant_writes.jl")
 include("factorization_rules.jl")
 include("spectral_rules.jl")
 include("solve_rules.jl")
@@ -85,7 +86,8 @@ export AutoIRDiff, AutoIRDiffForward, Revolve, IRDiffConfig,
        ForwardADPlan, StaticForwardADPlan, ForwardADPrep,
        IRDiffRevConfig, IRDiffRuleConfig, IRDiffStructurizationError,
 # High-level AD API
-       prepare_ad, prepare_pullback, prepare_gradient, static_prep,
+       prepare_ad, prepare_pullback, prepare_pullback_inplace, prepare_gradient,
+       static_prep,
        value_and_pullback, value_and_pullback!, pullback, pullback!,
        value_and_gradient, value_and_gradient!, gradient, gradient!,
        prepare_pushforward, prepare_pushforward_inplace,

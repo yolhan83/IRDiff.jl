@@ -563,7 +563,13 @@ y = xs[1] - xs[2]; (y, _as_type(y, _tsub(dxs[1], dxs[2]))))
 
 @inline _pow_dbase(x, p, ::Nothing) = nothing
 @inline _pow_dbase(x, p, dx::Number) = ifelse(iszero(p), zero(dx), dx) *
-                                       (p * x^(p - one(p)))
+                                       _pow_dbase_coeff(x, p)
+# `x^0` is constant. `p * x^(p - 1)` would be `0 * Inf` for `x == 0`, and `ifelse` evaluates both of its values: the
+# coefficient itself has to be replaced.
+@inline function _pow_dbase_coeff(x, p)
+    c = p * x^(p - one(p))
+    return ifelse(iszero(p), zero(c), c)
+end
 @inline _pow_dbase(x, p::Integer, dx::Number) = iszero(p) ? zero(x^p * dx) :
                                                 (p * x^(p - 1)) * dx
 @inline _pow_dexp(x, p, y, ::Nothing) = nothing
@@ -2238,6 +2244,7 @@ function has_enzyme_forward_rule(
         methods(EnzymeCore.EnzymeRules.forward,
             Tuple{cfg.type,EnzymeCore.Annotation{FT},ret.type,_raw_types(anns)...})
     catch
+        _rethrow_interrupt()
         return false
     end
     for m in ms
@@ -2364,6 +2371,7 @@ function _has_concrete_frule(sig::TypeRef, f_param_idx::Int, user_only::Bool)::B
     ms = try
         methods(ChainRulesCore.frule, sig.type)
     catch
+        _rethrow_interrupt()
         return false
     end
     for m in ms

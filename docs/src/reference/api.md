@@ -6,7 +6,6 @@
 AutoIRDiff
 AutoIRDiffForward
 Revolve
-IRDiffConfig
 ```
 
 ## Reverse mode
@@ -18,6 +17,7 @@ value_and_gradient!
 gradient
 gradient!
 prepare_pullback
+prepare_pullback_inplace
 value_and_pullback
 value_and_pullback!
 pullback
@@ -50,7 +50,11 @@ IRDiffRuleConfig
 IRDiffRevConfig
 ```
 
+`Const`, `Active`, `Duplicated` and `DuplicatedNoNeed` are the annotations of EnzymeCore, exported again for the rules.
+
 ## Plans
+
+What the preparations hold. The fields and the parameters of these types may change with any version.
 
 ```@docs
 ADPrep
@@ -62,6 +66,7 @@ StaticForwardADPlan
 static_prep
 clear_plan_cache!
 IRDiffStructurizationError
+IRDiffConfig
 ```
 
 ## Activities and shadows
@@ -82,6 +87,8 @@ accumulate_tangent!
 ```
 
 ## Tape
+
+Used by the generated code, and internal.
 
 ```@docs
 Stack

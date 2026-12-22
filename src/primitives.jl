@@ -225,7 +225,8 @@ end
 @inline prim_unary_rev(::typeof(imag), x::Complex{T}, dy) where {T} = Complex{T}(
     zero(T), real(dy))
 
-@inline prim_unary_rev(::typeof(complex), x, dy) = real(dy)
+@inline prim_unary_rev(::typeof(complex), x::Real, dy) = real(dy)
+@inline prim_unary_rev(::typeof(complex), x::Complex, dy) = dy
 
 @inline prim_unary_rev(::Type{Float64}, x, dy) = prim_convert_rev(Float64, x, dy)
 @inline prim_unary_rev(::Type{Float32}, x, dy) = prim_convert_rev(Float32, x, dy)
@@ -398,7 +399,11 @@ end
     return take ? dy : zero_rgrad(typeof(dy))
 end
 @inline _ifelse_branch_cotangent(::Bool, ::Nothing, ::Nothing) = nothing
-@inline _ifelse_branch_cotangent(::Bool, ::Any, dy) = nothing
+# Immutable values made of numbers; a selection between references to memory is a branch (`_branch_on_memory!`)
+@inline function _ifelse_branch_cotangent(take::Bool, a, dy)
+    is_inactive_type(typeof(a)) && return nothing
+    return take ? dy : zero_rgrad(typeof(a))
+end
 
 @inline function prim_ternary_rev(::typeof(ifelse), c::Bool, @nospecialize(a), b, dy)
     da = _ifelse_branch_cotangent(c, a, dy)
@@ -467,7 +472,10 @@ end
     return nothing
 end
 
-@inline _is_unique_index(::Union{Integer,CartesianIndex,Colon,AbstractRange,AbstractArray{Bool}}) = true
+@inline _is_unique_index(::Union{
+Integer,CartesianIndex,Colon,AbstractUnitRange,StepRange,AbstractArray{Bool}}) = true
+# The step of a `StepRangeLen` may be zero
+@inline _is_unique_index(r::AbstractRange) = length(r) <= 1 || !iszero(step(r))
 @inline _is_unique_index(::Any) = false
 
 @inline _all_unique_indices() = true

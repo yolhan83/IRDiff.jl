@@ -37,7 +37,7 @@ for N in 0:_STATIC_MAX_ARGS
 end
 
 """
-    StaticADPlan{F, R, TL}
+    StaticADPlan{F, G, R, TL}
 
 Trim-compatible reverse-mode AD plan produced by [`static_prep`](@ref). Holds ordinary
 `@generated`-backed closures instead of `Core.OpaqueClosure`s and drops compiler metadata.
@@ -53,7 +53,7 @@ struct StaticADPlan{F<:_StaticClosure,G<:_StaticClosure,R<:_StaticClosure,TL} <:
 end
 
 """
-    StaticForwardADPlan{C}
+    StaticForwardADPlan{C, D}
 
 Trim-compatible forward-mode AD plan produced by [`static_prep`](@ref). Holds an ordinary
 `@generated`-backed closure instead of a `Core.OpaqueClosure`.
@@ -141,6 +141,22 @@ function _static_conv(@nospecialize(x))
             return Expr(:invoke, x.args[1], callee, rest...)
         end
         return Expr(x.head, Any[_static_conv(a) for a in x.args]...)
+    elseif x isa Core.ReturnNode
+        return isdefined(x, :val) ? Core.ReturnNode(_static_conv(x.val)) : x
+    elseif x isa Core.GotoIfNot
+        return Core.GotoIfNot(_static_conv(x.cond), x.dest)
+    elseif x isa Core.PiNode
+        return Core.PiNode(_static_conv(x.val), x.typ)
+    elseif x isa Core.PhiNode
+        values = Vector{Any}(undef, length(x.values))
+        for i in eachindex(values)
+            isassigned(x.values, i) && (values[i] = _static_conv(x.values[i]))
+        end
+        return Core.PhiNode(copy(x.edges), values)
+    elseif x isa Core.UpsilonNode || _is_unhandled_node(x)
+        # It may contain a call that is only known at run time
+        throw(ArgumentError(
+            "static_prep cannot convert code that contains a `$(nameof(typeof(x)))`."))
     end
     return x
 end
@@ -158,14 +174,10 @@ end
 Whether the lowered source references its environment slot (slot 1) anywhere.
 The worklist holds elements of Julia code tables, hence `Any` (listed in test/static.jl).
 
-Invariant (F-2, reviewer addendum 2026-12-21): the walk does not descend into
-`QuoteNode` contents — quoted data is never an evaluated slot read. A `QuoteNode`
-evaluates as a constant (its content is not evaluated), so a slot reference inside one
-cannot read the environment in either the OC house (slot 1 = env) or the static house
-(slot 1 = self); and Julia's lowering never places a slot reference inside a QuoteNode
-(quotes of locals lower to QuoteNodes of SYMBOLS; interpolation evaluates outside the
-quote via `Core._expr` with SSA arguments). Verified by execution 2026-12-21; frozen by
-the quoted-capture unit test in test/static_prep.jl (A2 testset).
+The walk does not descend into a `QuoteNode`: it evaluates to its content, which is not
+evaluated itself, and lowering never puts a slot there (test/static_prep.jl has a quoted
+capture). A node of the IR that is not known here counts as a reference: the callers then
+refuse the conversion or keep the original closure.
 """
 function _code_references_env_slot(src::Core.CodeInfo)::Bool
     stack = Any[src.code...]
@@ -187,6 +199,8 @@ function _code_references_env_slot(src::Core.CodeInfo)::Bool
             isdefined(x, :val) && push!(stack, x.val)
         elseif x isa Core.GotoIfNot
             push!(stack, x.cond)
+        elseif _is_unhandled_node(x)
+            return true
         end
     end
     return false
@@ -198,7 +212,7 @@ end
 Whether the lowered source of `oc` references its environment slot (slot 1). Real captures
 are referenced in the source through that slot (e.g. `Core.getfield(<env>, i)`); a source
 that never touches slot 1 cannot observe its captures. Unknown source shapes answer `true`
-(conservative refusal). A1 (STATIC-1).
+(conservative refusal).
 """
 function _oc_source_references_env(oc::Core.OpaqueClosure)::Bool
     m = oc.source
@@ -217,7 +231,6 @@ Classify the captures of the opaque closure behind `fr`: `:none` (no captures), 
 shapes answer `:referenced` (conservative: callers keep the original closure). The opaque
 closure and its `source` field only ever appear in temporaries here, so the compiler-part
 static analysis (test/static.jl) never binds their open types to a named local.
-A2 (STATIC-1) / A3 (PERF-1).
 """
 function _capture_kind(fr::FuncRef)
     _closure(fr.f::MistyClosure).captures === () && return :none
@@ -260,7 +273,9 @@ function _subst_env_refs!(@nospecialize(x), caps::Tuple, ok::Base.RefValue{Bool}
     elseif x isa Core.UpsilonNode
         isdefined(x, :val) && return Core.UpsilonNode(_subst_env_refs!(x.val, caps, ok))
         return x
-    elseif _is_env_slot(x)
+    elseif x isa Core.GotoIfNot
+        return Core.GotoIfNot(_subst_env_refs!(x.cond, caps, ok), x.dest)
+    elseif _is_env_slot(x) || _is_unhandled_node(x)
         ok[] = false
         return x
     end
@@ -270,12 +285,12 @@ end
 """
     _inline_constant_captures!(src::Core.CodeInfo, captures) -> Union{Nothing,Core.CodeInfo}
 
-A2 (STATIC-1) / A3 (PERF-1): make `src` independent of the OC environment slot
+Make `src` independent of the OC environment slot
 (slot 1) so it can back a `_StaticClosure` (whose slot 1 is `self`).
 
 - `captures === ()`: nothing to do, returns `src`.
 - Bare (non-tuple) captures: the eager-compilation hoisting artifact of a bare
-  constant return — the source never references the environment slot (verified);
+  constant return — the source never references the environment slot (checked);
   the artifact is ignored and `src` is returned unchanged.
 - Tuple captures: every environment-slot reference must be exactly
   `getfield(slot1, i)` with a literal `i` and an isbits constant `captures[i]`;
@@ -283,10 +298,7 @@ A2 (STATIC-1) / A3 (PERF-1): make `src` independent of the OC environment slot
   the OC object). Any other slot-1 use (non-literal index, non-isbits capture,
   direct slot use) returns `nothing` and the caller keeps the refusal.
 
-Invariant (F-2, reviewer addendum 2026-12-21): neither the substitution nor the final
-check descends into `QuoteNode` contents — quoted data is never an evaluated slot
-read (a QuoteNode evaluates as a constant), and Julia's lowering never places a slot
-reference inside one. See `_code_references_env_slot` for the full invariant note.
+Quoted data and unknown nodes: see [`_code_references_env_slot`](@ref).
 """
 function _inline_constant_captures!(src::Core.CodeInfo, @nospecialize(captures))
     captures === () && return src
@@ -316,7 +328,7 @@ function _to_static_closure(@nospecialize(oc::Core.OpaqueClosure{A,R})) where {A
         existing !== nothing && return existing
         src = copy(Base.uncompressed_ir(m))
         if oc.captures !== ()
-            # A2 (STATIC-1) / A3 (PERF-1): eager opaque-closure compilation hoists a bare
+            # Eager opaque-closure compilation hoists a bare
             # constant return into the `captures` field as a BARE value; the reverse
             # plan's `gradient_mc` variant intentionally returns a typed zero (the primal
             # result is not demanded — the gradient flows through the tape/shadows), and
@@ -324,7 +336,7 @@ function _to_static_closure(@nospecialize(oc::Core.OpaqueClosure{A,R})) where {A
             # constant as an unreferenced capture. Such artifacts are ignored (the source
             # never references the environment slot, so the capture is unobservable and
             # rebuilding from the source reproduces the same computation). REAL referenced
-            # captures of isbits constants (the A3 zero-capture variant) are inlined as
+            # captures of isbits constants (see `_rebuild_zero_capture`) are inlined as
             # literals — bit-exact. Anything else keeps the refusal: a source that
             # references its environment slot in a non-substitutable way would read
             # `self` instead of the environment in the static closure. No prep-point

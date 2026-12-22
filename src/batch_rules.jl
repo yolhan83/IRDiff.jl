@@ -267,6 +267,18 @@ Mutating functions mutate their primal ONCE and update all `B` tangent lanes in 
 """
 function jvp_batch end
 
+# Second order: the tangent of a stack is emptied like the stack itself. The code of `reset!` cannot be differentiated: an
+# entry may be assigned in the stack and not in its tangent.
+@inline function jvp(::typeof(reset!), xs::Tuple{Stack}, dxs::Tuple)
+    dxs[1] === nothing || reset!(dxs[1])
+    return (reset!(xs[1]), dxs[1])
+end
+@inline function jvp_batch(
+        ::Val{B}, ::typeof(reset!), xs::Tuple{Stack}, dxs::Tuple) where {B}
+    dxs[1] === nothing || foreach(reset!, dxs[1].vals)
+    return (reset!(xs[1]), dxs[1])
+end
+
 # Unary elementary functions (primal and derivative computed ONCE)
 for f in _SCALAR_UNARY_FUNCS
     if f in _SCALAR_SINGULAR_UNARY_FUNCS
@@ -389,8 +401,8 @@ end
 
 @inline _bpow_dbase(x, p, ::Nothing) = nothing
 @inline function _bpow_dbase(x, p, dx::TangentBatch{B}) where {B}
-    c = p * x^(p - one(p))
     z = iszero(p)
+    c = _pow_dbase_coeff(x, p)
     return TangentBatch(ntuple(Val(B)) do i
         d = @inbounds dx.vals[i]
         ifelse(z, zero(d), d) * c
@@ -452,7 +464,7 @@ end
     dy = TangentBatch(ntuple(Val(B)) do i
         dai = @inbounds da.vals[i]
         dbi = @inbounds db.vals[i]
-        ifelse(gt, dai, ifelse(lt, dbi, (dai + dbi) / 2))
+        ifelse(gt, dai, ifelse(lt, dbi, dai / 2 + dbi / 2))
     end)
     return (y, dy)
 end
@@ -467,7 +479,7 @@ end
     dy = TangentBatch(ntuple(Val(B)) do i
         dai = @inbounds da.vals[i]
         dbi = @inbounds db.vals[i]
-        ifelse(lt, dai, ifelse(gt, dbi, (dai + dbi) / 2))
+        ifelse(lt, dai, ifelse(gt, dbi, dai / 2 + dbi / 2))
     end)
     return (y, dy)
 end
@@ -1261,7 +1273,7 @@ end
         ntuple(Val(B)) do i
             dai = oftype(y, @inbounds(a.derivs[i]))
             dbi = oftype(y, @inbounds(b.derivs[i]))
-            ifelse(gt, dai, ifelse(lt, dbi, (dai + dbi) / 2))
+            ifelse(gt, dai, ifelse(lt, dbi, dai / 2 + dbi / 2))
         end)
 end
 @inline Base.max(a::_BatchDual{B1}, b::_BatchDual{B2}) where {B1,B2} = _throw_batch_mismatch(
@@ -1299,7 +1311,7 @@ end
         ntuple(Val(B)) do i
             dai = oftype(y, @inbounds(a.derivs[i]))
             dbi = oftype(y, @inbounds(b.derivs[i]))
-            ifelse(lt, dai, ifelse(gt, dbi, (dai + dbi) / 2))
+            ifelse(lt, dai, ifelse(gt, dbi, dai / 2 + dbi / 2))
         end)
 end
 @inline Base.min(a::_BatchDual{B1}, b::_BatchDual{B2}) where {B1,B2} = _throw_batch_mismatch(
@@ -1335,18 +1347,26 @@ end
     return _BatchDual(y,
         ntuple(i -> ifelse(oob, zero(y), oftype(y, @inbounds(x.derivs[i]))), Val(B)))
 end
-@inline function Base.clamp(
-        x::_BatchDual{B}, lo::_BatchDual{B}, hi::_BatchDual{B}) where {B}
-    y = clamp(x.val, lo.val, hi.val)
-    lt = x.val < lo.val
-    gt = x.val > hi.val
+# `_BatchDual <: Real`: without a method of its own, a dual bound would be taken for a constant
+@inline Base.clamp(x::_BatchDual{B}, lo::_BatchDual{B}, hi::_BatchDual{B}) where {B} = _clamp_batch_dual(
+    x, lo, hi)
+@inline Base.clamp(x::_BatchDual{B}, lo::_BatchDual{B}, hi::Real) where {B} = _clamp_batch_dual(
+    x, lo, hi)
+@inline Base.clamp(x::_BatchDual{B}, lo::Real, hi::_BatchDual{B}) where {B} = _clamp_batch_dual(
+    x, lo, hi)
+@inline function _clamp_batch_dual(x::_BatchDual{B}, lo::Real, hi::Real) where {B}
+    y = clamp(x.val, _dual_value(lo), _dual_value(hi))
+    lt = x.val < _dual_value(lo)
+    gt = x.val > _dual_value(hi)
     return _BatchDual(y,
         ntuple(Val(B)) do i
-            ifelse(lt, oftype(y, @inbounds(lo.derivs[i])),
-                ifelse(gt, oftype(y, @inbounds(hi.derivs[i])),
-                    oftype(y, @inbounds(x.derivs[i]))))
+            ifelse(lt, _dual_lane(y, lo, i),
+                ifelse(gt, _dual_lane(y, hi, i), oftype(y, @inbounds(x.derivs[i]))))
         end)
 end
+@inline _dual_value(x::_BatchDual) = x.val
+@inline _dual_lane(y, ::Real, i) = zero(y)
+@inline _dual_lane(y, x::_BatchDual, i) = oftype(y, @inbounds(x.derivs[i]))
 
 @inline function Base.ifelse(c::Bool, a::_BatchDual{B}, b::_BatchDual{B}) where {B}
     return _BatchDual(ifelse(c, a.val, b.val),

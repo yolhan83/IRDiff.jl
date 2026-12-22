@@ -3,11 +3,14 @@
 
  `frexp`, `modf`, `nextfloat`... read or change the bits of a number, or call MPFR for a `BigFloat`: nothing can be
  differentiated in their code. They are replaced by the arithmetic that they stand for, where what comes from the
- digits (an exponent, an integer part) is a constant.
+ digits (an exponent, an integer part) is a constant. Where this arithmetic may differ from the function (infinities,
+ signed zeros, several roundings), `_with_value` keeps the value that Base returns.
 =============================================================================#
 
 # Constants of these formulas
-_next_gap(f::F, x, n...) where {F} = f(x, n...) - x
+_next_value(f::F, x, n...) where {F} = f(x, n...)
+_fractional_part(x) = modf(x)[1]
+_ldexp_value(x, n) = ldexp(x, n)
 # `x * a * b` is the significand of `x`; two factors, because one could overflow
 function _significand_scales(x::T) where {T<:AbstractFloat}
     (isfinite(x) && !iszero(x)) || return (one(T), one(T))
@@ -17,13 +20,35 @@ function _significand_scales(x::T) where {T<:AbstractFloat}
 end
 _frexp_exponent(x) = isfinite(x) && !iszero(x) ? Int(exponent(x)) + 1 : 0
 _integer_part(x) = trunc(x)
-_is_infinite(x) = isinf(x)
-for f in (_next_gap, _significand_scales, _frexp_exponent, _integer_part, _is_infinite)
+for f in (_next_value, _fractional_part, _ldexp_value, _significand_scales,
+    _frexp_exponent, _integer_part)
     @eval _ER.inactive(::typeof($f), args...) = nothing
 end
 
+# The value `y`, with the derivative of `x`
+@inline _with_value(y::T, x::T) where {T<:AbstractFloat} = y
+@inline jvp(::typeof(_with_value), xs::Tuple{T,T}, dxs::Tuple) where {T<:AbstractFloat} = (
+    xs[1], _tz(dxs[2], xs[2]))
+@inline function jvp_batch(::Val{B}, ::typeof(_with_value), xs::Tuple{T,T},
+        dxs::Tuple) where {B,T<:AbstractFloat}
+    return (xs[1], _btz(Val(B), dxs[2], xs[2]))
+end
+function _ER.augmented_primal(
+        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_with_value)}, ::Type,
+        y::EnzymeCore.Annotation{<:AbstractFloat}, x::EnzymeCore.Annotation{<:AbstractFloat})
+    # Not `y.val`: forward mode over this pass must find the derivative of `x`
+    return _ER.AugmentedReturn(_with_value(y.val, x.val), nothing, nothing)
+end
+function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_with_value)},
+        dy::EnzymeCore.Active, _, y::EnzymeCore.Annotation{<:AbstractFloat},
+        x::EnzymeCore.Annotation{<:AbstractFloat})
+    return (_zero_if_active(y), _rounded_cotangent(x, dy))
+end
+_zero_if_active(::EnzymeCore.Annotation) = nothing
+_zero_if_active(y::EnzymeCore.Active) = zero(y.val)
+
 function _float_next(f::F, x::AbstractFloat, n...) where {F}
-    _is_infinite(x) ? x : x + _next_gap(f, x, n...)
+    return _with_value(_next_value(f, x, n...), x)
 end
 function _float_significand(x::AbstractFloat)
     a, b = _significand_scales(x)
@@ -35,7 +60,7 @@ function _float_frexp(x::AbstractFloat)
 end
 function _float_modf(x::AbstractFloat)
     i = _integer_part(x)
-    return (_is_infinite(x) ? zero(x) : x - i, i)
+    return (_with_value(_fractional_part(x), x), i)
 end
 # `x * a * b` is `ldexp(x, n)`
 function _ldexp_scales(::Type{T}, n) where {T}
@@ -45,7 +70,7 @@ end
 _ER.inactive(::typeof(_ldexp_scales), args...) = nothing
 function _float_ldexp(x::AbstractFloat, n::Integer)
     a, b = _ldexp_scales(typeof(x), n)
-    return x * a * b
+    return _with_value(_ldexp_value(x, n), x * a * b)
 end
 
 const _FLOAT_PARTS = IdDict{Any,Any}(nextfloat => _float_next, prevfloat => _float_next,

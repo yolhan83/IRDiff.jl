@@ -1,11 +1,14 @@
 # IRDiffInterpreter and IR capture pipeline for Julia 1.13
 
-# Forward and reverse mode keep different calls atomic, so they must not share inferred code.
+# The code inferred for one configuration contains its inlining decisions: the owner holds every option that
+# `CC.src_inlining_policy` reads. Forward and reverse mode, for instance, keep different calls atomic.
 # `rule_world` partitions the cache whenever a new AD rule (rrule/frule/EnzymeRules/@import_chainrule/jvp)
 # is defined, so previously inlined callees are re-inferred with updated inlining barriers.
 struct IRDiffCacheOwner
     forward::Bool
     numbers::TypeRef
+    chainrules_fallback::Bool
+    enzyme_rules::Bool
     rule_world::UInt
 end
 
@@ -42,7 +45,8 @@ CC.get_inference_world(i::IRDiffInterpreter) = i.world
 CC.get_inference_cache(i::IRDiffInterpreter) = i.inf_cache
 function CC.cache_owner(i::IRDiffInterpreter)
     IRDiffCacheOwner(
-        i.config.forward, i.config.numbers, i.rule_world)
+        i.config.forward, i.config.numbers, i.config.chainrules_fallback,
+        i.config.enzyme_rules, i.rule_world)
 end
 CC.method_table(i::IRDiffInterpreter) = i.method_table
 
@@ -599,6 +603,23 @@ function _track_code_instance!(mi::Core.MethodInstance, interp::IRDiffInterprete
         isempty(stack) || _push_ci!(stack[end], ci)
     end
     return ci
+end
+
+# A generated closure depends on methods that the captured code does not mention: those that the rules call, in
+# particular in their pullbacks. Julia ends the validity of its `CodeInstance` when one of them is redefined.
+function _track_closure!(oc::Core.OpaqueClosure)
+    stack = _ci_stack()
+    isempty(stack) && return nothing
+    for mi in Base.specializations(oc.source::Method)
+        mi isa Core.MethodInstance && isdefined(mi, :cache) || continue
+        ci = mi.cache::Core.CodeInstance
+        while true
+            _push_ci!(stack[end], ci)
+            isdefined(ci, :next) || break
+            ci = ci.next::Core.CodeInstance
+        end
+    end
+    return nothing
 end
 
 """

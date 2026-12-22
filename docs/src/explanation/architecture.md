@@ -12,7 +12,7 @@
 5. **Compilation.** The new code is turned back to the representation of Julia, and compiled as an opaque closure (or as
    an ordinary `@generated`-backed function via [`static_prep`](@ref) for `juliac --trim=safe` binaries).
 6. **Execution.** The preparation ([`ADPrep`](@ref), [`ForwardADPrep`](@ref)) holds the closures, the shadows and the
-   tape, so that the next calls do not allocate.
+   tape, so that the next calls reuse them instead of allocating.
 
 Structured control flow is what makes the reverse of a loop a loop: the number of iterations and the branches taken are
 recorded, rather than the list of the blocks that were visited.

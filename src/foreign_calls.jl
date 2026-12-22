@@ -7,7 +7,8 @@
  bits of a number read as an integer.
 =============================================================================#
 
-# These read the memory of their arguments, but nothing that depends on the values inside
+# These return an address, or an integer that changes by jumps with the values inside (`memcmp`, like any comparison):
+# there is no derivative to lose
 const _HARMLESS_FOREIGN_CALLS = (
     :jl_value_ptr, :jl_object_id, :jl_type_hash, :memcmp, :jl_string_ptr, :jl_array_ptr)
 
@@ -31,6 +32,8 @@ function _lost_derivatives(sci::StructuredIRCode, active_args, seeds, dead::Set{
                     (reverse && _is_pointer_access(stmt)) ||
                     (reverse && _is_pointer_passing_call(stmt, arg_types, ssa_types)) ||
                     (reverse && _is_hidden_call(stmt, arg_types, ssa_types)) ||
+                    (reverse && _reads_hidden(
+                        stmt, TypeRef(get(ssa_types, idx, Any)), arg_types, ssa_types)) ||
                     _rebuilds_number(stmt, get(ssa_types, idx, Any)))]
     isempty(suspects) && return lost
     depends = Set{Int}(seeds)   # values that depend on the active arguments
@@ -77,6 +80,16 @@ function _lost_derivatives(sci::StructuredIRCode, active_args, seeds, dead::Set{
         end
     end
     for idx in suspects
+        if reverse && _reads_hidden(
+            defs[idx], TypeRef(get(ssa_types, idx, Any)), arg_types, ssa_types)
+            for a in _statement_operands(defs[idx])
+                is_active(a) && _hides_activity(TypeRef(type_of(a))) || continue
+                lost[idx] = _hidden_message(TypeRef(type_of(a)))
+                break
+            end
+            haskey(lost, idx) && continue
+        end
+        defs[idx] isa Expr || continue
         stmt = defs[idx]::Expr
         llvm = _is_llvmcall(stmt)
         if llvm || stmt.head === :foreigncall
@@ -142,6 +155,40 @@ function _is_hidden_call(
     f, callee = call.fn, call.callee
     return _hides_callee(f, callee, arg_types, ssa_types) && !is_inactive_call(stmt)
 end
+# Reverse mode deduces the activity of a value from its type. It takes the values of an abstract type of the user for
+# constants, and those of a struct that has no other field, although they may hold numbers.
+function _hides_activity(T::TypeRef)::Bool
+    T = TypeRef(widen_type(T.type))
+    (T.type === Union{} || _inactive(T.type) || _activity(T.type) != ACT_CONST) &&
+        return false
+    Base.isconcretetype(T.type) || return true
+    # A type that contains itself is never `ACT_CONST`: this ends
+    return isstructtype(T.type) && any(_hides_activity, _field_types(T.type))
+end
+function _hidden_message(T::TypeRef)
+    "a value of type `$(T.type)` that depends on the differentiated arguments: reverse mode \
+finds the numbers of a value from its type, and this one is abstract or has fields of an abstract type"
+end
+
+function _statement_operands(@nospecialize(stmt::Statement))
+    stmt isa PiNode ? Operand[Operand(stmt.val)] :
+    stmt isa Expr ? _extract_call(stmt).args : Operand[]
+end
+# Whether `stmt` may use the numbers of such a value: a call, or an access that finds a type with a derivative in it.
+# Storing it or comparing it does not lose anything by itself.
+function _reads_hidden(@nospecialize(stmt::Statement), T::TypeRef,
+        arg_types::TypeList, ssa_types::TypeMap)
+    any(a -> _hides_activity(_orig_type(a, arg_types, ssa_types)),
+        _statement_operands(stmt)) || return false
+    if stmt isa Expr
+        fn = _extract_call(stmt).fn
+        (stmt.head === :new || is_inactive_call(stmt)) && return false
+        fn.f === nothing || fn.f isa Core.Builtin || fn.f isa Core.IntrinsicFunction ||
+            return true
+    end
+    T = TypeRef(widen_type(T.type))
+    return T.type !== Union{} && _activity(T.type) != ACT_CONST
+end
 function _rebuilds_number(@nospecialize(stmt::Statement), @nospecialize(T))
     f = _extract_call(stmt).fn.f
     return f === Core.Intrinsics.bitcast && widen_type(T) <: AbstractFloat
@@ -153,7 +200,8 @@ function _check_lost_derivatives(sci::StructuredIRCode, analysis::AnalysisResult
     lost = _lost_derivatives(sci, Bool[act != ACT_CONST for act in arg_activities], seeds,
         analysis.dead_throw_ssas, arg_types, ssa_types; reverse = true)
     isempty(lost) && return nothing
-    throw(ArgumentError("IRDiff reverse mode cannot differentiate $(first(values(lost))). Define an \
+    # The first one of the code: the others may be its consequences
+    throw(ArgumentError("IRDiff reverse mode cannot differentiate $(lost[minimum(keys(lost))]). Define an \
         `EnzymeRules.reverse` or `ChainRulesCore.rrule` rule for the function that contains it."))
 end
 
@@ -181,8 +229,7 @@ function _mark_memory!(
 end
 
 #=============================================================================
- Semantic handlers for specific runtime intrinsics — B3/MAIN-6 policy
- (parent arbitration « Enzyme default + IRDiff support », IRS level only)
+ Semantic handlers for specific runtime intrinsics
 
  Default, aligned on Enzyme: an active foreign call whose semantics are not
  known is an explicit error — including `jl_*` internals. No exemption is

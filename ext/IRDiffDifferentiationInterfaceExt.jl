@@ -95,7 +95,7 @@ function DI.prepare_pullback_nokwarg(
     _sig = DI.signature(f, backend, x, ty, contexts...; strict)
     ctx_vals = _unwrap_contexts(contexts...)
     ctx_acts = _context_activities(contexts...)
-    x_act = IRDiff.classify_type(Core.Typeof(x))
+    x_act = IRDiff._input_activity(x)
     acts = (IRDiff.ACT_CONST, x_act, ctx_acts...)
     cfg = IRDiff.IRDiffConfig(backend)
     adprep = IRDiff.prepare_ad(f, x, ctx_vals...; activities = acts, config = cfg)
@@ -242,7 +242,7 @@ function DI.prepare_pullback_nokwarg(
     _sig = DI.signature(f!, y, backend, x, ty, contexts...; strict)
     ctx_vals = _unwrap_contexts(contexts...)
     ctx_acts = _context_activities(contexts...)
-    x_act = IRDiff.classify_type(Core.Typeof(x))
+    x_act = IRDiff._input_activity(x)
     acts = (IRDiff.ACT_CONST, IRDiff.ACT_DUPLICATED, x_act, ctx_acts...)
     cfg = IRDiff._with_discarded_result(IRDiff.IRDiffConfig(backend), true)
     adprep = IRDiff.prepare_ad(f!, y, x, ctx_vals...; activities = acts, config = cfg)
@@ -438,17 +438,16 @@ function DI.pullback!(
 end
 
 #=============================================================================
- 4b. Reverse-Mode Derivative: f(x, contexts...) -> y (B1/B2: MAIN-4, MAIN-8, MAIN-9, MAIN-11)
+ 4b. Reverse-Mode Derivative: f(x, contexts...) -> y
 =============================================================================#
 
 # DI's generic derivative preparation routes a reverse-only backend through its
 # `PushforwardSlow` fallback, which executes the primal once during preparation (to build
-# the output seed from the runtime value) and again during execution (MAIN-11: side-effect
-# counter 2), and builds seeds whose type follows the runtime primal value rather than the
-# compiled plan (MAIN-4/8/9: `TypeError`/`MethodError` internals on union or inactive
+# the output seed from the runtime value) and again during execution, and builds seeds whose type follows the runtime primal value rather than the
+# compiled plan (internal errors on union or inactive
 # returns). This preparation compiles the plan without executing the primal, and execution
 # runs a single `execute_ad!` sweep whose seed is resolved from the runtime output inside
-# IRDiff (counter 1, robust to union returns).
+# IRDiff.
 struct IRDiffReverseDerivativePrep{SIG,P<:IRDiff.ADPrep} <: DI.DerivativePrep{SIG}
     _sig::Val{SIG}
     adprep::P
@@ -461,7 +460,7 @@ function DI.prepare_derivative_nokwarg(
         x,
         contexts::Vararg{DI.Context,C}
 ) where {F,C}
-    # B2/Q5: `derivative` is the scalar-input API (DI's generic fallback seeds the input
+    # `derivative` is the scalar-input API (DI's generic fallback seeds the input
     # with `oneunit(x)`, which calls `one(x)`). Reject inputs for which that seed is
     # undefined explicitly, instead of the internal `MethodError: one(::Vector)` of the
     # generic fallback.
@@ -473,16 +472,14 @@ function DI.prepare_derivative_nokwarg(
     _sig = DI.signature(f, backend, x, contexts...; strict)
     ctx_vals = _unwrap_contexts(contexts...)
     ctx_acts = _context_activities(contexts...)
-    x_act = IRDiff.classify_type(Core.Typeof(x))
+    x_act = IRDiff._input_activity(x)
     acts = (IRDiff.ACT_CONST, x_act, ctx_acts...)
     cfg = IRDiff.IRDiffConfig(backend)
     adprep = IRDiff.prepare_ad(f, x, ctx_vals...; activities = acts, config = cfg)
     # Array-valued outputs: the single-sweep reverse derivative is only defined for
     # scalar outputs. Delegate to DI's generic fallback (PushforwardSlow -> one pullback
-    # per output basis element), which is exactly the pre-existing behaviour for
-    # array-valued outputs (DIT derivative scenarios). Tuple/struct/Union outputs keep
-    # the explicit-ArgumentError path below (breaker-approved over main's internal
-    # MethodError/TypeError).
+    # per output basis element). Tuple/struct/Union outputs keep
+    # the explicit `ArgumentError` below.
     R = typeof(adprep.plan.fwds_mc.oc).parameters[2]
     if R isa Type && R <: AbstractArray
         pf_prep = DI.prepare_pushforward_nokwarg(
@@ -492,7 +489,7 @@ function DI.prepare_derivative_nokwarg(
     return IRDiffReverseDerivativePrep(_sig, adprep)
 end
 
-# B2/Q5: same explicit scalar-input rejection for the forward backend. For scalar inputs
+# The same explicit scalar-input rejection for the forward backend. For scalar inputs
 # this replicates DI's generic one-argument `prepare_derivative_nokwarg` verbatim
 # (PushforwardDerivativePrep over the native fast pushforward), so the forward behaviour
 # is unchanged; only the internal `MethodError: one(::Vector)` becomes an explicit
@@ -631,7 +628,7 @@ function DI.prepare_gradient_nokwarg(
     _sig = DI.signature(f, backend, x, contexts...; strict)
     ctx_vals = _unwrap_contexts(contexts...)
     ctx_acts = _context_activities(contexts...)
-    x_act = IRDiff.classify_type(Core.Typeof(x))
+    x_act = IRDiff._input_activity(x)
     acts = (IRDiff.ACT_CONST, x_act, ctx_acts...)
     cfg = IRDiff.IRDiffConfig(backend)
     adprep = IRDiff.prepare_ad(f, x, ctx_vals...; activities = acts, config = cfg)

@@ -81,7 +81,8 @@ The cotangent of [`value_and_pullback!`](@ref).
 @doc """
     clear_plan_cache!()
 
-Forget all the compiled derivatives.
+Forget all the compiled derivatives. Existing preparations still work. The code that [`static_prep`](@ref) generated is
+kept, since the static preparations refer to it.
 """ clear_plan_cache!
 @doc """
     is_inactive_type(T) -> Bool
@@ -132,7 +133,8 @@ The `i`-th stack of a tape.
 @doc """
     reset!(tape)
 
-Empty a tape or a stack, and keep its memory.
+Empty a tape or a stack. Its memory is kept, but not the references to the objects that were recorded (arrays used as
+shadows excepted, which the next execution takes again).
 """ reset!
 @doc """
     checkpoint_ptrs(tape)
