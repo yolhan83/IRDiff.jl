@@ -72,7 +72,11 @@ _strict_show(st::Expr) = first(replace(sprint(show, st), '\n' => ' '), 160)
 # `warn` logs a warning, `error` throws, `report` only writes to the file named by `IRDIFF_STRICT_REPORT` (also written
 # in the other modes when it is set): one line per finding, `kind<TAB>signature<TAB>finding`
 const _STRICT_REPORT_LOCK = ReentrantLock()
-function check_strict(oc::Core.OpaqueClosure, kind::String, @nospecialize(tt))
+#
+# Each closure has its own type: without `@nospecialize`, Julia compiles this function again for each of them, which
+# took almost half of the time of a first Hessian, even with the check disabled.
+function check_strict(
+        @nospecialize(oc::Core.OpaqueClosure), kind::String, @nospecialize(tt))
     mode = get(ENV, "IRDIFF_STRICT", "")
     mode in ("warn", "error", "report") || return nothing
     found = unique(strict_report(oc))

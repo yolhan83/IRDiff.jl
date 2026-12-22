@@ -590,7 +590,8 @@ end
 
 # A generated closure depends on methods that the captured code does not mention: those that the rules call, in
 # particular in their pullbacks. Julia ends the validity of its `CodeInstance` when one of them is redefined.
-function _track_closure!(oc::Core.OpaqueClosure)
+# Not specialized, as `check_strict`: each closure has its own type.
+function _track_closure!(@nospecialize(oc::Core.OpaqueClosure))
     stack = _ci_stack()
     isempty(stack) && return nothing
     for mi in Base.specializations(oc.source::Method)
