@@ -359,9 +359,11 @@ function _avoid_hoisted_zero_capture(alt::StructuredIRCode, variant::FuncRef,
     # In the reverse path `_derivative_closure` only builds Float16/32/64 typed zeros (its
     # `scalar` guard returns early otherwise); the isa gate keeps that invariant explicit.
     # `_raw` is called twice so the open-typed value never binds to a named local: the
-    # compiler-part static analysis (test/static.jl) only checks named locals.
+    # compiler-part static analysis (test/static.jl) only checks named locals. The type
+    # assertion preserves that gate for inference and avoids a runtime dispatch.
     _raw(zero_result) isa Union{Float16,Float32,Float64} || return variant, alt
-    return _rebuild_zero_capture(alt, variant, _raw(zero_result), rt, config)
+    return _rebuild_zero_capture(alt, variant,
+        _raw(zero_result)::Union{Float16,Float32,Float64}, rt, config)
 end
 
 """
