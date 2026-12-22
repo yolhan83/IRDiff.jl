@@ -4895,6 +4895,15 @@ function _seed_loop_edge!(ctx::DiffContext, b::SCIBuilder, block::Block,
     return nothing
 end
 
+# The cotangent a reverse branch yields for an outer active value: the branch's accumulated
+# adjoint, or the placeholder zero materialized before the IfOp when the branch never
+# touched the value (B2/MAIN-1: the placeholder stands for "no contribution yet").
+@inline function _if_yield_adj(am::AdjointMap, v, placeholders::Dict{IRKey,Operand})
+    a = get_adj(am, Operand(v))
+    _raw(a) !== nothing && return a
+    return get(placeholders, _ir_key(v), a)
+end
+
 function _diff_if_rev!(
         ctx::DiffContext,
         rev_b::SCIBuilder,
@@ -4924,17 +4933,32 @@ function _diff_if_rev!(
 
     outer_active = _outer_active_values(ctx.analysis, op.then_region, op.else_region)
 
-    # Materialize zero cotangents before IfOp so both branches have identical YieldOp types
+    # Materialize zero cotangents before IfOp so both branches have identical YieldOp types.
+    # B2/MAIN-1: a zero materialized here is only a PLACEHOLDER for the yield types — it
+    # records "no contribution yet", not a real +0.0 contribution. Accumulating into it
+    # would compute `(+0.0) + (-0.0) == +0.0` (RNE) and lose the sign of a -0.0
+    # contribution. The branch maps therefore start WITHOUT the placeholder (the first
+    # accumulation inside a branch replaces it, exactly as outside any branch), and a
+    # branch that never touches the value yields the placeholder zero.
     yield_types = TypeList()
+    placeholders = Dict{IRKey,Operand}()
     for v in outer_active
-        _, ct = _materialize_zero_adj!(rev_b, rev_block, am_rev, ctx, Operand(v))
+        pre = get_adj(am_rev, Operand(v))
+        cur, ct = _materialize_zero_adj!(rev_b, rev_block, am_rev, ctx, Operand(v))
         push!(yield_types, ct.type)
+        _raw(pre) === nothing && (placeholders[_ir_key(v)] = cur)
     end
 
     rev_then = Block(BlockArgument[], IRStructurizer.SSAMap(), nothing, rev_block)
     rev_else = Block(BlockArgument[], IRStructurizer.SSAMap(), nothing, rev_block)
     am_then = _copy_map(am_rev)
     am_else = _copy_map(am_rev)
+    for v in outer_active
+        if haskey(placeholders, _ir_key(v))
+            delete!(am_then.adj, Operand(v))
+            delete!(am_else.adj, Operand(v))
+        end
+    end
 
     # Seed incoming cotangents for each branch according to its terminator
     for (bterm, rbranch, am_branch, orig_branch) in (
@@ -4976,9 +5000,9 @@ function _diff_if_rev!(
         rev_else.terminator = YieldOp()
         emit!(rev_b, rev_block, IfOp(_raw(rcond), rev_then, rev_else), TypeRef(Nothing))
     else
-        rev_then.terminator = YieldOp(Any[_raw(get_adj(am_then, Operand(v)))
+        rev_then.terminator = YieldOp(Any[_raw(_if_yield_adj(am_then, v, placeholders))
                                           for v in outer_active])
-        rev_else.terminator = YieldOp(Any[_raw(get_adj(am_else, Operand(v)))
+        rev_else.terminator = YieldOp(Any[_raw(_if_yield_adj(am_else, v, placeholders))
                                           for v in outer_active])
         res_t = TypeRef(Tuple{_raw_types(yield_types)...})
         rev_if = emit!(rev_b, rev_block, IfOp(_raw(rcond), rev_then, rev_else), res_t)

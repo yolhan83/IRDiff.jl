@@ -221,6 +221,139 @@ function _mapreduce_loop(f::F, op::O, x::AbstractArray) where {F,O}
     return v
 end
 
+# ---------------------------------------------------------------------------
+# B3/MAIN-15 (arbitrage parent « reset mapreduce — boucles IRS génériques ») :
+# redirection de l'appel PUBLIC `Base.mapreduce` vers des boucles Julia
+# ordinaires, séquentielles, diferenciées nativement par IRDiff — sur le modèle
+# de l'override Enzyme (`override_bc_mapreduceimpl` est une simple boucle
+# séquentielle qui ne reproduit PAS l'arbre pairwise de Base), intégrée au
+# niveau IRS/IRStructurizer uniquement : aucun LLVM IR, codegen ou intrinsèque
+# de plus bas niveau, aucune pile `Any` manuelle ni tape adjoint écrit à la main.
+#
+# Point d'intégration : l'appel public `mapreduce` (3 arguments, et la forme
+# `kwcall` avec `init`), dans `_rewritten_call` (pipeline REVERSE,
+# `rewrite_calls!` via `_capture_reverse`, src/compile.jl) et dans
+# `_rewrite_forward_block!` (pipeline FORWARD, src/forward.jl). Remonter à
+# l'appel public plutôt que `mapreduce_impl` couvre les DEUX familles :
+# les `AbstractArray` (qui passent par `_mapreduce`/`mapreduce_impl`) ET les
+# itérateurs quelconques (générateurs, tuples, itérateurs custom,
+# `Iterators.product`…) qui passent par `mapfoldl` et ne rencontrent jamais
+# `mapreduce_impl`. Garde anti-récursion : les corps ci-dessous n'appellent
+# jamais `mapreduce`/`_mapreduce`/`mapreduce_impl`/`mapfoldl`, donc la
+# redirection ne peut pas se ré-appliquer à elle-même.
+#
+# Deux chemins (dispatch Julia ordinaire) :
+# - `AbstractArray` CPU `IndexLinear` : boucle d'indices séquentielle sur
+#   `LinearIndices(A)` — respecte les axes (y compris décalés) et l'indexation
+#   linéaire définie pour tout `AbstractArray` ; pas d'hypothèse `1:length`.
+#   `IndexCartesian` délègue au chemin itérateur, comme `Base._mapreduce`.
+# - itérateur quelconque : boucle sur `iterate`/`Iterators.rest`, sans exiger
+#   `length`, `getindex` ni `axes`. `Tuple`/`NamedTuple` sont exclus de la
+#   redirection (chemin natif Base `afoldl` conservé — voir la garde
+#   `_is_mapreduce_redirectable`) ; générateurs, itérateurs custom,
+#   `Iterators.product`, Dict, etc. prennent ce chemin.
+#
+# Sémantiques Base conservées (Julia 1.13, reduce.jl / reducedim.jl) :
+# - vide sans `init` : `Base.mapreduce_empty_iter` (IteratorEltype/eltype,
+#   spécialisations `identity`/`abs`/`abs2` de `mapreduce_empty`, ArgumentError
+#   d'eltype inconnu) ;
+# - singleton : `Base.mapreduce_first(f, op, a1)` (= `reduce_first(op, f(a1))`) ;
+# - `init` : utilisé exactement une fois, au début (`v = op(init, f(y1))`),
+#   retourné tel quel pour une collection vide — comme `Base._mapreduce_dim`
+#   (tableaux) et `Base.mapfoldl` (itérateurs).
+#
+# ORDRE DE CALCUL : cette redirection est séquentielle. Base peut utiliser un
+# arbre pairwise sur les grandes collections : l'ordre et les derniers bits
+# peuvent donc différer. Conformément à l'arbitrage parent, on valide la justesse
+# numérique et les dérivées, sans exigence générale bit-à-bit avec Base.
+#
+# Signatures NON couvertes par cette redirection (comportement Base natif
+# conservé, listé plutôt que prétendu universel) : `dims` (y compris `dims=:`
+# en forme kwcall), entrées multiples `mapreduce(f, op, itr, itrs...)`,
+# `mapreduce(f, op, ::Number)` (méthode Base dédiée), `Tuple`/`NamedTuple`
+# (chemin natif `afoldl`, non reproduit), `SkipMissing`, et tout itérateur dont
+# le protocole `iterate` n'est pas diferenciable nativement (blocker documenté
+# au cas par cas, pas de garde spécifique à un MWE).
+# GPU : exclu par les gardes (règles GPU existantes inchangées, pas d'indexage
+# scalaire interdit).
+
+# Garde : collection rédirigeable — `AbstractArray` concret CPU (GPU exclu), ou
+# tout autre type concret non `Number` implémentant le protocole `iterate`.
+# `Tuple`/`NamedTuple` sont EXCLUS : Base a un chemin dédié (`_foldl_impl` →
+# `afoldl`, déroulé jusqu'à 32 éléments) que cette redirection ne reproduit pas
+# (règle parent : pas de déroulage massif), et le chemin natif de main y est déjà
+# correct — les rediriger ne gagnerait rien et ralentirait le forward.
+function _is_mapreduce_redirectable(T::TypeRef)::Bool
+    T.type isa DataType || return false
+    Base.isconcretetype(T.type) || return false
+    T.type <: Number && return false  # `mapreduce(f, op, ::Number)` : méthode Base dédiée
+    T.type <: Union{Tuple,NamedTuple} && return false  # chemin natif Base (afoldl), voir ci-dessus
+    is_gpu_array_type(T) && return false
+    _type_contains_gpu(T) && return false
+    T.type <: AbstractArray && return true
+    return hasmethod(Base.iterate, Tuple{T.type})
+end
+
+# --- Chemin AbstractArray IndexLinear : boucle d'indices sur LinearIndices ---
+function _irc_mapreduce_linear(f, op, A::AbstractArray)
+    inds = LinearIndices(A)
+    n = length(inds)
+    if n == 0
+        return Base.mapreduce_empty_iter(f, op, A, Base.IteratorEltype(A))
+    elseif n == 1
+        @inbounds a1 = A[first(inds)]
+        return Base.mapreduce_first(f, op, a1)
+    end
+    @inbounds i0 = first(inds)
+    @inbounds a1 = A[i0]
+    @inbounds a2 = A[i0 + 1]
+    v = op(f(a1), f(a2))
+    for i in (i0 + 2):last(inds)
+        @inbounds ai = A[i]
+        v = op(v, f(ai))
+    end
+    return v
+end
+
+# --- Chemin itérateur quelconque : boucle sur iterate / Iterators.rest ---
+function _irc_mapreduce_iter(f, op, itr)
+    y = iterate(itr)
+    y === nothing && return Base.mapreduce_empty_iter(f, op, itr, Base.IteratorEltype(itr))
+    v = f(y[1])
+    for x in Iterators.rest(itr, y[2])
+        v = op(v, f(x))
+    end
+    return v
+end
+
+# Dispatch public : `IndexStyle` décide du chemin, comme `Base._mapreduce`
+# (IndexCartesian → itérateur) ; tout le reste (générateurs, tuples, itérateurs
+# custom…) prend le chemin itérateur.
+_irc_mapreduce(f, op, A::AbstractArray) = _irc_mapreduce_style(f, op, IndexStyle(A), A)
+function _irc_mapreduce_style(f, op, ::IndexLinear, A::AbstractArray)
+    _irc_mapreduce_linear(f, op, A)
+end
+function _irc_mapreduce_style(f, op, ::IndexCartesian, A::AbstractArray)
+    _irc_mapreduce_iter(f, op, A)
+end
+_irc_mapreduce(f, op, itr) = _irc_mapreduce_iter(f, op, itr)
+
+# --- Forme `init` (kwcall) : init utilisé exactement une fois, au début ---
+# Sémantique de `Base._mapreduce_dim(f, op, nt, A, ::Colon)` et
+# `Base.mapfoldl` (Julia 1.13) : collection vide → `init` retourné tel quel ;
+# sinon `v = op(init, f(y1))` puis pli à gauche. Valable pour les deux familles
+# (Base itère aussi les tableaux dans ce chemin).
+function _irc_mapreduce_init(kw::NamedTuple{(:init,)}, f, op, itr)
+    init = kw.init
+    y = iterate(itr)
+    y === nothing && return init
+    v = op(init, f(y[1]))
+    for x in Iterators.rest(itr, y[2])
+        v = op(v, f(x))
+    end
+    return v
+end
+
 # Products of arrays of dual numbers seen as structs
 function _matmul_loop(A::AbstractMatrix, b::AbstractVector)
     size(A, 2) == length(b) ||
@@ -474,10 +607,19 @@ function _rewritten_call(
         elseif types[1].type <: AbstractMatrix
             return Expr(:call, _matmul_loop, _raws(args)...)
         end
-    elseif f.f === Base.mapreduce && n == 3 &&
-           (_is_plain_array(types[3]) || _is_struct_array(types[3], numbers) ||
-            (types[3].type <: DenseArray{<:AbstractArray} && _holds_objects(types[3])))
-        return Expr(:call, _mapreduce_loop, _raws(args)...)
+    elseif f.f === Base.mapreduce && n == 3 && _is_mapreduce_redirectable(types[3])
+        # B3/MAIN-15 (arbitrage parent « reset mapreduce ») : redirect the public
+        # call to IRDiff's own sequential loops (see the note above
+        # `_irc_mapreduce`), covering both CPU AbstractArray and any iterable.
+        return Expr(:call, _irc_mapreduce, _raws(args)...)
+    elseif f.f === Core.kwcall && n == 5 && types[1].type <: NamedTuple{(:init,)} &&
+           types[2].type === typeof(Base.mapreduce) && _is_mapreduce_redirectable(types[5])
+        # `mapreduce(f, op, itr; init=v)` : same redirect, with Base init semantics
+        # (used exactly once, at the start; returned as-is for empty collections).
+        # Placed after the pre-existing `_reduce_loop` kwcall branch, which keeps
+        # serving plain arrays (and sum/prod/reduce) unchanged.
+        return Expr(:call, _irc_mapreduce_init,
+            _raw(args[1]), _raw(args[3]), _raw(args[4]), _raw(args[5]))
     end
     return nothing
 end
@@ -535,11 +677,66 @@ function _rewrite_splats!(
     return nothing
 end
 
+# `Core._apply_iterate(iterate, f, args...)` applies `f` to the concatenation of the
+# iterations of `args`. When the callee is statically known and every applied argument is
+# a tuple built in this block from known elements, the call is exactly the direct call
+# `f(elements...)`: rewrite it so that the reverse pass differentiates the callee's own
+# code instead of refusing the indirect call (B3/MAIN-14: an n-ary `+` chain lowers to
+# `_apply_iterate(iterate, afoldl, ...)` once Julia's inlining limit is reached, and the
+# reverse lost-derivative guard refuses that indirect call even though callee and
+# arguments are entirely static). Anything less static is left untouched, so the guard
+# keep refusing genuinely dynamic calls.
+function _rewrite_static_apply!(block::Block)
+    for inst in collect(instructions(block))
+        stmt = _statement(inst)
+        if stmt isa ControlFlowOp
+            _walk_child_blocks(_rewrite_static_apply!, stmt)
+            continue
+        end
+        stmt isa Expr && stmt.head === :call || continue
+        call = _extract_call(stmt)
+        call.fn.f === Core._apply_iterate || continue
+        args = call.args
+        length(args) >= 3 || continue
+        _resolve_fn_obj(_raw(args[1])).f === Base.iterate || continue
+        _resolve_fn_obj(_raw(args[2])).f === nothing && continue
+        flat = Operand[]
+        static = true
+        for a in args[3:end]
+            elems = _static_tuple_elements(block, a)
+            if elems === nothing
+                static = false
+                break
+            end
+            append!(flat, elems)
+        end
+        static || continue
+        block.body[inst.ssa_idx] = (;
+            stmt = Expr(:call, _raw(args[2]), _raws(flat)...))
+    end
+    return nothing
+end
+
+# The elements of a tuple built in this block by a `Core.tuple` call, or `nothing` when
+# `a` is not such a tuple (argument, phi, partially unknown, ...): only then is the
+# iteration of `a` statically known.
+function _static_tuple_elements(block::Block, a::Operand)
+    _raw(a) isa SSAValue || return nothing
+    haskey(block.body, _id(a)) || return nothing
+    st = _statement(block.body[_id(a)].stmt)
+    st isa Expr && st.head === :call || return nothing
+    call = _extract_call(st)
+    call.fn.f === Core.tuple || return nothing
+    return call.args
+end
+
 function rewrite_calls!(
         sci::StructuredIRCode, arg_types::TypeList, numbers::TypeRef, verify::Bool = true)
     # Reverse over forward reuses the already differentiated structured body.
     differentiated = !isempty(arg_types) && arg_types[1].type <: _ForwardClosure
     _rewrite_splats!(sci, arg_types)
+    # B3/MAIN-14: turn fully static `_apply_iterate` calls into direct calls (see below).
+    _rewrite_static_apply!(sci.entry)
     verify && _verify_structured_ir(sci, differentiated)
     ssa_types = TypeMap()
     _collect_ssa_types!(ssa_types, sci.entry)

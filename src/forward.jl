@@ -860,6 +860,39 @@ function _forward_foreigncall!(
     if !(idx in b.index.dead) && !(_foreigncall_name(stmt) in _MEMORY_COPY_CALLS) &&
        !(_foreigncall_name(stmt) in _INTEGER_FOREIGN_CALLS) &&
        any(a -> _raw(_tangent(e, a)) !== nothing, _operands(stmt.args))
+        if haskey(b.lost, idx)
+            # B3/MAIN-6 (arbitrage utilisateur final) + arbitrage parent « défaut
+            # Enzyme + support IRDiff » : a foreign call that the dependency
+            # analysis flags as losing a derivative (`b.lost`, see
+            # `_lost_derivatives` — true data dependence on the differentiated
+            # arguments, not the mere presence of a tangent slot) is a
+            # COMPILE-TIME error in forward mode too. Previously the throw was
+            # emitted on the statement and only fired when the path was taken at
+            # runtime, so e.g. x=1.0 silently returned 0.0 although the function
+            # contains an active ccall. The decision reasons on the real activity
+            # of the operands and the result; the semantic handlers for specific
+            # runtime intrinsics — each documented and tested, no name-prefix
+            # exemption — live in `src/foreign_calls.jl`
+            # (`_active_foreigncall_decision`). Default `:error`; `:lazy` keeps
+            # the pre-existing runtime-lazy throw below, which fires if the path
+            # is executed with active operands, so no derivative is ever
+            # silently wrong.
+            value_ops = _operands(stmt.args[6:end])
+            flags = Bool[_raw(_tangent(e, a)) !== nothing for a in value_ops]
+            # Champ `argtypes` du foreigncall (valeur d'IR ouverte) : vérifié en
+            # ligne, puis dispatch concret dans `_svec_sig_ok` — la signature
+            # Base 1.13 est isolée dans `src/foreign_calls.jl` ; toute signature
+            # inconnue donne `sig_ok = false` → `:error`. Seules des données
+            # concrètement typées franchissent la frontière du handler (le
+            # compiler part doit rester analysable statiquement, test/static.jl).
+            sig_ok = stmt.args[3] isa Core.SimpleVector && _svec_sig_ok(stmt.args[3])
+            if _active_foreigncall_decision(
+                _foreigncall_name(stmt), typ, flags, sig_ok) === :error
+                throw(ArgumentError(
+                    "IRDiff forward mode cannot differentiate the foreign call \`$(_foreigncall_name(stmt))\`. \\
+                    Define an `EnzymeRules.forward` or `ChainRulesCore.frule` rule for the function that contains it."))
+            end
+        end
         _emit_unsupported!(b, block, "the foreign call `$(_foreigncall_name(stmt))`")
     end
     y = _emit!(b, block, _remap_expr(e, stmt), typ)
@@ -1901,6 +1934,19 @@ function _rewrite_forward_block!(
                  _is_mapped_sum(types[1], types[2])))
             # A loop calls the plan directly. The generic map rule looks it up per lane.
             Expr(:call, _map_loop, _raws(args)...)
+        elseif f.f === Base.mapreduce && length(args) == 3 &&
+               _is_mapreduce_redirectable(types[3])
+            # B3/MAIN-15 (arbitrage parent « reset mapreduce ») : same sequential
+            # loops as the reverse pass (see src/call_rewrites.jl, note above
+            # `_irc_mapreduce`), so both modes share the summation order.
+            Expr(:call, _irc_mapreduce, _raws(args)...)
+        elseif f.f === Core.kwcall && length(args) == 5 &&
+               types[1].type <: NamedTuple{(:init,)} &&
+               types[2].type === typeof(Base.mapreduce) &&
+               _is_mapreduce_redirectable(types[5])
+            # `mapreduce(f, op, itr; init=v)` : same redirect, Base init semantics.
+            Expr(:call, _irc_mapreduce_init,
+                _raw(args[1]), _raw(args[3]), _raw(args[4]), _raw(args[5]))
         else
             nothing
         end
@@ -2490,7 +2536,19 @@ end
 end
 
 @inline _output_tangent(y, dy) = dy
-@inline _output_tangent(y, ::Nothing) = y isa Number ? zero(y) : zero_tangent(y)
+@inline function _output_tangent(y, ::Nothing)
+    y isa Number && return zero(y)
+    t = zero_tangent(y)
+    # B1: a non-scalar primal output that carries no tangent used to silently produce
+    # `nothing` as the pushforward tangent (e.g. `f(x::Int) = (x,)`), which violates the
+    # DifferentiationInterface contract. Fail explicitly instead.
+    (t === nothing && y !== nothing) && _throw_inactive_output_tangent(y)
+    return t
+end
+@noinline _throw_inactive_output_tangent(y) = throw(ArgumentError(
+    "IRDiff forward mode: the primal returned a value of type $(typeof(y)) that carries no \\
+    tangent (its tangent type is `Nothing`), so the pushforward tangent is undefined. \\
+    Differentiate a function with an active scalar output, or define a rule for it."))
 @inline _output_tangent_batch(::Val{B}, y, dy::TangentBatch{B}) where {B} = dy.vals
 @inline _output_tangent_batch(w::Val{B}, y, ::Nothing) where {B} = ntuple(
     _ -> _output_tangent(y, nothing), w)

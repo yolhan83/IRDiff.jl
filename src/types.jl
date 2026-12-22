@@ -489,6 +489,13 @@ function Base.setindex!(m::IRMap{V}, x::V, v::Union{IRRef,Operand}) where {V}
     m.dict[_ir_key(v)::IRKey] = x
     return m
 end
+# B2/MAIN-1: used by `_diff_if_rev!` to hide a placeholder zero cotangent from the branch
+# maps (the first accumulation inside a branch must replace it, not add to it).
+function Base.delete!(m::IRMap, v::Union{IRRef,Operand})
+    k = _ir_key(v)
+    k === nothing || delete!(m.dict, k)
+    return m
+end
 
 #=============================================================================
  Static Analysis Results (Module 3)

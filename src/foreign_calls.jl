@@ -161,7 +161,6 @@ function _collect_defs!(defs::Dict{Int,Statement}, blocks::Vector{Block})
     foreach(b -> _collect_defs!(defs, b), blocks)
     return defs
 end
-
 function _mark_memory!(
         depends::Set{Int}, o::Operand, defs::Dict{Int,Statement}, ssa_types::TypeMap)
     v = unwrap(o)
@@ -179,4 +178,96 @@ function _mark_memory!(
         foreach(a -> _mark_memory!(depends, a, defs, ssa_types), _operands(stmt.args))
     end
     return nothing
+end
+
+#=============================================================================
+ Semantic handlers for specific runtime intrinsics — B3/MAIN-6 policy
+ (parent arbitration « Enzyme default + IRDiff support », IRS level only)
+
+ Default, aligned on Enzyme: an active foreign call whose semantics are not
+ known is an explicit error — including `jl_*` internals. No exemption is
+ based on a name prefix alone: each handler below names ONE exact intrinsic,
+ documents its semantics and the Julia signature it matches (version-
+ sensitive signatures are isolated here), and reasons on the REAL activity of
+ its arguments and result. Anything not listed here, or whose signature does
+ not match, keeps the default error — never a silently wrong derivative.
+
+ Decisions returned to the caller:
+   :error — compile-time `ArgumentError` (the default);
+   :lazy  — the result is provably inactive, so no derivative can flow through
+            it, but the call still reads opaque memory: the caller keeps the
+            pre-existing runtime-lazy throw, which fires if the path is
+            executed with active operands.
+
+ This table serves the forward-mode compile-time guard
+ (`_forward_foreigncall!`, src/forward.jl). The reverse mode keeps its
+ pre-existing compile-time check `_check_lost_derivatives` above, which
+ already enforces the same default; no existing test reaches these intrinsics
+ on an active reverse path, so the reverse side needs no handler today.
+=============================================================================#
+
+"""
+    _active_foreigncall_decision(name, typ, operand_has_tangent, sig_ok) -> Symbol
+
+Decision for an active foreign call flagged by the dependency analysis
+(`_lost_derivatives`): `:error` (compile-time error, the default) or `:lazy`
+(keep the runtime-lazy throw). `typ` is the `TypeRef` of the result,
+`operand_has_tangent` one Bool per VALUE operand (the `foreigncall` metadata
+fields are excluded), and `sig_ok` whether the declared signature field matched
+the version-pinned signature (checked at the call site, see `_svec_sig_ok`).
+All parameters are concretely typed on purpose: the compiler part must stay
+statically analysable (test/static.jl), so open IR values are inspected at the
+call site and only concrete data crosses this boundary.
+"""
+function _active_foreigncall_decision(name::Symbol, typ::TypeRef,
+        operand_has_tangent::Vector{Bool}, sig_ok::Bool)::Symbol
+    # --- jl_eqtable_nextind(table, i) ----------------------------------------
+    # Base `iddict.jl`, `_oidd_nextind` — signature matched against Julia 1.13:
+    #     ccall(:jl_eqtable_nextind, Csize_t, (Any, Csize_t), a, i)
+    # Semantics: returns the index of the next occupied slot of an `IdDict`
+    # table, or -1 when the iteration is over. It reads only the table's slot
+    # OCCUPANCY — never the bits of the stored keys or values — and its result
+    # is an integer index, an inactive type: no derivative can flow through
+    # the result. The stored values are fetched afterwards by separate
+    # `getindex` calls on the table memory (`d.ht[idx + 1]` in
+    # `Base.iterate(::IdDict)`), which the AD analyzes independently.
+    # Needed because second-order differentiation compiles the `IdDict` shadow
+    # machinery with the outer forward pass (test/dict_bigfloat.jl "IdDict:
+    # arrays as keys and values"), where the call sits in paths that are not
+    # executed for the tested inputs.
+    # Activity reasoning: the result must be an inactive integer and only the
+    # table operand (the first value operand) may carry a tangent — the slot
+    # index is an integer, which never carries one. The table itself may be
+    # active: the intrinsic reads occupancy only, and because the call still
+    # reads opaque memory the runtime-lazy throw is kept (`:lazy`), so an
+    # executed active call still errors explicitly. Any other signature
+    # (unknown declared argtypes, non-integer result or active index) → :error.
+    if name === :jl_eqtable_nextind
+        activity_ok = typ.type isa DataType && typ.type <: Integer &&
+                      !isempty(operand_has_tangent) &&
+                      _only_first_tangent(operand_has_tangent)
+        return sig_ok && activity_ok ? :lazy : :error
+    end
+    # Default, aligned on Enzyme: unknown semantics → explicit error.
+    return :error
+end
+
+# Only the first value operand (the table) may carry a tangent: the slot index
+# is an integer, which never carries one. Concrete signature on purpose (see
+# `_active_foreigncall_decision`).
+function _only_first_tangent(flags::Vector{Bool})::Bool
+    for i in 2:length(flags)
+        flags[i] && return false
+    end
+    return true
+end
+
+# Declared argtypes of `jl_eqtable_nextind`, matched against Julia 1.13
+# (`ccall(:jl_eqtable_nextind, Csize_t, (Any, Csize_t), a, i)` in Base iddict.jl;
+# `Csize_t` is the portable alias). Called at the call site only after an
+# `isa Core.SimpleVector` check, so dispatch always sees a concrete
+# `SimpleVector`; any other signature field is unknown → the call site passes
+# `sig_ok = false` → `:error` (never a silently wrong derivative).
+function _svec_sig_ok(sv::Core.SimpleVector)::Bool
+    return length(sv) == 2 && sv[1] === Any && sv[2] === Csize_t
 end

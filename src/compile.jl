@@ -352,9 +352,26 @@ end
 @inline _default_dret(y::Complex{<:AbstractFloat}) = one(y)
 @inline _default_dret(y) = nothing
 
+@noinline _throw_no_default_dret(::Type{T}) where {T} = throw(ArgumentError(
+    "IRDiff reverse mode: no default output cotangent seed is defined for a primal result of type $T. " *
+    "Reverse-mode `derivative`/`gradient` seed the output cotangent with one for scalar (Number) results " *
+    "only. For a non-scalar active result, provide an explicit output cotangent (e.g. via `pullback`/" *
+    "`value_and_pullback` or `jacobian`) or define a rule for this function."))
+
 @inline function _resolve_dret(plan::AbstractReverseADPlan, y, dret)
     plan.ret_activity == ACT_MIXED && return mixed_cotangent(y, dret)
-    return dret === nothing ? _default_dret(y) : _structural(dret)
+    if dret === nothing
+        d = _default_dret(y)
+        # B1: an active non-scalar result has no default seed. Fail with an explicit, documented
+        # ArgumentError instead of a silent zero seed (`_zero_bits`) or an internal TypeError
+        # inside the reverse opaque closure. Inactive (CONST) results and Number results keep
+        # the pre-existing behaviour (nothing seed / one seed).
+        if d === nothing && plan.ret_activity != ACT_CONST && !(y isa Number)
+            _throw_no_default_dret(typeof(y))
+        end
+        return d
+    end
+    return _structural(dret)
 end
 
 @inline _call_ad(mc::MistyClosure, args::Vararg{Any,N}) where {N} = mc.oc(args...)
@@ -366,9 +383,16 @@ end
     fieldtype(A, 2), dret)
 @inline _fit_dret(::Type{Nothing}, dret) = nothing
 @inline _fit_dret(::Type{D}, dret) where {D} = dret
-@inline _fit_dret(::Type{D}, ::Nothing) where {D} = isbitstype(D) ? _zero_bits(D) : nothing
+@inline _fit_dret(::Type{D}, ::Nothing) where {D} = isbitstype(D) ? _zero_bits(D) :
+                                                    ((Nothing <: D) ? nothing :
+                                                     _throw_dret_mismatch(D))
 @inline _fit_dret(::Type{Nothing}, ::Nothing) = nothing
 @inline _fit_dret(::Type{BigFloat}, ::Nothing) = zero(BigFloat)
+
+@noinline _throw_dret_mismatch(::Type{D}) where {D} = throw(ArgumentError(
+    "IRDiff reverse mode: the reverse pass expects an output cotangent of type $D, but none was " *
+    "provided and no default seed exists for that type. Provide an explicit output cotangent " *
+    "(e.g. via `pullback`/`value_and_pullback`) or define a rule for this function."))
 
 """
     execute_ad!(prep::ADPrep, dret_in, f, args...)

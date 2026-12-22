@@ -224,7 +224,41 @@ function make_misty_closure(
         sig, rt_lb, rt, src, nargtypes - 1, false, env...;
         mod = IRDiff, do_compile = do_compile, isinferred = false
     )
+    # B1/CRASH-1: an eagerly compiled opaque closure whose type parameter declares a
+    # return type that disagrees with the return type Julia infers for its code corrupts
+    # memory when called through the generic (dynamic) dispatch path — observed as a
+    # segfault in `typekeyvalue_hash` for forward plans whose return type is a
+    # non-concrete Union with an inactive tangent (e.g. `f(x::Int) = x == 0 ? 0 : (x,)`).
+    # Eager compilation bakes a return layout that disagrees with the closure's type
+    # parameter; deferring compilation to the first call compiles consistently and
+    # returns correct values through every call path. Detect the mismatch (only possible
+    # when the declared return type is non-concrete, so concrete plans pay nothing) and
+    # fall back to lazy compilation.
+    # `generate_opaque_closure` is seen as `Any` by inference. Pin the method signature
+    # with `invoke` so this compiler-part call remains statically dispatched (JET).
+    if do_compile && !Base.isconcretetype(rt) &&
+       !(invoke(_oc_return_consistent, Tuple{Core.OpaqueClosure,Type}, oc, sig)::Bool)
+        oc = Base.Experimental.generate_opaque_closure(
+            sig, rt_lb, rt, src, nargtypes - 1, false, env...;
+            mod = IRDiff, do_compile = false, isinferred = false
+        )
+    end
     return _construct(MistyClosure, oc, Ref(ir))::MistyClosure
+end
+
+# Whether the eager compilation of `oc` agrees with the return type its own type
+# parameter declares. `Base.return_types` re-runs inference on the closure's code; when
+# it disagrees with the declared parameter, calls through the generic dispatch path read
+# the return value with the wrong layout (B1/CRASH-1: segfault in `typekeyvalue_hash`).
+# An inference failure is treated as inconsistent: lazy compilation is the safe direction.
+function _oc_return_consistent(oc::Core.OpaqueClosure, sig::Type)::Bool
+    param = Base.unwrap_unionall(typeof(oc)).parameters[2]
+    inferred = try
+        Base.return_types(oc, sig.parameters)
+    catch
+        return false
+    end
+    return length(inferred) == 1 && param === inferred[1]
 end
 
 function extract_callee_and_argtypes(@nospecialize(specTypes))
