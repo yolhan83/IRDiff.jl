@@ -179,7 +179,8 @@ function _reverse_new!(s::_RevStmt, parts::Vector{Operand})
         end
     elseif s.act == ACT_DUPLICATED
         ds = get_shadow(s, _result(s))
-        _raw(ds) === nothing && return nothing
+        _raw(ds) === nothing && !any(a -> _is_active(s, a), parts) && return nothing
+        _raw(ds) === nothing && _throw_lost_shadow(s.typ, "its creation")
         for (k, a) in enumerate(parts)
             _is_active(s, a) && _accum_part!(s, a, ds, k)
         end
@@ -214,7 +215,10 @@ function _reverse_field!(::typeof(Core.getfield), s::_RevStmt, call::CallParts):
             `$(T.type)`: it holds both numbers and arrays, in a mutable struct"))
     elseif act == ACT_DUPLICATED && s.act == ACT_ACTIVE
         fld, sh = resolve_val(s, fld), get_shadow(s, obj)
-        _raw(sh) === nothing && return true
+        if _raw(sh) === nothing
+            shadow_type_for_arg(T, act) === Nothing && return true
+            _throw_lost_shadow(T, "the read of its field `$(_raw(call.args[2]))`")
+        end
         # With the order of the read, in an atomic field
         is_atomic = length(call.args) >= 3 && _raw(call.args[3]) isa QuoteNode
         read, write = is_atomic ?
@@ -250,6 +254,20 @@ function _reverse_field!(::typeof(Core.setfield!), s::_RevStmt, call::CallParts)
                 Expr(
                     :call, GlobalRef(IRDiff, :_restore_field!), _raw(o), _raw(name), saved))
         end
+        return true
+    end
+    if length(call.args) == 3 && _is_open_field(_orig_type(s, obj), name) &&
+       _raw(dx) !== nothing
+        dv = emit!(s,
+            Expr(:call, GlobalRef(IRDiff, :_take_field!), _raw(dx), _raw(name)), V)
+        _restore_stored!(s, x, dx) do o, saved
+            _run!(s,
+                Expr(
+                    :call, GlobalRef(IRDiff, :_restore_field!), _raw(o), _raw(name), saved))
+        end
+        act = _orig_activity(s, v)
+        act == ACT_ACTIVE && accum_adj!(s, v, Operand(dv))
+        act == ACT_DUPLICATED && _accum_shadow!(s, v, dv)
         return true
     end
     saved = _pop_overwritten!(s)

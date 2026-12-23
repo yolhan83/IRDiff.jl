@@ -114,6 +114,9 @@ Base.@assume_effects :foldable function _mixed_fshadow_type(T::TypeRef)::Type
         return Nothing
     elseif k == ACT_DUPLICATED
         return _duplicated_shadow_type(T)
+    elseif T.type isa Union
+        # As `extract_fshadow`: nothing for a number, a shadow for an array
+        return Union{_raw_types(_each_mixed_fshadow_type(TypeList((Base.uniontypes(T.type)...,))))...}
     elseif T.type <: Tuple
         return Tuple{_raw_types(_each_mixed_fshadow_type(_params_from(T.type, 1)))...}
     elseif T.type <: NamedTuple

@@ -25,6 +25,11 @@ function _may_be_active(T::TypeRef)::Bool
     return !_inactive(T.type)
 end
 
+@noinline _throw_lost_shadow(T::TypeRef, place::String) = throw(ArgumentError(
+    "IRDiff reverse mode lost track of the derivative of an argument of type $(T.type) in $place. Was it read from a \
+     container that does not know its type, such as a `Vector{Any}`, a `Dict{Symbol,Any}` or a field without a concrete \
+     type? Use a tuple, a `NamedTuple` or a struct with concrete fields instead. Otherwise, please report it as a bug."))
+
 # A rule writes the derivative with respect to an array in its shadow: without it, it would be lost silently
 function _check_shadows(ctx::DiffContext, am::AdjointMap, idx::Int,
         fn::FuncRef, args::Vector{Operand}, act::ActivityKind,
@@ -40,10 +45,7 @@ function _check_shadows(ctx::DiffContext, am::AdjointMap, idx::Int,
             continue
         T = _orig_type(a, ctx.arg_types, ctx.ssa_types)
         shadow_type_for_arg(T, a_act) === Nothing && continue
-        throw(ArgumentError("IRDiff reverse mode lost track of the derivative of an argument of type $(T.type) in \
-            the call of `$(fn.f)`. Was it read from a container that does not know its type, such as a `Vector{Any}`, a \
-            `Dict{Symbol,Any}` or a field without a concrete type? Use a tuple, a `NamedTuple` or a struct with \
-            concrete fields instead. Otherwise, please report it as a bug."))
+        _throw_lost_shadow(T, "the call of `$(fn.f)`")
     end
     return nothing
 end

@@ -2,7 +2,7 @@ module SilentTests
 
 # A derivative is right or an error is thrown: it is never lost silently
 
-using IRDiff, LinearAlgebra, Test
+using IRDiff, JLArrays, LinearAlgebra, SparseArrays, StaticArrays, Test
 using IRDiff: ChainRulesCore
 using IRDiff.EnzymeCore: EnzymeRules
 import DifferentiationInterface as DI
@@ -407,11 +407,517 @@ read_again(f) = x -> (y = x .* 2; f(y); sum(y))
         @test_throws "Declare it `const`" DI.gradient(x -> sum(untyped_matrix * x), REV, X)
         @test_throws "concrete fields" DI.gradient(
             x -> (v = Any[x]; sum(v[1]::Vector{Float64})), REV, X)
+        # The numbers of a mutable object have no cotangent of their own: they are lost with its shadow
+        @testset "Mutable objects in untyped containers" for f in (
+            x -> (v = Any[Ref(x[1]^2)]; (v[1]::Base.RefValue{Float64})[]),
+            x -> (v = Any[(x[1], Ref(x[1]^2))];
+            t = v[1]::Tuple{Float64,Base.RefValue{Float64}};
+            t[1] + t[2][]),
+            x -> (d = Dict{Symbol,Any}(:a => Ref(x[1]^2));
+            (d[:a]::Base.RefValue{Float64})[]))
+            @test_throws "concrete fields" DI.gradient(f, REV, X)
+            @test check(f, FWD)
+        end
+        @test check(x -> (v = [Ref(x[1]^2)]; v[1][]), REV)
     end
     @testset "Atomic fields" for f in (
         x -> (a = Threads.Atomic{Float64}(0.0); a[] = x[1]; a[]^2),
         x -> (a = Threads.Atomic{Float64}(0.0); a[] = x[1]; s = a[]; a[] = x[2]; s * a[]),
         x -> (a = AtomicCounter(0.0); @atomic(a.v=x[1]); @atomic(a.v)^2))
+        @test check(f, REV)
+        @test check(f, FWD)
+    end
+end
+
+mutable struct MyRef{T}
+    val::T
+end
+mutable struct CountingCall
+    n::Int
+end
+(c::CountingCall)(v) = (c.n += 1; c.n * v)
+const CALL_COUNTER = Ref(0)
+const GLOBAL_WEIGHTS = [1.0, 2.0, 3.0]
+
+# The reverse pass must not call again a function with a state: it would use other numbers than the primal
+@testset "Broadcast of a function with a state" begin
+    x = [0.1, 0.2, 0.3]
+    counters = [
+        "Ref" => () -> (n = Ref(0); v -> (n[] += 1; n[] * v)),
+        "mutable struct" => () -> (n = MyRef(0); v -> (n.val += 1; n.val * v)),
+        "callable object" => () -> CountingCall(0),
+        "array" => () -> (n = [0]; v -> (n[1] += 1; n[1] * v)),
+        "global" => () -> (CALL_COUNTER[] = 0;
+        v -> (CALL_COUNTER[] += 1;
+        CALL_COUNTER[] *
+        v))]
+    @testset "$name" for (name, counter) in counters,
+        backend in (AutoIRDiff(), AutoIRDiffForward())
+
+        for f in (
+            x -> sum(counter().(x)), x -> (y = similar(x); y .= counter().(x); sum(y)),
+            x -> sum(counter().((x[1], x[2], x[3]))), x -> sum(broadcast(counter(), x)))
+            y, g = DI.value_and_gradient(f, backend, x)
+            @test y ≈ 1.4
+            @test g ≈ [1.0, 2.0, 3.0]
+        end
+        @test DI.gradient(x -> sum(2 .* counter().(x) .+ x), backend, x) ≈ [3.0, 5.0, 7.0]
+    end
+    # Linear in `x`: the gradient must use the random numbers of the primal
+    @testset "random numbers" for backend in (AutoIRDiff(), AutoIRDiffForward())
+        for f in (x -> sum((v -> v * rand()).(x)), x -> sum(x .* rand.()),
+            x -> (y = similar(x); y .= (v -> v * randn()).(x); sum(y)),
+            x -> sum((v -> v * rand()).(@view x[1:2])))
+            y, g = DI.value_and_gradient(f, backend, x)
+            @test y ≈ g' * x
+        end
+    end
+    @testset "global array overwritten after the broadcast" for backend in (
+        AutoIRDiff(), AutoIRDiffForward())
+        GLOBAL_WEIGHTS .= [1.0, 2.0, 3.0]
+        f(x) = (y = ((v, i) -> v * GLOBAL_WEIGHTS[i]).(x, 1:3); GLOBAL_WEIGHTS .= 7; sum(y))
+        @test DI.gradient(f, backend, x) ≈ [1.0, 2.0, 3.0]
+    end
+end
+
+@testset "Structured matrices and a function with a state" begin
+    x, u = [0.1, 0.2, 0.3], [1.0 1.0 1.0]
+    counted() = (n = MyRef(0); v -> (n.val += 1; n.val * v))
+    @testset "$name" for (name, matrix) in (
+        "Diagonal" => Diagonal, "Symmetric" => x -> Symmetric(x * u),
+        "Hermitian" => x -> Hermitian(x * u), "UpperTriangular" => x -> UpperTriangular(x *
+                                                                                        u),
+        "UnitLowerTriangular" => x -> UnitLowerTriangular(x * u))
+        f(x) = sum(abs2, counted().(matrix(x)))
+        in_place(x) = (y = x * u; y .= counted().(matrix(x)); sum(abs2, y))
+        function dense(x)
+            (n = MyRef(0); sum(abs2, (v -> (n.val += 1; n.val * (v + 1))).(matrix(x))))
+        end
+        in_same(x) = (y = matrix(copy(x)); y .= counted().(matrix(x)); sum(abs2, y))
+        # Base refuses to store such values in the others, and in a `Symmetric` before Julia 1.14
+        stores = matrix(x) isa Union{Diagonal,UpperTriangular} ||
+                 matrix(x) isa Symmetric && VERSION >= v"1.14-"
+        if !stores && matrix(x) isa Symmetric
+            @test_throws ArgumentError in_same(x)
+            for backend in (REV, FWD)
+                @test_throws ArgumentError DI.gradient(in_same, backend, x)
+            end
+        end
+        programs = stores ? (f, dense, in_place, in_same) : (f, dense, in_place)
+        for g in programs, backend in (REV, FWD)
+            y, dx = DI.value_and_gradient(g, backend, x)
+            @test y ≈ g(x)
+            @test dx≈finite_differences(g, x) atol=1e-5
+        end
+        # A full matrix, although each part is symmetric
+        random(x) = sum((v -> v * rand()).(matrix(x)) .- (v -> v * 0.0).(matrix(x)))
+        name == "UnitLowerTriangular" && continue
+        for backend in (REV, FWD)
+            y, dx = DI.value_and_gradient(random, backend, x)
+            @test y ≈ dx' * x
+        end
+    end
+end
+
+@testset "Arrays of packages and a function with a state" begin
+    x = [0.4, 0.9, 1.3]
+    # No dual number for `BigFloat`: the function has a plan of its own, here with a single active argument
+    for backend in (REV, FWD)
+        @test DI.gradient(x -> Float64(sum(sin.(big.(x)))), backend, x) ≈ cos.(x)
+        @test check(x -> sum(sin.(Diagonal(big.(x)))), backend, x)
+    end
+    counted(x) = (n = MyRef(0); v -> (n.val += 1; n.val * v))
+    @testset "$name" for (name, array) in (
+        "sparse" => x -> sparse([1, 2, 3], [2, 1, 3], x),
+        "Tridiagonal" => x -> Tridiagonal(x[1:2], x, x[2:3]),
+        "Bidiagonal" => x -> Bidiagonal(x, x[1:2], :U), "MVector" => MVector{3},
+        "SizedVector" => SizedVector{3}, "SVector" => SVector{3})
+        in_place(x) = (y = zeros(size(array(x))); y .= counted(x).(array(x)); sum(abs2, y))
+        for g in (x -> sum(abs2, counted(x).(array(x))), in_place), backend in (REV, FWD)
+            @test check(g, backend, x)
+        end
+        for backend in (REV, FWD)
+            y, dx = DI.value_and_gradient(
+                x -> sum((v -> v * rand()).(array(x))), backend, x)
+            @test y ≈ dx' * x
+        end
+    end
+    @testset "adjoint" for wrap in (adjoint, transpose),
+        array in (SVector{3}, sparse, identity),
+        backend in (REV, FWD)
+
+        @test check(x -> sum(abs2, counted(x).(wrap(array(x)))), backend, x)
+        @test check(x -> sum(array(x) .* wrap(array(x))), backend, x)
+    end
+    @testset "GPU" for f in (x -> sum((v -> v * rand()).(x)), x -> sum(v -> v * rand(), x),
+        x -> mapreduce(v -> v * rand(), +, x),
+        x -> (y = similar(x); y .= (v -> v * rand()).(x); sum(y)))
+        y, dx = DI.value_and_gradient(f, REV, JLArray(x))
+        @test y ≈ Array(dx)' * x
+        # Linear: the derivative along `x` is the value. A forward gradient would draw other numbers for each entry.
+        y, dy = DI.value_and_pushforward(f, FWD, JLArray(x), (JLArray(x),))
+        @test y ≈ only(dy)
+    end
+end
+
+# The shadow of the destination is made with it, and an immutable array has none
+@testset "Stores of static arrays, and new arrays of a GPU" begin
+    @testset "static" for f in (
+        x -> (y = zeros(3); y .= SVector{3}(x); sum(abs2, y)),
+        x -> (y = ones(3); y .+= 2 .* SVector{3}(x); sum(abs2, y)),
+        x -> (y = zeros(3, 2); y .= SVector{3}(x); sum(abs2, y)))
+        @test check(f, REV)
+        @test check(f, FWD)
+    end
+    @testset "GPU" for new in (similar, zero, x -> similar(x, 3), x -> typeof(x)(undef, 3)),
+        backend in (REV, FWD)
+
+        f(x) = (y = new(x); y .= 2 .* x; sum(abs2, y))
+        @test Array(DI.gradient(f, backend, JLArray(X))) ≈ 8 .* X
+    end
+end
+
+mutable struct Unset
+    v::Any
+    Unset() = new()
+end
+@testset "Objects made without a value" begin
+    fill_later!(s, v) = (s.v = v; nothing)
+    for f in (x -> (s = Unset(); s.v = x[1]^2; (s.v::Float64) * x[2]),
+        x -> (s = Unset();
+        s.v = 0.0;
+        for v in x
+            s.v = (s.v::Float64) + v^2
+        end;
+        s.v::Float64),
+        x -> (s = Unset(); s.v = x[1]^2; y = s.v::Float64; s.v = 3; y * (s.v::Int)),
+        x -> (s = Unset();
+        fill_later!(s, x[1]^2);
+        y = s.v::Float64;
+        fill_later!(s, x[2]);
+        y * (s.v::Float64)),
+        x -> (a::Float64 = 1.0; a = a + x[1]; sum(map(v -> v * a, x))),
+        x -> (n::Int = 0; sum(map(v -> (n += 1; n * v), x))))
+        @test check(f, REV)
+        @test check(f, FWD)
+    end
+end
+
+# Its result has no derivative, what it writes does
+write_square!(i, y, x) = (y[i] = x[i]^2; nothing)
+@testset "Functions called for what they write: $(typeof(backend))" for backend in (
+    REV, FWD)
+    @testset "result $r" for r in (nothing, 1, true)
+        into(call) = x -> (y = zeros(3); call(i -> (y[i] = x[i]^2; r)); sum(abs2, y))
+        for call in (
+            g -> map(g, 1:3), g -> foreach(g, 1:3), g -> g.(1:3), g -> map(g, (1, 2, 3)),
+            g -> map(g, [1 2; 3 1]), g -> map(g, 1:1:3))
+            @test check(into(call), backend)
+        end
+        r === nothing && continue
+        for call in (g -> sum(g, 1:3), g -> sum(g, [1, 2, 3]), g -> sum(g, 1:1:3),
+            g -> maximum(g, 1:3), g -> count(i -> g(i) == 1, 1:3),
+            g -> map!(g, zeros(Int, 3), 1:3), g -> (zeros(Int, 3) .= g.(1:3)))
+            @test check(into(call), backend)
+        end
+    end
+    @test check(x -> (y = zeros(3); write_square!.(1:3, Ref(y), Ref(x)); sum(y)), backend)
+end
+
+@testset "Sums of functions that give arrays" for f in (
+    x -> sum(abs2, sum(v -> [v, v * x[1]], x)), x -> sum(abs2, sum(i -> [x[i], 1.0], 1:3)),
+    x -> sum(abs2, sum(v -> [v v^2], x)),
+    x -> sum(abs2, sum(v -> [v, v * x[1]], x; init = zeros(2))))
+    @test check(f, REV)
+    @test check(f, FWD)
+end
+
+# What a called function modifies
+in_loop!(a, b) = (for i in 1:3
+    a[1] += 1
+    a = i == 1 ? b : a
+end;
+nothing)
+in_list!(a, b) = (l = [a, b];
+for v in l
+    v[1] = 0
+end;
+nothing)
+in_copy!(a, b) = (l = copy([a]); l[1][1] = 0; nothing)
+in_dict!(a, b) = (d = Dict(1 => a); d[2] = b; d[2][1] = 0; nothing)
+in_task!(a, b) = (wait(Threads.@spawn (a[1] = 0.0)); nothing)
+only_reads(a, b) = (s = copy(a);
+for i in 1:3
+    s[i] += b[i]
+    s = 2 .* s
+end;
+s)
+reads_in_task(a, b) = fetch(Threads.@spawn sum(a))
+@testset "Arguments that a function modifies" begin
+    modified(f) = IRDiff._call_params(
+        IRDiff.TypeRef(Tuple{typeof(f),Vector{Float64},Vector{Float64}}),
+        IRDiff.IRDiffConfig(), Base.get_world_counter()).mutated
+    @test modified(in_loop!) == [2, 3]
+    @test modified(in_list!) == [2, 3]
+    @test 2 in modified(in_copy!)
+    @test 3 in modified(in_dict!)
+    @test 2 in modified(in_task!)
+    @test isempty(modified(only_reads))
+    @test isempty(modified(reads_in_task))
+end
+
+@noinline boxed_counter() = (n = 0; v -> (n += 1; n * v))
+sum_of_calls(f, x) = (s = 0.0;
+for v in x
+    s += f(v)
+end;
+s)
+mutable struct WithContents
+    contents::Float64
+end
+# Julia does not know the type of a variable that a closure assigns: IRDiff finds it (`boxes.jl`)
+@testset "Variables that a closure assigns" begin
+    @testset "$name" for (name, f) in (
+            "counter" => x -> (n = 0; sum(map(v -> (n += 1; n * v), x))),
+            "counter, broadcast" => x -> (n = 0; sum((v -> (n += 1; n * v)).(x))),
+            "counter, in place" => x -> (n = 0; y = zero(x); y .= (v -> (n += 1; n * v)).(x); sum(y)),
+            "counter, Diagonal" => x -> (n = 0;
+            sum(
+                abs2, (v -> (n += 1; n * v)).(Diagonal(x)))),
+            "sum" => x -> (s = 0.0; foreach(v -> (s += v^2), x); s),
+            "sum in a sum" => x -> (c = 0.0; t = sum(v -> (c += v; c * v), x); t + c),
+            "assigned before the closure" => x -> (a = 1.0;
+            a = a + x[1];
+            sum(map(
+                v -> v * a, x))),
+            "assigned in a branch" => x -> (a = x[1];
+            if a < 1
+                a = 2a
+            end;
+            sum(map(v -> v * a, x))),
+            "same name outside" => x -> (r = map(v -> (s = v^2; s * 2), x); s = sum(r); s),
+            "Int then Float64" => x -> (s = 0; foreach(v -> (s += v^2), x); s),
+            "nothing then Float64" => x -> (m = nothing;
+            foreach(v -> (m = m === nothing ? v : m * v), x);
+            m::Float64),
+            "array" => x -> (u = copy(x); g = () -> (u = 2 .* u); g(); g(); sum(abs2, u)),
+            "tuple" => x -> (p = (0.0, 0);
+            foreach(v -> (p = (p[1] + v^2, p[2] + 1)), x);
+            p[1] *
+            p[2]),
+            "nested closures" => x -> (s = 0.0;
+            foreach(
+                v -> foreach(w -> (s += v * w), x), x);
+            s),
+            "variables that depend on each other" => x -> (a = x[1];
+            b = 1.0;
+            c = 1.0;
+            f = () -> (a = a * 2);
+            g = () -> (b = a + 1);
+            h = () -> (c = b * a);
+            f();
+            g();
+            h();
+            f();
+            g();
+            h();
+            c),
+            "made by another function" => x -> sum_of_calls(boxed_counter(), x),
+            "a field with the same name" => x -> (n = 0;
+            m = WithContents(2.0);
+            foreach(v -> (n += 1), x);
+            Core.setfield!(m, :contents, x[1]^2);
+            Core.getfield(m, :contents) * n),
+            # A new type at each call: the search stops
+            "types without end" => x -> (n = 1;
+            g = () -> (n = (n, 1));
+            g();
+            g();
+            g();
+            sum(x) * (n isa Tuple ? 2.0 : 1.0)),
+            "elements that write" => x -> (dU = zeros(3);
+            s = 0.0;
+            map(1:3) do e
+                f = x[e]^2
+                s = max(s, f)
+                dU[e] += f
+                dU[mod1(e + 1, 3)] -= f / 2
+                nothing
+            end;
+            sum(abs2, dU) + s)), backend in (REV, FWD)
+        y, dx = DI.value_and_gradient(f, backend, copy(X))
+        @test y ≈ f(X)
+        @test dx≈finite_differences(f, X) atol=1e-5
+    end
+    # Julia computes all the elements when it does not know their type
+    @testset "boxed counter and captured number, $(typeof(array(X)))" for array in (
+            x -> Bidiagonal(x, x[1:2], :U), x -> UpperTriangular(x * x'), x -> Symmetric(x *
+                                                                                         x')),
+        backend in (REV, FWD)
+
+        f(x) = (n = 0; a = x[1]; sum((v -> (n += 1; n * v * a)).(array(x))))
+        y, dx = DI.value_and_gradient(f, backend, X)
+        @test y ≈ f(X)
+        @test dx≈finite_differences(f, X) atol=1e-5
+    end
+    # A counter and a derivative of its own
+    @testset "forward, counter and captured number, $(typeof(array(X)))" for array in (
+        Diagonal, x -> Bidiagonal(x, x[1:2], :U), x -> UpperTriangular(x * x'))
+        f(x) = (n = Ref(0); a = x[1]; sum((v -> (n[] += 1; n[] * v * a)).(array(x))))
+        y, dx = DI.value_and_gradient(f, FWD, X)
+        @test y ≈ f(X)
+        @test dx≈finite_differences(f, X) atol=1e-5
+    end
+    # In reverse mode, the loop over all the elements would not make the calls of Julia
+    @testset "refused, counter and captured number, $(typeof(array(X)))" for array in (
+        Diagonal, x -> Bidiagonal(x, x[1:2], :U), x -> UpperTriangular(x * x'))
+        for f in (
+            x -> (n = Ref(0); a = x[1]; sum((v -> (n[] += 1; n[] * v * a)).(array(x)))),
+            x -> (n = Ref(0);
+            a = x[1];
+            y = copy(array(x));
+            y .= (v -> (n[] += 1;
+            n[] * v *
+            a)).(y);
+            sum(y)))
+            err = @test_throws ArgumentError DI.gradient(f, REV, X)
+            @test occursin("modifies memory, such as a counter", err.value.msg)
+        end
+        # Without a counter, nothing is refused
+        @test check(x -> (a = x[1]; sum((v -> v * a).(array(x)))), REV)
+    end
+    @testset "forward, counter, in place, $(typeof(array(X)))" for array in (
+        Diagonal, x -> Bidiagonal(x, x[1:2], :U), x -> UpperTriangular(x * x'),
+        x -> MVector{3}(x[1], x[2], x[3]))
+        @test check(
+            x -> (n = Ref(0);
+            a = x[1];
+            y = copy(array(x));
+            y .= (v -> (n[] += 1;
+            n[] * v *
+            a)).(array(x));
+            sum(y)),
+            FWD)
+    end
+    @testset "refused, counter, sparse matrix" for backend in (REV, FWD),
+        apply in (
+            (g, A) -> sum(g.(A)), (g, A) -> sum(g, A), (g, A) -> mapreduce(g, +, A),
+            (g, A) -> sum(abs2, sum(g, A; dims = 1)), (g, A) -> maximum(g, A), (g, A) -> prod(
+                g, A))
+
+        function f(x)
+            (n = Ref(0);
+            a = x[1];
+            apply(
+                v -> (n[] += 1; n[] * v * a), sparse([1, 2, 3], [2, 1, 3], x)))
+        end
+        @test_throws ArgumentError DI.gradient(f, backend, X)
+    end
+    # Base calls the function before the reduction. The products are large: the tolerance is relative.
+    close_to_differences(f, backend) = isapprox(
+        DI.gradient(f, backend, copy(X)), finite_differences(f, X); rtol = 1e-6)
+    @testset "counter, reduction over `dims`" for backend in (REV, FWD),
+        reduce in (sum, prod, maximum, minimum), d in (1, 2, (1, 2))
+
+        @test close_to_differences(
+            x -> (n = Ref(0);
+            sum(abs2,
+                reduce(v -> (n[] += 1; n[] * v),
+                    [x[1] x[2] x[3]; x[2]^2 x[1] 2x[1]]; dims = d))),
+            backend)
+    end
+    # LinearAlgebra reduces the parent of a transposed matrix, in the order of its elements
+    @testset "counter, transposed matrix" for backend in (REV, FWD),
+        reduce in (sum, prod, maximum, minimum),
+        flip in (adjoint, transpose, A -> A isa Vector ? A : PermutedDimsArray(A, (2, 1)))
+
+        m(x) = flip([x[1] x[2] x[3]; x[2]^2 x[1] 2x[1]])
+        counter() = (n = Ref(0); v -> (n[] += 1; n[] * v))
+        @test close_to_differences(x -> reduce(counter(), m(x)), backend)
+        for d in (1, 2, (1, 2), 3)
+            @test close_to_differences(
+                x -> sum(abs2, reduce(counter(), m(x); dims = d)), backend)
+        end
+        @test close_to_differences(
+            x -> sum(abs2, reduce(counter(), flip(x .^ 2); dims = 2)), backend)
+    end
+    @testset "transposed complex matrix" for backend in (REV, FWD),
+        flip in (adjoint, transpose)
+
+        function z(x)
+            flip([complex(x[1], x[2]) complex(x[3], x[1]);
+                  complex(x[2], 1.0) complex(x[1], x[3])])
+        end
+        @test close_to_differences(x -> mapreduce(v -> real(v) * imag(v), +, z(x)), backend)
+        counted(x) = (n = Ref(0); sum(v -> (n[] += 1; n[] * (real(v) + 2imag(v))), z(x)))
+        @test close_to_differences(counted, backend)
+    end
+    @testset "counter, several arrays with a structure" begin
+        two(x) = (n = Ref(0);
+        D = Diagonal(x);
+        y = copy(D);
+        map!(
+            (v, w) -> (n[] += 1; n[] * v * w), y, D, D);
+        sum(y))
+        @test check(two, REV)
+        @test_throws ArgumentError DI.gradient(two, FWD, X)
+        one(x) = (n = Ref(0);
+        sum(map(
+            v -> (n[] += 1; n[] * v), sparse([1, 2, 3], [2, 1, 3], x))))
+        @test_throws ArgumentError DI.gradient(one, REV, X)
+        @test check(one, FWD)
+    end
+    # Not all the writes are known: forward mode still works, and reverse mode must not give another result
+    hidden(x) = (n = 0; g = v -> (n = v * 1.0; n); Any[g][1](x[1]); n + x[2])
+    @test check(hidden, FWD)
+    @test_throws ArgumentError DI.gradient(hidden, REV, X)
+    never(x) = (n = 1.0; g = () -> (n = "a"); n += x[1]; sum(map(v -> v * n, x)))
+    @test check(never, FWD)
+    @test_throws ArgumentError DI.gradient(never, REV, X)
+end
+
+@testset "a number or an array" begin
+    choose(k) = k == 1 ? (:) : k == 2 ? 2 : k == 3 ? (1:2) : [1, 3]
+    pick = Ref(1)
+    @testset "index of type $(typeof(choose(k)))" for k in 1:4, backend in (REV, FWD)
+        pick[] = k
+        @test check(x -> sum(x[choose(pick[])]) * x[1], backend)
+        @test check(
+            x -> (i = pick[] == k ? choose(pick[]) : 1; sum(abs2, (x * x')[i, 1])), backend)
+    end
+    pick[] = 2
+    @test check(x -> (i = pick[] == 1 ? (:) : 2; sum(x[i])), REV)
+    @test check(x -> (s = 0.0;
+        for k in 1:3
+            i = k == 2 ? (:) : k
+            s += k * sum(x[i])^2
+        end;
+        s), REV)
+    # Base chooses the index of the first slice this way
+    @test check(x -> sum(abs2, mapslices(sum, x * x'; dims = 1)), REV)
+    @test check(x -> (a = x[2]; sum(abs2, mapslices(v -> v[1] * a, x * x'; dims = 2))), REV)
+end
+
+# Only the caller uses the object: the function that creates it takes back the cotangents of its numbers
+mutable struct Mutable
+    a::Float64
+    b::NTuple{2,Float64}
+end
+@noinline new_ref(x) = Ref(2x[1])
+@noinline new_mutable(x) = Mutable(x[1] * x[2], (3x[2], x[3]^2))
+@noinline new_static(x) = MVector{3}(2x[1], x[2]^2, x[3])
+@noinline new_either(x) = x[1] > 0 ? Ref(x[1] * x[2]) : Ref(x[3])
+@testset "mutable object returned by a function" begin
+    for f in (x -> new_ref(x)[]^2, x -> (m = new_mutable(x); m.a * m.b[1] + m.b[2]),
+        x -> sum(abs2, new_static(x)),
+        x -> sum(abs2, map(v -> 2v, MVector{3}(x[1], x[2], x[3]))), x -> new_either(x)[]^2,
+        x -> (s = 0.0;
+        for _ in 1:3
+            r = new_ref(x)
+            r[] *= x[2]
+            s += r[]
+        end;
+        s))
         @test check(f, REV)
         @test check(f, FWD)
     end

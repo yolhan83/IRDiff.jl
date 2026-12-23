@@ -19,21 +19,30 @@ end
     return merge(nt, (init = _BatchDual{B,typeof(z)}(nt.init, ntuple(_ -> z, Val(B))),))
 end
 
+# The elements given to a reduction, as dual numbers: `f` is called once for each of them. Nothing on a GPU, where the plan
+# of `f` cannot run.
+@inline function _batch_reduction_bc(w::Val{B}, f, df, x, dx) where {B}
+    is_gpu_array(x) && return nothing
+    mask = _tangent_mask((dx,))
+    if df === nothing && !_has_batch_host_array(dx)
+        k = _batch_dual_kernel(w, f, mask)
+        bops = _batch_bc_operands(w, (dx,))
+        T = Base.promote_op(k, _bc_eltype(x), map(_bc_eltype, bops)...)
+        T <: _BatchDualResult && T !== Union{} &&
+            return Base.Broadcast.instantiate(Base.Broadcast.broadcasted(k, x, bops...))
+    end
+    k = _batch_plan_kernel(w, f, to_tangent_or_nothing_batch(w, f, df), mask, (x,))
+    return Base.Broadcast.instantiate(
+        Base.Broadcast.broadcasted(k, x, _batch_plan_operands(w, (dx,))...))
+end
+
 @inline function _jvp_mapreduce_batch(
         ::Val{B}, f, df, op, x, dx, nt::NamedTuple) where {B}
-    if df === nothing && !is_gpu_array(x) && !_has_batch_host_array(dx)
-        mask = _tangent_mask((dx,))
-        k = _batch_dual_kernel(Val(B), f, mask)
-        bops = _batch_bc_operands(Val(B), (dx,))
-        T = Base.promote_op(k, _bc_eltype(x), map(_bc_eltype, bops)...)
-        if T <: _BatchDualResult && T !== Union{}
-            bc = Base.Broadcast.instantiate(Base.Broadcast.broadcasted(k, x, bops...))
-            # Base types the result of a reduction after `init`, and `FastMath` operators have no dual method. New
-            # names in another function: reassigning `op` or `nt` here would make them unstable
-            return _reduce_batch_duals(
-                Val(B), _plain_op(op), bc, _batch_dual_init(Val(B), nt))
-        end
-    end
+    bc = _batch_reduction_bc(Val(B), f, df, x, dx)
+    # Base types the result of a reduction after `init`, and `FastMath` operators have no dual method. New names in
+    # another function: reassigning `op` or `nt` here would make them unstable
+    bc === nothing || return _reduce_batch_duals(
+        Val(B), _plain_op(op), bc, _batch_dual_init(Val(B), nt))
     y, d1 = _jvp_mapreduce(f, _lane(df, 1), op, x, _lane(dx, 1), nt)
     d1 === nothing && return (y, nothing)
     rest = ntuple(
@@ -53,23 +62,17 @@ end
     _bdual_deriv(t[1], b), _bdual_deriv(t[2], b))
 
 @inline function _jvp_extrema_batch(::Val{B}, f, df, x, dx, nt::NamedTuple) where {B}
-    if df === nothing && !is_gpu_array(x) && !_has_batch_host_array(dx)
-        mask = _tangent_mask((dx,))
-        k = _batch_dual_kernel(Val(B), f, mask)
-        bops = _batch_bc_operands(Val(B), (dx,))
-        T = Base.promote_op(k, _bc_eltype(x), map(_bc_eltype, bops)...)
-        if T <: _BatchDualResult && T !== Union{}
-            bc = Base.Broadcast.instantiate(Base.Broadcast.broadcasted(k, x, bops...))
-            if haskey(nt, :dims) && !(nt.dims isa Colon)
-                rs = extrema(Base.Broadcast.materialize(bc); nt...)
-                y = map(_bextrema_val, rs)
-                dys = ntuple(b -> map(e -> _bextrema_deriv(e, b), rs), Val(B))
-                return (y, TangentBatch(dys))
-            end
-            r = extrema(bc; nt...)
-            return (_bextrema_val(r),
-                TangentBatch(ntuple(b -> _bextrema_deriv(r, b), Val(B))))
+    bc = _batch_reduction_bc(Val(B), f, df, x, dx)
+    if bc !== nothing
+        if haskey(nt, :dims) && !(nt.dims isa Colon)
+            rs = extrema(Base.Broadcast.materialize(bc); nt...)
+            y = map(_bextrema_val, rs)
+            dys = ntuple(b -> map(e -> _bextrema_deriv(e, b), rs), Val(B))
+            return (y, TangentBatch(dys))
         end
+        r = extrema(bc; nt...)
+        return (_bextrema_val(r),
+            TangentBatch(ntuple(b -> _bextrema_deriv(r, b), Val(B))))
     end
     y, d1 = _jvp_extrema(f, _lane(df, 1), x, _lane(dx, 1), nt)
     d1 === nothing && return (y, nothing)

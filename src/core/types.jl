@@ -198,16 +198,18 @@ struct IRDiffConfig
     restore_inputs::Bool
     # `Union` of the signatures of the calls whose rule of ChainRules is not used (`modifying_rules.jl`)
     ignored_rules::TypeRef
+    # Types of the variables that Julia keeps in a `Core.Box`, as a `NamedTuple` type, or `Union{}` (`boxes.jl`)
+    boxes::TypeRef
 end
 
 # The configuration `c` with other values for the fields that a compilation changes
 function _derived_config(c::IRDiffConfig; numbers::TypeRef = c.numbers,
         aliased::Bool = c.aliased, discard_result::Bool = c.discard_result,
         width::Int = c.width, restore_inputs::Bool = c.restore_inputs,
-        ignored_rules::TypeRef = c.ignored_rules)
+        ignored_rules::TypeRef = c.ignored_rules, boxes::TypeRef = c.boxes)
     return IRDiffConfig(c.checkpointing, c.chainrules_fallback, c.verify_ir, c.forward,
         numbers, aliased, discard_result, width, c.enzyme_rules, c.chainrules_warn,
-        restore_inputs, ignored_rules)
+        restore_inputs, ignored_rules, boxes)
 end
 _with_numbers(c::IRDiffConfig, numbers::TypeRef) = _derived_config(c; numbers)
 function _child_config(c::IRDiffConfig, aliased::Bool, restore::Bool)
@@ -233,7 +235,7 @@ function IRDiffConfig(;
 )
     IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, forward,
         TypeRef(Union{}), false, false, width, enzyme_rules, chainrules_warn, false,
-        TypeRef(Union{}))
+        TypeRef(Union{}), TypeRef(Union{}))
 end
 
 function IRDiffConfig(backend::AutoIRDiff)

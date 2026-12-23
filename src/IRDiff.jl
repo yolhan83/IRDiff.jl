@@ -43,6 +43,7 @@ include("core/cache.jl")
 # Access to the compiler of Julia, and preparation of the code to differentiate
 include("compiler/compiler_compat.jl")
 include("compiler/interpreter.jl")
+include("compiler/boxes.jl")
 include("compiler/early_returns.jl")
 include("compiler/array_loops.jl")
 
@@ -122,6 +123,7 @@ include("rules/batch/linear_algebra.jl")
 include("rules/batch/bridges.jl")
 
 # Functions replaced by loops, and rules shared by both modes
+include("rules/broadcast_once.jl")
 include("rules/vector_changes.jl")
 include("rules/loops.jl")
 include("rules/factorization_rules.jl")

@@ -89,7 +89,7 @@ struct _ValueAndTangent{Y,D}
     deriv::D
 end
 @inline _dual_val(r::_ValueAndTangent) = r.val
-@inline _dual_deriv(r::_ValueAndTangent) = r.deriv
+@inline _dual_deriv(r::_ValueAndTangent) = to_component(r.val, r.deriv)
 
 @inline (k::_DualKernel{F,Mask})(vals::Vararg{Any,M}) where {F,Mask,M} = _apply_kernel(
     k, _kernel_primals(Val(Mask), vals), _kernel_tangents(Val(Mask), vals))

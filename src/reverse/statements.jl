@@ -48,7 +48,14 @@ end
 emit_pop!(s::_PassStmt, slot::Int, T::TypeRef) = emit_pop!(s.b, s.block, slot, T)
 
 # The value and the shadow of an operand of the original code, in the code being emitted
-resolve_val(s::_PassStmt, a::Operand) = resolve_val(s.am, a)
+function resolve_val(s::_PassStmt, a::Operand)::Operand
+    x = resolve_val(s.am, a)
+    _raw(x) === nothing && _is_ref(a) || return x
+    # The tape does not record a value that its type gives, such as `:`
+    T = _orig_type(s, a)
+    return Base.issingletontype(T.type) ? Operand(QuoteNode((T.type::DataType).instance)) :
+           x
+end
 get_shadow(s::_PassStmt, a::Operand) = get_shadow(s.am, a)
 function _resolve_all(s::_PassStmt, args::Vector{Operand})::Vector{Operand}
     return Operand[resolve_val(s, a) for a in args]

@@ -86,6 +86,7 @@ struct _MemoryFlow
     world::UInt
     active::BitSet                            # arguments known to have a derivative, hence a shadow
     deep::Bool                                # also look for reads in the calls without effect
+    any_memory::Bool                          # also follow the memory that cannot hold a derivative, such as a counter
     values::Dict{_FlowKey,_Value}
     # For each object, by the path of the field (zero for an element, or an unknown field):
     stored::Dict{_Site,Dict{UInt,BitSet}}        # what the numbers stored there depend on
@@ -129,10 +130,13 @@ function _join!(s::_MemoryFlow, key::_FlowKey, v::_Value)
     return nothing
 end
 
+function _is_followed(s::_MemoryFlow, T::TypeRef)::Bool
+    return _is_memory_arg(T) || _holds_indices(T) || s.any_memory && _holds_memory(T)
+end
 function _global_value(s::_MemoryFlow, c::Constant)
     v = _Value()
     T = TypeRef(Core.Typeof(c.value))
-    _is_memory_arg(T) || _holds_indices(T) || return v
+    _is_followed(s, T) || return v
     id = UInt(objectid(c.value))
     s.objects[id] = c
     push!(v.sites, _Site(_SITE_GLOBAL, id, 0))
@@ -147,7 +151,7 @@ function _value(s::_MemoryFlow, o::Operand)::_Value
         v = _Value()
         T = _orig_type(o, s.arg_types, s.index.types)
         _carries_derivative(T) && push!(v.deps, _id(o))
-        (_is_memory_arg(T) || _holds_indices(T)) &&
+        _is_followed(s, T) &&
             push!(v.sites, _Site(_SITE_ARG, _id(o) % UInt, 0))
         s.values[key] = v
         return v
@@ -463,7 +467,9 @@ function _reading_call!(s::_MemoryFlow, out::_Value, id::Int, args::Vector{Opera
     return nothing
 end
 
-function _is_effect_free_call(types::TypeList, world::UInt)::Bool
+function _is_effect_free_call(types::TypeList, config::IRDiffConfig, world::UInt)::Bool
+    # As in `_call_params`
+    config.boxes.type === Union{} || return false
     key = _Key((_raw_types(types)..., world))
     known = lock(() -> get(_EFFECT_FREE_CALLS, key, nothing), _PLAN_CACHE_LOCK)
     known === nothing || return known
@@ -495,7 +501,7 @@ end
 
 function _called_function!(s::_MemoryFlow, out::_Value, id::Int, T::TypeRef,
         callees::Vector{Operand}, types::TypeList)
-    if !s.deep && !_holds_memory(T) && _is_effect_free_call(types, s.world)
+    if !s.deep && !_holds_memory(T) && _is_effect_free_call(types, s.config, s.world)
         return _reading_call!(s, out, id, callees)
     end
     values = _Value[_value(s, a) for a in callees]
@@ -516,7 +522,8 @@ function _called_function!(s::_MemoryFlow, out::_Value, id::Int, T::TypeRef,
         push!(out.sites, _Site(_SITE_LOCAL, id % UInt, 0))
         return nothing
     end
-    sub = _memory_summary(TypeRef(Tuple{_raw_types(types)...}), s.config, s.world)
+    sub = _memory_summary(
+        TypeRef(Tuple{_raw_types(types)...}), s.config, s.world, s.any_memory)
     merge!(s.objects, sub.objects)
     deps_of = BitSet[_all_deps(s, v) for v in values]
     function direct_sites(x::_Site)
@@ -744,32 +751,17 @@ function _constant_edges!(out::Vector{Tuple{Operand,_FlowKey}}, index::_Analysis
         add!(Operand(y.values[k]), _FlowKey(_ssa_key(id), k))
     end
     for (id, cs) in index.loops
-        for c in cs
-            add!(Operand(init_value(c)), _FlowKey(_barg_key(body_arg(c).id), 0))
-        end
-        for t in cs.terminators
-            if t isa BreakOp
-                for k in eachindex(t.values)
-                    add!(Operand(t.values[k]), _FlowKey(_ssa_key(id), k))
-                end
-            elseif t isa ContinueOp || t isa YieldOp
-                for k in 1:min(length(cs), length(t.values))
-                    add!(Operand(term_value(cs[k], t)),
-                        _FlowKey(_barg_key(body_arg(cs[k]).id), 0))
-                end
-            elseif t isa ConditionOp
-                for k in eachindex(t.args)
-                    add!(Operand(t.args[k]), _FlowKey(_ssa_key(id), k))
-                end
-            end
-        end
+        op = _statement(IRStructurizer.def(index.defs, SSAValue(id))::Instruction)
+        _loop_edges(add!, id, op::Union{ForOp,WhileOp,LoopOp}, cs)
     end
     return out
 end
 
 function _memory_flow(entry::Block, index::_AnalysisIndex, arg_types::TypeList,
-        config::IRDiffConfig, world::UInt, deep::Bool, active::BitSet = BitSet())::_MemorySummary
-    s = _MemoryFlow(index, arg_types, config, world, active, deep, Dict{_FlowKey,_Value}(),
+        config::IRDiffConfig, world::UInt, deep::Bool, active::BitSet = BitSet(),
+        any_memory::Bool = false)::_MemorySummary
+    s = _MemoryFlow(
+        index, arg_types, config, world, active, deep, any_memory, Dict{_FlowKey,_Value}(),
         Dict{_Site,Dict{UInt,BitSet}}(), Dict{_Site,Dict{UInt,Set{_Site}}}(), Set{_Site}(),
         Dict{UInt,Constant}(), _MemoryAccess[],
         Int[], Tuple{Int,Int}[], Dict{_Site,Set{UInt}}(), Ref(true), Ref(false), Ref(0),
@@ -825,10 +817,11 @@ function _edge!(s::_MemoryFlow, v::_Value, key::_FlowKey)
 end
 
 # When its code cannot be read, a function may read and write all that it receives.
-function _unknown_summary(types::TypeList)
+function _unknown_summary(types::TypeList, any_memory::Bool)
     every = BitSet(eachindex(types))
     sites = Set{_Site}(_Site(_SITE_ARG, k % UInt, 0)
-    for k in eachindex(types) if _is_memory_arg(types[k]))
+    for k in eachindex(types)
+    if _is_memory_arg(types[k]) || any_memory && _holds_memory(types[k]))
     accesses = _MemoryAccess[_MemoryAccess(
                                  write, 0, x, copy(every), write ? sites : Set{_Site}(),
                                  0, Int[], Tuple{Int,Int}[],
@@ -859,29 +852,43 @@ function _for_callers!(summary::_MemorySummary)::_MemorySummary
     return summary
 end
 
-function _memory_summary(tt::TypeRef, config::IRDiffConfig, world::UInt)::_MemorySummary
-    key = _Key((tt.type, world, config))
+function _memory_summary(tt::TypeRef, config::IRDiffConfig, world::UInt,
+        any_memory::Bool = false)::_MemorySummary
+    key = _Key((tt.type, world, config, any_memory))
     cached = lock(() -> get(_MEMORY_SUMMARIES, key, nothing), _PLAN_CACHE_LOCK)
     cached === nothing || return cached
     types = _params_from(tt.type, 1)
     in_progress = get!(() -> _Key[], task_local_storage(), :IRDiff_summaries)::Vector{_Key}
-    key in in_progress && return _unknown_summary(types)
+    key in in_progress && return _unknown_summary(types, any_memory)
     push!(in_progress, key)
     summary = try
         _, sci, _ = capture_structured_ir_by_type(tt.type, config; world)
         arg_types = _map_types(widen_type, sci.argtypes)
-        rewrite_calls!(sci, arg_types, TypeRef(config.numbers.type), config.verify_ir)
+        rewrite_calls!(sci, arg_types, config)
         _for_callers!(_memory_flow(
-            sci.entry, _analysis_index(sci), arg_types, config, world, true))
+            sci.entry, _analysis_index(sci), arg_types, config, world, true, BitSet(), any_memory))
     catch
         _rethrow_interrupt()
-        _unknown_summary(types)
+        _unknown_summary(types, any_memory)
     finally
         pop!(in_progress)
     end
     lock(() -> (_MEMORY_SUMMARIES[key] = summary), _PLAN_CACHE_LOCK)
     return summary
 end
+
+# Whether a call may modify memory that exists before it, of any kind: a counter, the state of a random generator...
+#
+# `rewrite_calls!` asks for it, and the summary of a function rewrites its calls: the method is not known to inference, which
+# gives up on such a recursion.
+function _modifies_memory(tt::TypeRef, config::IRDiffConfig, world::UInt)::Bool
+    return invoke(_modifies_memory_entry, _MODIFIES_METHOD[], tt, config, world)::Bool
+end
+function _modifies_memory_entry(tt::TypeRef, config::IRDiffConfig, world::UInt)::Bool
+    return any(a -> a.write && a.site.kind != _SITE_LOCAL,
+        _memory_summary(tt, config, world, true).accesses)
+end
+const _MODIFIES_METHOD = Ref(only(methods(_modifies_memory_entry)))
 
 # Whether two objects of the program share memory. Too many objects to visit: they may.
 function _share_memory(a::Constant, b::Constant)::Bool

@@ -84,6 +84,16 @@ end
 @inline _restore_field!(s, field, saved::Some) = (
 Core.setfield!(s, field, something(saved)); nothing)
 
+@inline _define_field!(ds, field, val) = (Core.setfield!(ds, field, _zero_component(val)); nothing)
+# The cotangent of the number that was stored in the field
+@inline function _take_field!(ds, field)
+    dv = Core.getfield(ds, field)
+    Core.setfield!(ds, field, _zero_component(dv))
+    return dv
+end
+@inline _zero_component(v) = _zero_field(v, IdDict{Any,Any}())
+@inline _zero_component(v::Number) = is_inactive_type(typeof(v)) ? v : zero(v)
+
 # Type of the values that the field `fld` of a `T` may hold
 function _stored_field_type(T::TypeRef, fld::Operand)::TypeRef
     T = TypeRef(widen_type(T.type))
@@ -97,6 +107,14 @@ function _stored_field_type(T::TypeRef, fld::Operand)::TypeRef
             return TypeRef(fieldtype(T.type, name.value::Int))
     end
     return TypeRef(Any)
+end
+
+# Whether the field may be undefined, or hold values of several types: `Core.Box`, which Julia makes for a variable that a
+# closure assigns, is such an object
+function _is_open_field(S::TypeRef, fld::Operand)::Bool
+    S = TypeRef(widen_type(S.type))
+    S.type isa DataType && ismutabletype(S.type) && !(S.type <: Array) || return false
+    return !isbitstype(_stored_field_type(S, fld).type)
 end
 
 # Whether `setfield!(::S, fld, ::T)` stores a reference to memory that has a shadow. The shadow of the object must

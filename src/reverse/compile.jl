@@ -38,7 +38,7 @@ function _capture_reverse(tt::TypeRef, config::IRDiffConfig, world::UInt,
             R = TypeRef(infer_return_type(fn, argtypes.type, world))
             mi = resolve_method_instance(tt.type, world)
             _track_code_instance!(mi, IRDiffInterpreter(config; world = world))
-            return mi, _single_call_sci(fn, tt, R), TypeRef(widen_type(R.type))
+            return mi, _single_call_sci(fn, tt, R), TypeRef(widen_type(R.type)), config
         elseif _is_dict_call(fn, F, arg_ts)
             R = TypeRef(infer_return_type(fn, argtypes.type, world))
             wR = TypeRef(widen_type(R.type))
@@ -46,12 +46,11 @@ function _capture_reverse(tt::TypeRef, config::IRDiffConfig, world::UInt,
             if _rewritten_dict_call(fn, _operands(dummy_args), arg_ts, wR) !== nothing
                 mi = resolve_method_instance(tt.type, world)
                 _track_code_instance!(mi, IRDiffInterpreter(config; world = world))
-                return mi, _single_call_sci(fn, tt, R), wR
+                return mi, _single_call_sci(fn, tt, R), wR, config
             end
         end
     end
-    return capture_structured_ir_by_type(
-        tt.type, config; world, f, argtypes = argtypes.type)
+    return _capture_with_boxes(tt.type, config, world, f, argtypes.type)
 end
 
 function _array_reduction(call::CallParts, key::IRKey)::Bool
@@ -92,7 +91,7 @@ function _fold_array_reduction(sci::StructuredIRCode, config::IRDiffConfig, worl
     target isa Core.CodeInstance && !(target.def isa MethodInstance) && return sci
     mi = target isa Core.CodeInstance ? (target.def::MethodInstance) : target
     mi isa MethodInstance && mi.specTypes === tt.type || return sci
-    captured, child, result = _capture_reverse(tt, config, world, producer.fn, args)
+    captured, child, result, _ = _capture_reverse(tt, config, world, producer.fn, args)
     captured === mi && result.type === array.type || return sci
     length(child.argtypes) == length(sci.argtypes) || return sci
     ret = terminator(child.entry)
@@ -129,14 +128,15 @@ function compile_ad_plan_by_type(
     discard = config.discard_result
     config = _with_discarded_result(config, false)
     config = _without_own_rule(f, TypeRef(argtypes), config, world)
-    mi, sci, ret_type = _capture_reverse(TypeRef(tt), config, world, f, TypeRef(argtypes))
+    mi, sci, ret_type, config = _capture_reverse(
+        TypeRef(tt), config, world, f, TypeRef(argtypes))
     discard || (sci = _fold_array_reduction(sci, config, world))
     if discard && sci.entry.terminator isa ReturnNode
         sci.entry.terminator = ReturnNode(nothing)
         ret_type = TypeRef(Nothing)
     end
     arg_types = _map_types(widen_type, sci.argtypes)
-    rewrite_calls!(sci, arg_types, TypeRef(config.numbers.type), config.verify_ir)
+    rewrite_calls!(sci, arg_types, config)
     # Reverse over forward already has a differentiated carry layout.
     if isempty(arg_types) || !(arg_types[1].type <: _ForwardClosure)
         _capture_invariant_args!(sci, config.verify_ir)

@@ -118,8 +118,10 @@ end
     push!(a, Expr(:call, identity, 1), Int)
     b.terminator = Core.ReturnNode(Core.SSAValue(2))
     @test_throws "used but not defined" D.lower_to_ir(sci)
-    @test D._rewrite_forward_calls!(sci, D.TypeList(), false) === sci
-    @test_throws "used but not defined" D._rewrite_forward_calls!(sci, D.TypeList(), true)
+    @test D._rewrite_forward_calls!(
+        sci, D.TypeList(), D.IRDiffConfig(verify_ir = false)) === sci
+    @test_throws "used but not defined" D._rewrite_forward_calls!(
+        sci, D.TypeList(), D.IRDiffConfig())
     b.terminator = S.YieldOp(Any[])
     push!(b, 2, Expr(:call, identity, 2), Int, UInt32(0))
     @test_throws "defined in multiple blocks" D._verify_structured_ir(sci)

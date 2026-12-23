@@ -15,6 +15,14 @@ function _is_sum_over_arrays(F::TypeRef, T::TypeRef)::Bool
     return R.type isa DataType && R.type <: Number && Base.isconcretetype(R.type)
 end
 
+# `sum(f, x)` where `f` gives arrays: the rules only add numbers
+function _adds_arrays(F::TypeRef, T::TypeRef)::Bool
+    T.type isa DataType && T.type <: AbstractArray && _is_mapreduce_redirectable(T) &&
+        Base.isconcretetype(F.type) || return false
+    R = TypeRef(_return_type(Tuple{F.type,_eltype(T.type)}))
+    return R.type isa DataType && R.type <: AbstractArray
+end
+
 # Ranges indexed from 1; those of other packages may have other axes
 const _PlainRange = Union{UnitRange{Int},Base.OneTo{Int}}
 
@@ -42,19 +50,159 @@ function _is_active_ref(@nospecialize(T))
 end
 
 # Whether a broadcast applies a function that has a derivative of its own
-function _has_active_function(T::TypeRef)::Bool
+#
+# `boxes`: the types found for the variables kept in a `Core.Box` (`boxes.jl`)
+function _has_active_function(T::TypeRef, boxes::TypeRef = TypeRef(Union{}))::Bool
     T.type isa DataType && T.type <: Base.Broadcast.Broadcasted &&
         length(_params(T.type)) == 4 ||
         return false
     ps = _params(T.type)
     F, A = TypeRef(ps[3]), TypeRef(ps[4])
-    _is_active_function(F) && return true
+    _is_active_function(F) && !_has_inactive_boxes(F, boxes) && return true
     # `getindex.(Ref(x), 1:n)`: each call takes a whole array
     A.type isa DataType && any(_is_active_ref, _params(A.type)) && return true
     # The rules for broadcasts only know arrays of numbers
     A.type isa DataType && any(_holds_objects, _type_params(A)) && return true
-    return A.type isa DataType && any(_has_active_function, _type_params(A))
+    return A.type isa DataType && any(
+        a -> _has_active_function(a, boxes), _type_params(A))
 end
+
+# Whether the elements of a broadcast may differ when they are computed again: its functions write into memory (a counter
+# kept in a `Ref`, `rand`), or read memory that is not in their arguments, such as a global array. The rules for broadcasts
+# call the functions again in the reverse pass; a loop calls them once.
+function _changes_when_repeated(T::TypeRef)::Bool
+    T.type isa DataType && T.type <: Base.Broadcast.Broadcasted || return false
+    I = if T.type <: Base.Broadcast.Broadcasted{Base.Broadcast.Style{Tuple}}
+        TypeRef(Int)
+    elseif _is_array_broadcast(T)
+        TypeRef(CartesianIndex{_style_dims(T)})
+    else
+        return false
+    end
+    return _has_state(
+        FuncRef(Base.Broadcast._broadcast_getindex), TypeRef(Tuple{T.type,I.type}))
+end
+function _has_state(f::FuncRef, tt::TypeRef)::Bool
+    effects = try
+        Base.infer_effects(f.f, tt.type)::CC.Effects
+    catch
+        _rethrow_interrupt()
+        return true
+    end
+    return !(CC.is_effect_free(effects) && (CC.is_inaccessiblememonly(effects) ||
+              CC.is_inaccessiblemem_or_argmemonly(effects)))
+end
+# The arrays of other styles are not read one element at a time: only the functions count
+_call_element(f::F, xs::Vararg{Any,N}) where {F,N} = f(xs...)
+function _elements_change(T::TypeRef)::Bool
+    work = TypeList((T.type,))
+    while !isempty(work)
+        ps = _params(pop!(work).type)
+        length(ps) == 4 || return false
+        F, A = TypeRef(ps[3]), TypeRef(ps[4])
+        A.type isa DataType && A.type <: Tuple || return false
+        args = _type_params(A)
+        for a in args
+            a.type isa DataType && a.type <: Base.Broadcast.Broadcasted &&
+                push!(work, a.type)
+        end
+        elements = _map_types(a -> _broadcast_eltype(a).type, args)
+        any(E -> E.type === Any, elements) && return false
+        _has_state(
+            FuncRef(_call_element), TypeRef(Tuple{F.type,_raw_types(elements)...})) &&
+            return true
+    end
+    return false
+end
+# A broadcast over arrays that `_broadcast_once` must run, when it gives numbers
+function _runs_once(T::TypeRef, boxes::TypeRef = TypeRef(Union{}),
+        E::TypeRef = _broadcast_eltype(T))::Bool
+    T.type isa DataType &&
+        T.type <: Base.Broadcast.Broadcasted{<:Base.Broadcast.AbstractArrayStyle} &&
+        !_has_active_function(T, boxes) || return false
+    is_dense = _is_array_broadcast(T)
+    is_dense && _style_dims(T) == 0 && return false
+    return Base.isconcretetype(E.type) &&
+           E.type <: Union{AbstractFloat,Complex{<:AbstractFloat}} &&
+           (is_dense ? _changes_when_repeated(T) : _elements_change(T))
+end
+# When Julia does not know the type of the elements, as with a boxed variable, it computes all of them, in the order of a full
+# matrix, and gives such a matrix. `Diagonal` has a method of its own.
+function _computes_all(B::TypeRef)::Bool
+    return B.type <: _StructuredBroadcast &&
+           !(B.type <:
+             Base.Broadcast.Broadcasted{LinearAlgebra.StructuredMatrixStyle{Diagonal}}) &&
+           !Base.isconcretetype(_broadcast_eltype(B).type)
+end
+# Whether the arrays of a package, or the matrices of LinearAlgebra and SparseArrays, have a loop of their own for this
+# broadcast, which may skip elements or compute one more to know whether zero gives zero. When their size is in their type
+# (StaticArrays), the loop goes through all the elements.
+function _has_own_loop(f::FuncRef, types::TypeList, B::TypeRef)::Bool
+    _method_module(
+        TypeRef(Tuple{Core.Typeof(f.f),_raw_types(types)...}), Base.Broadcast) ===
+    Base.Broadcast &&
+        return false
+    return !_has_static_axes(B)
+end
+_has_static_axes(T::TypeRef)::Bool = Base.issingletontype(infer_return_type(
+    FuncRef(axes), Tuple{T.type}))
+# Module of the method that Julia calls, `default` when there is not a single one
+function _method_module(tt::TypeRef, default::Module)::Module
+    m = Base._which(tt.type; world = get_world_counter(), raise = false)
+    return m === nothing ? default : ((m::Core.MethodMatch).method::Method).module
+end
+# Whether a function of the broadcast modifies memory, such as a counter
+function _modifies_state(B::TypeRef, config::IRDiffConfig)::Bool
+    work = TypeList((B.type,))
+    while !isempty(work)
+        ps = _params(pop!(work).type)
+        length(ps) == 4 || continue
+        F, A = TypeRef(ps[3]), TypeRef(ps[4])
+        A.type isa DataType && A.type <: Tuple || continue
+        args = _type_params(A)
+        for a in args
+            a.type isa DataType && a.type <: Base.Broadcast.Broadcasted &&
+                push!(work, a.type)
+        end
+        fieldcount(F.type) == 0 && _is_library_type(F) && continue
+        elements = _map_types(a -> _broadcast_eltype(a).type, args)
+        _modifies_memory(
+            TypeRef(Tuple{F.type,_raw_types(elements)...}), config, get_world_counter()) &&
+            return true
+    end
+    return false
+end
+# A function with a derivative of its own is differentiated by a loop over all the elements. When it also counts its calls,
+# the loop must make the same ones as Julia.
+function _refuse_own_loop(B::TypeRef, A::TypeRef, config::IRDiffConfig)
+    _modifies_state(B, config) && _throw_counted_calls("this broadcast", A, config)
+    return nothing
+end
+function _throw_counted_calls(what::String, A::TypeRef, config::IRDiffConfig)
+    mode = config.forward ? "forward" : "reverse"
+    name = A.type isa DataType ? "a `$(nameof(A.type::DataType))`" :
+           "a matrix with a structure"
+    throw(ArgumentError("IRDiff $mode mode cannot differentiate $what over $name: its function modifies memory, such as \
+        a counter, and the number of times that Julia calls it depends on the type of the array. Use an `Array`, or a \
+        function that modifies nothing."))
+end
+function _has_inactive_boxes(F::TypeRef, boxes::TypeRef)::Bool
+    F.type isa DataType && F.type <: Function || return false
+    names, types = _field_symbols(F), _raw_field_types(F.type)
+    for i in eachindex(names)
+        V = types[i]
+        V.type === Core.Box && (V = _box_type(boxes, _box_key(_module_of(F), names[i])))
+        _activity(V.type) == ACT_CONST || return false
+    end
+    return true
+end
+# Of the argument of a broadcast
+function _broadcast_eltype(T::TypeRef)::TypeRef
+    E = TypeRef(infer_return_type(
+        FuncRef(Base.Broadcast._broadcast_getindex_eltype), Tuple{T.type}))
+    return TypeRef(Base.isType(E.type) ? _params(E.type)[1] : Any)
+end
+_style_dims(T::TypeRef) = _params(_params(T.type)[1])[1]::Int
 
 # Whether a broadcast over tuples, or its result, is made of numbers only, which the rule of broadcast needs. The elements
 # of a tuple may be anything, such as arrays: `sum.((x, y))`, `parent.((x',))`.
@@ -219,7 +367,8 @@ function _static_tuple_elements(block::Block, a::Operand)
 end
 
 function rewrite_calls!(
-        sci::StructuredIRCode, arg_types::TypeList, numbers::TypeRef, verify::Bool = true)
+        sci::StructuredIRCode, arg_types::TypeList, config::IRDiffConfig)
+    numbers, verify = TypeRef(config.numbers.type), config.verify_ir
     # Reverse over forward reuses the already differentiated structured body.
     differentiated = !isempty(arg_types) && arg_types[1].type <: _ForwardClosure
     _rewrite_splats!(sci, arg_types)
@@ -232,10 +381,35 @@ function rewrite_calls!(
         _rewrite_number_calls!(sci.entry, arg_types, ssa_types, numbers)
         verify && _verify_structured_ir(sci, differentiated)
     end
+    _narrow_results!(sci.entry, arg_types, ssa_types)
     _branch_on_memory!(sci.entry, arg_types, ssa_types)
-    _rewrite_calls!(sci.entry, arg_types, ssa_types, numbers)
+    _rewrite_calls!(sci.entry, arg_types, ssa_types, numbers, config)
     verify && _verify_structured_ir(sci, differentiated)
     return sci
+end
+
+# After `i = c ? (:) : 2`, Julia compiles a call `x[i]` for each type of `i`, and gives to both the type of the two results
+# together, a number or an array. Each one has a single type: a number has a cotangent, an array has a shadow.
+function _narrow_results!(block::Block, arg_types::TypeList, ssa_types::TypeMap)
+    for inst in collect(instructions(block))
+        stmt = _statement(inst)
+        if stmt isa ControlFlowOp
+            _walk_child_blocks(b -> _narrow_results!(b, arg_types, ssa_types), stmt)
+            continue
+        end
+        R = TypeRef(widen_type(_result_type(inst).type))
+        R.type isa Union && _holds_memory(R) || continue
+        call = _extract_call(stmt)
+        call.fn.f isa Union{Function,Type} && !(call.fn.f isa Core.Builtin) || continue
+        types = _map_types(
+            a -> widen_type(_orig_type(a, arg_types, ssa_types).type), call.args)
+        all(T -> Base.isconcretetype(T.type), types) || continue
+        N = TypeRef(widen_type(infer_return_type(call.fn, _tuple_type(types))))
+        N.type !== Union{} && N.type !== R.type && N.type <: R.type || continue
+        block.body[inst.ssa_idx] = NamedTuple{(:type,),Tuple{Any}}((N.type,))
+        ssa_types[inst.ssa_idx] = N.type
+    end
+    return nothing
 end
 
 # `ifelse(c, a, b)` returns one of the two objects: its shadow must be the shadow of this object, not a cotangent to
@@ -352,10 +526,27 @@ struct _CallSite
     args::Vector{Operand}
     types::TypeList             # of the arguments
     numbers::TypeRef            # type of the dual numbers, `Union{}` without them
+    config::IRDiffConfig
     arg_types::TypeList         # of the function being rewritten
     ssa_types::TypeMap
 end
 _nargs(c::_CallSite) = length(c.args)
+# The type that `f` gives, with those of the boxed variables, that Julia does not know
+function _inferred_type(c::_CallSite, f::FuncRef, argtypes::TypeRef)::TypeRef
+    c.config.boxes.type === Union{} &&
+        return TypeRef(widen_type(infer_return_type(f, argtypes.type)))
+    world = get_world_counter()
+    mi = resolve_method_instance(
+        Tuple{Core.Typeof(f.f),_params(argtypes.type)...}, world)
+    return TypeRef(widen_type(_infer_ir(IRDiffInterpreter(c.config; world), mi)[2].type))
+end
+# A broadcast over a matrix with a structure, by a closure that keeps in boxes numbers without derivative, such as a counter.
+# Julia does not infer the type of its elements, `E` is the one found with the types of the boxes.
+function _runs_once_with_boxes(B::TypeRef, E::TypeRef, c::_CallSite)::Bool
+    return c.config.boxes.type !== Union{} && !_is_array_broadcast(B) &&
+           _has_active_function(B) &&
+           _runs_once(B, c.config.boxes, E)
+end
 _result_type(c::_CallSite) = _result_type(c.inst)
 _call(f::F, c::_CallSite) where {F} = Expr(:call, f, _raws(c.args)...)
 
@@ -369,6 +560,54 @@ function _set_result_type!(c::_CallSite, T::TypeRef)
     c.block.body[c.inst.ssa_idx] = NamedTuple{(:type,),Tuple{Any}}((T.type,))
     c.ssa_types[c.inst.ssa_idx] = T.type
     return nothing
+end
+
+function _full_broadcast(c::_CallSite)::Expr
+    _set_result_type!(
+        c, _inferred_type(c, FuncRef(_broadcast_loop), TypeRef(Tuple{c.types[1].type})))
+    return _call(_broadcast_loop, c)
+end
+
+# The other functions that call a function on the elements of such an array
+#
+# `replaced`: in forward mode, whether the call is replaced by a loop. The rules run it once for each direction.
+function _check_counted_calls(c::_CallSite, replaced::Bool)
+    fn, n, types = c.fn, _nargs(c), c.types
+    over_dims = fn.f === Core.kwcall && n in (4, 5) &&
+                types[1].type <: NamedTuple{(:dims,)}
+    # Places of the function and of its first array, and whether only arrays with a reduction of their own matter
+    at, from, what, own = if over_dims
+        3, n, "a reduction over `dims`", replaced
+    elseif n >= 3 && fn.f === Base.map!
+        1, 3, "`map!`", replaced
+    elseif n >= 2 && fn.f === Base.map && !c.config.forward
+        1, 2, "`map`", true
+    elseif n == 2 && _among(fn.f, (Base.sum, Base.prod, Base.maximum, Base.minimum)) ||
+           n == 3 && fn.f === Base.mapreduce
+        1, n, "a reduction", true
+    else
+        return nothing
+    end
+    F, D = types[at], types[fn.f === Base.map! ? 2 : from]
+    D.type isa DataType && D.type <: AbstractArray{<:Number} && !_is_plain_array(D) &&
+        !is_gpu_array_type(D) || return nothing
+    F.type isa DataType && !(fieldcount(F.type) == 0 && _is_library_type(F)) ||
+        return nothing
+    arrays = types[from:n]
+    all(A -> A.type isa DataType && A.type <: AbstractArray, arrays) || return nothing
+    (!own || any(_has_own_reduction, arrays)) &&
+        _modifies_memory(TypeRef(Tuple{F.type,map(A -> _eltype(A.type), arrays)...}),
+            c.config, get_world_counter()) &&
+        _throw_counted_calls(what, D, c.config)
+    return nothing
+end
+# SparseArrays only calls the function on the elements that are stored
+function _has_own_reduction(A::TypeRef)::Bool
+    A.type isa DataType && A.type <: AbstractArray || return false
+    return _method_module(
+        TypeRef(Tuple{
+            typeof(Base._mapreducedim!),typeof(identity),typeof(+),AbstractArray,A.type}),
+        Base) !== Base
 end
 
 const _REWRITTEN = (_mapslices_body, Core._apply_iterate, \, /, LinearAlgebra.ldiv!,
@@ -486,15 +725,35 @@ function _rewritten(::typeof(Base.Broadcast.materialize!), c::_CallSite)
     D, B = c.types[1], c.types[2]
     _indexed_destination(D) && B.type <: Base.Broadcast.Broadcasted &&
         return _call(_indexed_broadcast!, c)
-    _has_active_function(B) || _has_struct_elements(B, c.numbers) || return nothing
+    !_is_plain_array(D) && _runs_once_with_boxes(B, TypeRef(_eltype(D.type)), c) &&
+        return _rewritten_store(c, _broadcast_once)
+    if !_has_active_function(B) && !_has_struct_elements(B, c.numbers)
+        # An immutable array has no shadow, where the rule would accumulate its derivative
+        of_values = _has_value_array(B) && !_type_contains_gpu(B)
+        !of_values && _runs_once(B) && return _rewritten_store(c, _broadcast_once)
+        return of_values || _changes_when_repeated(B) ?
+               _rewritten_store(c, _broadcast_loop) :
+               nothing
+    end
+    _has_active_function(B) && !_is_plain_array(D) && B.type isa DataType &&
+        B.type <: Base.Broadcast.Broadcasted &&
+        _has_own_loop(FuncRef(copyto!), c.types, B) &&
+        _refuse_own_loop(B, D, c.config)
     values = _broadcast_values!(c, 2, FuncRef(_broadcast_loop))
     store = _holds_objects(D) ? _store_loop! : Base.Broadcast.materialize!
     return Expr(:call, store, _raw(c.args[1]), _raw(values))
 end
+# `dest .= bc` in two steps: `compute(dest, bc)` gives the values, as many as `dest` has elements
+function _rewritten_store(c::_CallSite, compute::F) where {F}
+    R = _inferred_type(c, FuncRef(compute), TypeRef(Tuple{c.types[1].type,c.types[2].type}))
+    values = _insert_before!(c, Expr(:call, compute, _raws(c.args)...), R)
+    return Expr(:call, Base.Broadcast.materialize!, _raw(c.args[1]), _raw(values))
+end
 function _rewritten(::typeof(Base.mapreduce), c::_CallSite)
     _nargs(c) == 3 && _is_array_broadcast(c.types[3]) || return nothing
     B = c.types[3]
-    in_loop = _has_struct_elements(B, c.numbers) || _has_active_function(B)
+    in_loop = _has_struct_elements(B, c.numbers) || _has_active_function(B) ||
+              _changes_when_repeated(B)
     values = _broadcast_values!(
         c, 3, FuncRef(in_loop ? _broadcast_loop : Base.Broadcast.materialize))
     return Expr(
@@ -502,7 +761,7 @@ function _rewritten(::typeof(Base.mapreduce), c::_CallSite)
 end
 # The array of the values of the broadcast in argument `k`
 function _broadcast_values!(c::_CallSite, k::Int, fill::FuncRef)::Operand
-    R = TypeRef(widen_type(infer_return_type(fill, Tuple{c.types[k].type})))
+    R = _inferred_type(c, fill, TypeRef(Tuple{c.types[k].type}))
     return _insert_before!(c, Expr(:call, fill.f, _raw(c.args[k])), R)
 end
 
@@ -542,14 +801,57 @@ function _looped(::typeof(Base.Broadcast.materialize), c::_CallSite)
             Nothing,<:Any,<:Tuple{AbstractVector,AbstractVector}} &&
         _has_value_array(B) && !_type_contains_gpu(B) &&
         return _call(_value_vector_broadcast, c)
+    R = _result_type(c)
+    R.type <: AbstractArray && _runs_once_with_boxes(B, TypeRef(_eltype(R.type)), c) &&
+        return Expr(:call, _broadcast_once, nothing, _raw(c.args[1]))
+    if _has_active_function(B) && !_is_array_broadcast(B) && !_computes_all(B)
+        own = B.type <: _StructuredBroadcast ||
+              R.type <: AbstractArray &&
+              _has_own_loop(FuncRef(copy), TypeList((B.type,)), B)
+        own && _refuse_own_loop(B, R, c.config)
+    end
     in_loop = _has_active_function(B) || _has_struct_elements(B, c.numbers) ||
               B.type <: Base.Broadcast.Broadcasted{Base.Broadcast.Style{Tuple}} &&
               !(_has_only_numbers(B, c.numbers) &&
                 _has_only_numbers(_result_type(c), c.numbers))
-    return in_loop ? _call(_broadcast_loop, c) : nothing
+    _has_active_function(B) && _computes_all(B) && return _full_broadcast(c)
+    in_loop && return _call(_broadcast_loop, c)
+    # The code of immutable arrays is differentiated, and calls the functions once
+    _runs_once(B) && !_is_immutable_array_call(c.fn, TypeRef(_tuple_type(c.types))) &&
+        return Expr(:call, _broadcast_once, nothing, _raw(c.args[1]))
+    return _changes_when_repeated(B) ? _call(_broadcast_loop, c) : nothing
+end
+# `sum(f, A')` by such a function: Julia follows the order of the parent, the rules that of `A'`
+function _counted_reduction_of_parent(c::_CallSite)::Union{Nothing,Expr}
+    fn = c.fn
+    _nargs(c) == 2 && _among(fn.f, (Base.sum, Base.maximum, Base.minimum)) || return nothing
+    F, A = c.types[1], c.types[2]
+    A.type isa DataType && A.type <: _Permuted && !is_gpu_array_type(A) &&
+        F.type isa DataType && !(fieldcount(F.type) == 0 && _is_library_type(F)) &&
+        _modifies_memory(
+            TypeRef(Tuple{F.type,_eltype(A.type)}), c.config, get_world_counter()) ||
+        return nothing
+    op = fn.f === Base.sum ? Base.add_sum : fn.f === Base.maximum ? max : min
+    return Expr(:call, _irc_mapreduce, _raw(c.args[1]), op, _raw(c.args[2]))
+end
+# `sum(f, A; dims)` by a function that modifies memory, such as a counter
+function _counted_call(c::_CallSite)::Union{Nothing,Expr}
+    n, types = _nargs(c), c.types
+    n in (4, 5) && types[1].type <: NamedTuple{(:dims,)} &&
+        types[n].type <: AbstractArray{<:Number} || return nothing
+    F, A = types[3], types[n]
+    fieldcount(F.type) == 0 && _is_library_type(F) && return nothing
+    hasmethod(_counted_reduction, _tuple_type(types)) && !is_gpu_array_type(A) &&
+        !_has_static_axes(A) && !_has_own_reduction(A) &&
+        _modifies_memory(
+            TypeRef(Tuple{F.type,_eltype(A.type)}), c.config, get_world_counter()) ||
+        return nothing
+    return _call(_counted_reduction, c)
 end
 function _looped(::typeof(Core.kwcall), c::_CallSite)
     n, types = _nargs(c), c.types
+    counted = _counted_call(c)
+    counted === nothing || return counted
     n in (3, 4, 5) && _is_plain_array(types[n]) &&
         types[1].type <: Union{NamedTuple{(:dims,)},NamedTuple{(:init,)}} &&
         hasmethod(_reduce_loop, _tuple_type(types)) && return _call(_reduce_loop, c)
@@ -559,6 +861,9 @@ end
 # collections)
 function _looped_initial_mapreduce(
         args::Vector{Operand}, types::TypeList)::Union{Nothing,Expr}
+    length(args) == 4 && types[1].type <: NamedTuple{(:init,)} &&
+        types[2].type === typeof(Base.sum) && _adds_arrays(types[3], types[4]) &&
+        return Expr(:call, _irc_mapreduce_init, _raws(args[[1, 3]])..., +, _raw(args[4]))
     length(args) == 5 && types[1].type <: NamedTuple{(:init,)} &&
         types[2].type === typeof(Base.mapreduce) && _is_mapreduce_redirectable(types[5]) ||
         return nothing
@@ -574,14 +879,27 @@ function _looped(::typeof(Base.map!), c::_CallSite)
     return _nargs(c) >= 3 && is_gpu_array_type(c.types[2]) ? _call(_map_broadcast!, c) :
            nothing
 end
+# The rules for a GPU call `f` again in the reverse pass
+function _reduces_state(F::TypeRef, T::TypeRef)::Bool
+    return is_gpu_array_type(T) && !_is_active_function(F) &&
+           _has_state(FuncRef(_call_element), TypeRef(Tuple{F.type,_eltype(T.type)}))
+end
+function _sequential_sum(c::_CallSite)::Expr
+    return Expr(:call, _irc_mapreduce, _raw(c.args[1]), +, _raw(c.args[2]))
+end
 function _looped(::typeof(Base.sum), c::_CallSite)
     _nargs(c) == 2 || return nothing
     F, T = c.types[1], c.types[2]
+    _reduces_state(F, T) && return _call(_sum_of_values, c)
+    _adds_arrays(F, T) && return _sequential_sum(c)
     in_loop = _is_struct_array(T, c.numbers) ||
               T.type <: _PlainRange && _is_active_function(F) && _is_mapped_sum(F, T) ||
               _is_sum_over_arrays(F, T) ||
               _is_plain_array(T) && (_is_active_function(F) || _is_mapped_sum(F, T))
-    return in_loop ? _call(_sum_loop, c) : nothing
+    in_loop && return _call(_sum_loop, c)
+    # The function may write into what it captures, whatever it returns
+    return _is_active_function(F) && _is_mapreduce_redirectable(T) ? _sequential_sum(c) :
+           nothing
 end
 function _looped(::typeof(*), c::_CallSite)
     return _multiplies_structs(c) && c.types[1].type <: AbstractMatrix ?
@@ -596,6 +914,8 @@ function _multiplies_structs(c::_CallSite)::Bool
 end
 # See the note above `_is_mapreduce_redirectable`
 function _looped(::typeof(Base.mapreduce), c::_CallSite)
+    _nargs(c) == 3 && _reduces_state(c.types[1], c.types[3]) &&
+        return _call(_reduce_of_values, c)
     return _nargs(c) == 3 && _is_mapreduce_redirectable(c.types[3]) ?
            _call(_irc_mapreduce, c) : nothing
 end
@@ -608,6 +928,9 @@ function _rewritten_call(c::_CallSite)::Union{Nothing,Expr,Operand}
     new === nothing && (new = _rewritten_qr_call(fn, args, types))
     new === nothing && (new = _rewritten_float_part(fn, args, types))
     new === nothing || return new
+    _check_counted_calls(c, true)
+    counted = _counted_reduction_of_parent(c)
+    counted === nothing || return counted
     replaced = _with_function(_rewritten, fn, _REWRITTEN, nothing, c)
     replaced === nothing || return replaced
     if !isempty(args)
@@ -616,17 +939,19 @@ function _rewritten_call(c::_CallSite)::Union{Nothing,Expr,Operand}
         new === nothing || return new
     end
     _is_gpu_reduction(fn, c.types) && return _call(_gpu_reduce, c)
+    _is_new_gpu_array(fn, c.types) &&
+        return Expr(:call, _new_gpu_array, fn.f, _raws(args)...)
     _is_sort_call(fn, c.types) && return _call(_sort_loop, c)
     return _with_function(_looped, fn, _LOOPED, nothing, c)
 end
 
 function _rewrite_calls!(
-        block::Block, arg_types::TypeList, ssa_types::TypeMap, numbers::TypeRef)
+        block::Block, arg_types::TypeList, ssa_types::TypeMap, numbers::TypeRef, config::IRDiffConfig)
     for inst in collect(instructions(block))
         stmt = _statement(inst)
         if stmt isa ControlFlowOp
             _walk_child_blocks(
-                b -> _rewrite_calls!(b, arg_types, ssa_types, numbers), stmt)
+                b -> _rewrite_calls!(b, arg_types, ssa_types, numbers, config), stmt)
             continue
         end
         call = _extract_call(stmt)
@@ -646,7 +971,7 @@ function _rewrite_calls!(
         end
         types = _map_types(a -> _orig_type(a, arg_types, ssa_types).type, args)
         new = _rewritten_call(
-            _CallSite(block, inst, fn, args, types, numbers, arg_types, ssa_types))
+            _CallSite(block, inst, fn, args, types, numbers, config, arg_types, ssa_types))
         # An argument whose type is the one of a function
         new === nothing && _resolve_fn_obj(_raw(callee)).f === nothing &&
             (new = Expr(:call, fn.f, _raws(args)...))
@@ -691,7 +1016,8 @@ function _collect_broadcast_defs!(
         if f.f === Core.tuple || (stmt isa Expr && stmt.head === :new &&
             widen_type(inst[:type]) <: Base.Broadcast.Broadcasted)
             defs[inst.ssa_idx] = stmt
-        elseif !(f.f === Base.Broadcast.materialize || f.f === Base.Broadcast.materialize!)
+        elseif !_among(
+            f.f, (Base.Broadcast.materialize, Base.Broadcast.materialize!, _broadcast_once))
             for a in args
                 _raw(a) isa SSAValue && push!(roots, _id(a))
             end

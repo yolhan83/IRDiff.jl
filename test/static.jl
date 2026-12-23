@@ -208,7 +208,7 @@ const ALLOWED = mergewith(union,
         "compile_ad_plan_by_type" => "tt full_acts act_tup argtypes fwds_mc rev_mc",
         "get_or_compile_plan_by_type" => "tt full_acts argtypes cached plan",
         "compile_forward_plan" => "tt mask in_progress", "get_or_compile_forward_plan" => "tt mask in_progress cached plan",
-        "capture_structured_ir_by_type" => "tt argtypes e inferred", "_active_numbers" => "activities"),
+        "capture_structured_ir_by_type" => "tt argtypes", "_capture_with_boxes" => "tt argtypes e", "_active_numbers" => "activities"),
     # 4. Plans and closures: each has its own type, which is what makes the code that runs fast
     allowed("_CachedPlan" => "plan", "_store_plan!" => "plan",
         "store_plan!" => "plan", "lookup_plan" => "activities",

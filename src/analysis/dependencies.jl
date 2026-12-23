@@ -67,6 +67,36 @@ function _transfer!(index::_AnalysisIndex, id::Int, v::Operand, dst::_FlowKey,
     return nothing
 end
 
+# `add!(v, key)` for each value that the loop `id` passes to its next iteration, or gives as a result
+function _loop_edges(add!::F, id::Int, op::Union{ForOp,WhileOp,LoopOp},
+        cs::IRStructurizer.LoopCarries) where {F}
+    for (k, c) in enumerate(cs)
+        arg = body_arg(c)
+        add!(Operand(init_value(c)), _FlowKey(_barg_key(arg.id), 0))
+        op isa ForOp && add!(Operand(arg), _FlowKey(_ssa_key(id), k))
+    end
+    for t in cs.terminators
+        if t isa BreakOp
+            for k in eachindex(t.values)
+                add!(Operand(t.values[k]), _FlowKey(_ssa_key(id), k))
+            end
+        elseif t isa ContinueOp || t isa YieldOp
+            for k in 1:min(length(cs), length(t.values))
+                add!(Operand(term_value(cs[k], t)),
+                    _FlowKey(_barg_key(body_arg(cs[k]).id), 0))
+            end
+        elseif t isa ConditionOp
+            for k in eachindex(t.args)
+                v = Operand(t.args[k])
+                add!(v, _FlowKey(_ssa_key(id), k))
+                op isa WhileOp && k <= length(op.after.args) &&
+                    add!(v, _FlowKey(_barg_key(op.after.args[k].id), 0))
+            end
+        end
+    end
+    return nothing
+end
+
 # The owner of a continue or break is the loop, even inside a nested if.
 # Record each edge once, both as an instruction use and a field transfer.
 function _index_loop!(index::_AnalysisIndex, id::Int, op::Union{ForOp,WhileOp,LoopOp},
@@ -243,11 +273,12 @@ _yield_width(ys::Vector{YieldOp}) = maximum(y -> length(y.values), ys; init = 0)
 function _output_types(typ::TypeRef)
     typ.type isa DataType && typ.type <: Tuple ? _params_from(typ.type, 1) : TypeList()
 end
+function _broadcast_once end              # in `rules/broadcast_once.jl`
 # A call can retain an argument without writing it, or create a view whose
 # later uses matter. Keep the two guarantees distinct.
 const _READ_ONLY_CALLS = _functions([
     Base.:*, Base.:+, Base.:-, Base.:/, Base.:\, Base.inv, Base.copy, Base.sum, Base.prod,
-    Base.maximum, Base.minimum, Base.Broadcast.materialize,
+    Base.maximum, Base.minimum, Base.Broadcast.materialize, _broadcast_once,
     LinearAlgebra.dot, LinearAlgebra.norm, LinearAlgebra.tr, LinearAlgebra.det,
     LinearAlgebra.logdet
 ])
@@ -261,7 +292,7 @@ const _READONLY_ARRAY_OPS = _functions([
     Base.:*, Base.:+, Base.:-, Base.:\,
     LinearAlgebra.dot, LinearAlgebra.norm, LinearAlgebra.tr,
     LinearAlgebra.det, LinearAlgebra.logdet,
-    Base.Broadcast.broadcasted, Base.Broadcast.materialize
+    Base.Broadcast.broadcasted, Base.Broadcast.materialize, _broadcast_once
 ])
 
 function _mark_unsafe!(unsafe::Set{Int}, v::Operand)

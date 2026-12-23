@@ -286,10 +286,8 @@ end
         ("const 0.0", x -> 0.0, 0.0, 0.0),
         ("abs(x)", x -> abs(x), 1.0, 1.0),
         ("max(x,0)", x -> max(x, 0.0), 1.0, 1.0),
-        # dérivée de la branche prise après suppression de la passe RB : à x=1.0 la
-        # branche then (0.0 constant) est prise, donc g=0.0 — plus d'élimination RB qui
-        # lissait vers la branche else. La forme reste dans la carte pour vérifier que
-        # le plan statique et le plan dynamique donnent le même résultat (static ≡ dynamic).
+        # The derivative follows the branch taken: at x=1.0 the constant 0.0, so g=0.0. The static plan and the dynamic plan
+        # must give the same result.
         ("branched", x -> x == 1.0 ? 0.0 : 2.0 * (x - 1.0), 0.0, 0.0),
         ("x/x", x -> x / x, 1.0, 0.0),
         ("exp(x)", x -> exp(x), exp(1.0), exp(1.0))

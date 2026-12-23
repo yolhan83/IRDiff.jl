@@ -472,8 +472,104 @@ end
     return nothing
 end
 
-# Per-lane fallback for non-DefaultArrayStyle (GPU, StaticArrays, structured matrices) or non-`_BatchDual` kernels.
-# Primal `bc` is materialized ONCE; derivatives run via `_ScalarDual` GPU-safe kernels (zero scalar indexing).
+"""
+    _BatchPlanKernel{B,Mask}
+
+`f` evaluated by its own forward plan, for the functions that do not accept `_BatchDual` numbers: one call computes the
+value and the `B` derivatives. A call for each direction would repeat the effects of `f` (a counter, a sum kept in a
+`Ref`), and its value would hold other objects than its derivatives.
+"""
+struct _BatchPlanKernel{B,Mask,F,DF,C}
+    f::F
+    df::DF
+    closure::C
+end
+@inline function (k::_BatchPlanKernel{B,Mask})(vals::Vararg{Any,M}) where {B,Mask,M}
+    ds = map(_element_tangent_batch, _kernel_tangents(Val(Mask), vals))
+    y, dy = k.closure(k.f, _kernel_primals(Val(Mask), vals)..., k.df, ds...)
+    return _join_batch_dual(Val(B), y, dy)
+end
+# As `_join_dual`: numbers become dual numbers, that a reduction can combine
+@inline _join_batch_dual(w::Val{B}, y::Union{AbstractFloat,Complex{<:AbstractFloat}},
+dy::TangentBatch{B,<:Number}) where {B} = _mkbdual(w, y, dy.vals)
+@inline _join_batch_dual(::Val, y, ::Nothing) = y
+@inline _join_batch_dual(::Val, y, dy) = _ValueAndTangent(y, dy)
+@inline _split_batch_dual(::Val, r) = (r, nothing)
+@inline _split_batch_dual(::Val, r::_ValueAndTangent) = (r.val, r.deriv)
+@inline _split_batch_dual(w::Val, r::Union{_BatchDual,Complex{<:_BatchDual}}) = (
+    _bdual_val(r), TangentBatch(ntuple(b -> _bdual_deriv(r, b), w)))
+@inline _element_tangent_batch(::Nothing) = nothing
+@inline _element_tangent_batch(d::TangentBatch) = d
+@inline _element_tangent_batch(d::Tuple) = TangentBatch(d)
+@inline _bdual_val(r::_ValueAndTangent) = r.val
+@inline _bdual_deriv(r::_ValueAndTangent, b::Int) = to_component(r.val, _lane(r.deriv, b))
+
+Base.@constprop :aggressive @noinline function _batch_plan_kernel(::Val{B}, f::F, df::DF,
+        ::Val{Mask}, args::Tuple) where {B,F,DF,Mask}
+    tt = Tuple{Core.Typeof(f),map(_bc_eltype, args)...}
+    c = _forward_plan(
+        tt, (df !== nothing, Mask...), IRDiffConfig(forward = true, width = B)).closure
+    return _BatchPlanKernel{B,Mask,F,DF,typeof(c)}(f, df, c)
+end
+
+# The operands of a `_BatchPlanKernel`: those of a dual kernel, except that a `Ref` may hold anything
+@inline _batch_plan_operand(w::Val, d) = _batch_bc_operand(w, d)
+# Lazy: an `Adjoint` of tuples cannot be read
+@inline function _batch_plan_operand(
+        w::Val{B}, d::TangentBatch{B,T}) where {B,T<:AbstractArray}
+    isbitstype(T) || return _batch_bc_operand(w, d)
+    return Base.Broadcast.instantiate(Base.Broadcast.broadcasted(tuple, d.vals...))
+end
+@inline _batch_plan_operand(::Val{B}, d::TangentBatch{B,<:Base.RefValue}) where {B} = Ref(
+    TangentBatch(map(getindex, d.vals)))
+@inline _batch_plan_operands(::Val, ::Tuple{}) = ()
+@inline _batch_plan_operands(w::Val, t::Tuple{Nothing,Vararg}) = _batch_plan_operands(
+    w, Base.tail(t))
+@inline _batch_plan_operands(w::Val, t::Tuple) = (
+    _batch_plan_operand(w, t[1]), _batch_plan_operands(w, Base.tail(t))...)
+
+@inline _bc_f_tangent_batch(bc::_BC, d::StructTangent) = _bc_f_tangent(bc, d)
+@inline _bc_f_tangent_batch(::_BC, ::Nothing) = nothing
+@inline function _bc_f_tangent_batch(bc::_BC, d::TangentBatch)
+    dfs = map(di -> _bc_f_tangent(bc, di), d.vals)
+    return first(dfs) === nothing ? nothing : TangentBatch(dfs)
+end
+
+@inline function _batch_plan_bc(w::Val{B}, bc::_BC{S}, d) where {B,S}
+    dargs = _bc_args_tangent_batch(w, bc, d)
+    if _any_f_tangent_batch(bc, d)
+        # As in `_unfuse`
+        vals = map((a, da) -> _unfuse_arg_batch(w, a, da), bc.args, dargs)
+        node, ds = _BC{S}(bc.f, map(first, vals), bc.axes), map(last, vals)
+        df = to_tangent_or_nothing_batch(w, bc.f, _bc_f_tangent_batch(bc, d))
+    else
+        node, df, ds = _flatten(bc), nothing, _flat_tangents_batch(w, bc.args, dargs)
+    end
+    k = _batch_plan_kernel(w, node.f, df, _tangent_mask(ds), node.args)
+    return _BC{S}(k, (node.args..., _batch_plan_operands(w, ds)...), node.axes)
+end
+
+# Arrays stored in line, such as `SVector`: the directions of an element are a tuple, in an array of the same kind
+@inline function _jvp_materialize_inline_batch(w::Val{B}, bc::_BC{S}, d) where {B,S}
+    node, dargs = bc, _bc_args_tangent_batch(w, bc, d)
+    kbc = if _any_f_tangent_batch(bc, d)
+        _batch_plan_bc(w, bc, d)
+    else
+        node, ds = _flatten(bc), _flat_tangents_batch(w, bc.args, dargs)
+        ops = _batch_plan_operands(w, ds)
+        k = _batch_dual_kernel(w, node.f, _tangent_mask(ds))
+        T = Base.promote_op(k, map(_bc_eltype, node.args)..., map(_bc_eltype, ops)...)
+        T <: _BatchDualResult && T !== Union{} ?
+        _BC{S}(k, (node.args..., ops...), node.axes) : _batch_plan_bc(w, bc, d)
+    end
+    pairs = Base.Broadcast.materialize(kbc)
+    y = map(_bdual_val, pairs)
+    return (
+        y, TangentBatch(ntuple(b -> to_tangent(y, map(r -> _bdual_deriv(r, b), pairs)), w)))
+end
+
+# Per-lane fallback for the arrays without scalar indexing or with a structure of their own (GPU, structured matrices):
+# one broadcast for the value and one for each derivative.
 @inline function _jvp_materialize_lanes(::Val{B}, bc::_BC, d) where {B}
     y = Base.Broadcast.materialize(bc)
     dys = ntuple(Val(B)) do b
@@ -516,57 +612,102 @@ end
 @inline function _jvp_materialize_batch(
         ::Val{B}, bc::_BC{Base.Broadcast.Style{Tuple}}, d) where {B}
     d === nothing && return (Base.Broadcast.materialize(bc), nothing)
-    y, d1 = _jvp_materialize(bc, _lane(d, 1))
-    d1 === nothing && return (y, nothing)
-    rest = ntuple(i -> _jvp_materialize(bc, _lane(d, i + 1))[2], Val(B - 1))
-    return (y, _pack_batch(y, d1, rest))
+    res = _tuple_bc_eval_batch(Val(B), bc, d, _tuple_bc_val_len(bc))
+    y, dy = map(first, res), map(last, res)
+    return (y, _all_nothing(dy) ? nothing : to_tangent_batch(Val(B), y, dy))
 end
+# As `_tuple_bc_eval` for one direction: each element of the tuple has its own type
+@inline _tuple_bc_eval_batch(::Val, ::_BC, d, ::Val{0}) = ()
+@inline _tuple_bc_eval_batch(w::Val, bc::_BC, d, ::Val{N}) where {N} = (
+    _tuple_bc_eval_batch(w, bc, d, Val(N - 1))..., _jvp_tuple_bc_at_batch(w, bc, d, Val(N)))
+@inline function _jvp_tuple_bc_at_batch(w::Val{B}, bc::_BC, d, i::Val) where {B}
+    pairs = _jvp_tuple_args_at_batch(w, bc.args, _bc_args_tangent_batch(w, bc, d), i)
+    vals, dvals = map(first, pairs), map(last, pairs)
+    df = _bc_f_tangent_batch(bc, d)
+    df === nothing && _all_nothing(dvals) && return (bc.f(vals...), nothing)
+    return _jvp_tuple_call_batch(w, bc.f, df, vals, dvals)
+end
+@inline _jvp_tuple_args_at_batch(::Val, ::Tuple{}, ::Tuple{}, ::Val) = ()
+@inline _jvp_tuple_args_at_batch(w::Val, args::Tuple, dargs::Tuple, i::Val) = (
+    _jvp_tuple_arg_at_batch(w, args[1], dargs[1], i),
+    _jvp_tuple_args_at_batch(w, Base.tail(args), Base.tail(dargs), i)...)
+@inline _jvp_tuple_arg_at_batch(w::Val, a::_BC, da, i::Val) = _jvp_tuple_bc_at_batch(
+    w, a, da, i)
+@inline function _jvp_tuple_arg_at_batch(::Val{B}, a, da, i::Val) where {B}
+    v = first(_jvp_tuple_arg_at(a, nothing, i))
+    (da === nothing || _is_fwd_inactive(typeof(v))) && return (v, nothing)
+    return (
+        v, TangentBatch(ntuple(b -> last(_jvp_tuple_arg_at(a, _lane(da, b), i)), Val(B))))
+end
+@inline function _jvp_tuple_call_batch(
+        w::Val{B}, f::F, df, vals::Tuple, dvals::Tuple) where {B,F}
+    if df === nothing && !_any_host_array_val(vals...)
+        k = _batch_dual_kernel(w, f, _tangent_mask(dvals))
+        ops = map(_batch_tuple_operand, _drop_nothing(dvals))
+        T = Base.promote_op(k, map(Core.Typeof, vals)..., map(Core.Typeof, ops)...)
+        if T <: _BatchDualResult && T !== Union{}
+            return _split_batch_dual(w, k(vals..., ops...))
+        end
+    end
+    dfm = to_tangent_or_nothing_batch(w, f, df)
+    plan = _forward_plan(_tuple_call_tt(f, vals), _tuple_active_mask((dfm, dvals...)),
+        IRDiffConfig(forward = true, width = B))
+    return plan.closure(f, vals..., dfm, dvals...)
+end
+@inline _batch_tuple_operand(d::TangentBatch{<:Any,<:Number}) = d.vals
+@inline _batch_tuple_operand(d) = d
 
+@inline _inactive_values_batch(w::Val, bc::_BC, d) = _may_write_tangents(bc, _lane(d, 1)) ?
+                                                     _kernel_values(
+    _batch_plan_bc(w, bc, d), _bdual_val) : Base.Broadcast.materialize(bc)
 @inline function _jvp_materialize_batch(
         ::Val{B}, bc::_BC{Base.Broadcast.DefaultArrayStyle{0}}, d) where {B}
     d === nothing && return (Base.Broadcast.materialize(bc), nothing)
     R = Base.Broadcast.combine_eltypes(bc.f, bc.args)
-    if isconcretetype(R) && _is_fwd_inactive(R)
-        return (Base.Broadcast.materialize(bc), nothing)
-    end
-    kbc = _try_batch_dual_bc(Val(B), bc, d)
-    if kbc !== nothing
-        r = Base.Broadcast.instantiate(kbc)[CartesianIndex()]
-        return (_bdual_val(r), TangentBatch(ntuple(b -> _bdual_deriv(r, b), Val(B))))
-    end
-    y, d1 = _jvp_materialize(bc, _lane(d, 1))
-    d1 === nothing && return (y, nothing)
-    rest = ntuple(i -> _jvp_materialize(bc, _lane(d, i + 1))[2], Val(B - 1))
-    return (y, _pack_batch(y, d1, rest))
+    isconcretetype(R) && _is_fwd_inactive(R) &&
+        return (_inactive_values_batch(Val(B), bc, d), nothing)
+    r = Base.Broadcast.instantiate(_batch_kernel_bc(Val(B), bc, d))[CartesianIndex()]
+    return _split_batch_dual(Val(B), r)
+end
+
+@inline function _batch_kernel_bc(w::Val, bc::_BC, d)
+    kbc = _try_batch_dual_bc(w, bc, d)
+    return kbc === nothing ? _batch_plan_bc(w, bc, d) : kbc
+end
+# In a function: variables assigned twice would be boxed by the closures of `ntuple`
+@inline function _fill_batch(w::Val{B}, kbc::_BC, ::Type{R}) where {B,R}
+    ikbc = Base.Broadcast.instantiate(kbc)
+    y = similar(ikbc, R)
+    dys = ntuple(_ -> similar(ikbc, R), w)
+    _broadcast_loop_batch!(w, y, dys, ikbc)
+    return (y, TangentBatch(dys))
 end
 
 @inline function _jvp_materialize_batch(
         ::Val{B}, bc::_BC{Base.Broadcast.DefaultArrayStyle{N}}, d) where {B,N}
     d === nothing && return (Base.Broadcast.materialize(bc), nothing)
     R = Base.Broadcast.combine_eltypes(bc.f, bc.args)
-    if isconcretetype(R) && _is_fwd_inactive(R)
-        return (Base.Broadcast.materialize(bc), nothing)
-    end
+    isconcretetype(R) && _is_fwd_inactive(R) &&
+        return (_inactive_values_batch(Val(B), bc, d), nothing)
     if isconcretetype(R) && R <: Number
         bc, d = _limit_args_batch(Val(B), bc, d)
-        kbc = _try_batch_dual_bc(Val(B), bc, d)
-        if kbc !== nothing
-            ikbc = Base.Broadcast.instantiate(kbc)
-            y = similar(ikbc, R)
-            dys = ntuple(_ -> similar(ikbc, R), Val(B))
-            _broadcast_loop_batch!(Val(B), y, dys, ikbc)
-            return (y, TangentBatch(dys))
-        end
+        return _fill_batch(Val(B), _batch_kernel_bc(Val(B), bc, d), R)
     end
-    return _jvp_materialize_lanes(Val(B), bc, d)
+    kbc = _batch_plan_bc(Val(B), bc, d)
+    isconcretetype(R) && return _fill_batch(Val(B), kbc, R)
+    # The elements decide the type of the array
+    pairs = Base.Broadcast.materialize(kbc)
+    y = isempty(pairs) ? Base.Broadcast.materialize(bc) : _bdual_val.(pairs)
+    return (y, TangentBatch(ntuple(b -> to_tangent(y, _bdual_deriv.(pairs, b)), Val(B))))
 end
 
 @inline function _jvp_materialize_batch(::Val{B}, bc::_BC, d) where {B}
     d === nothing && return (Base.Broadcast.materialize(bc), nothing)
     R = Base.Broadcast.combine_eltypes(bc.f, bc.args)
-    if isconcretetype(R) && _is_fwd_inactive(R)
-        return (Base.Broadcast.materialize(bc), nothing)
-    end
+    isconcretetype(R) && _is_fwd_inactive(R) &&
+        return (_inactive_values_batch(Val(B), bc, d), nothing)
+    isbitstype(Base.promote_op(Base.Broadcast.materialize, typeof(bc))) &&
+        return _jvp_materialize_inline_batch(Val(B), bc, d)
     return _jvp_materialize_lanes(Val(B), bc, d)
 end
 
@@ -590,6 +731,7 @@ xs::Tuple{_BC}, dxs::Tuple) where {B} = _jvp_materialize_batch(Val(B), xs[1], dx
 end
 @inline _batch_kernel_nprimals(::_BatchDualKernel{B,F,Mask}) where {B,F,Mask} = Val(
     length(Mask))
+@inline _batch_kernel_nprimals(::_BatchPlanKernel{B,Mask}) where {B,Mask} = Val(length(Mask))
 @inline @generated function _unalias_batch_kbc_args(
         ::Val{B}, ::Val{M}, dest, ddest_vals::NTuple{B,Any}, args::A) where {B,M,A<:Tuple}
     N = fieldcount(A)
@@ -612,8 +754,10 @@ end
         return (dest, ddest)
     end
     if ddest === nothing
-        _is_fwd_inactive(typeof(dest)) &&
-            return (Base.Broadcast.materialize!(dest, bc), nothing)
+        _is_fwd_inactive(typeof(dest)) && return (
+            Base.Broadcast.materialize!(dest,
+                _may_write_tangents(bc, _lane(d, 1)) ?
+                _inactive_values_batch(Val(B), bc, d) : bc), nothing)
         # The derivative is computed apart, and must be zero
         dtmp = zero_tangent_batch(Val(B), dest)
         jvp_batch(Val(B), Base.Broadcast.materialize!, xs, (dtmp, d))
@@ -639,16 +783,12 @@ end
     if dest isa Array
         bc, d = _limit_args_batch(Val(B), bc, d)
     end
-    kbc = _try_batch_dual_bc(Val(B), bc, d)
-    if kbc !== nothing
-        args = _unalias_batch_kbc_args(
-            Val(B), _batch_kernel_nprimals(kbc.f), dest, ddest.vals, kbc.args)
-        ikbc = Base.Broadcast.instantiate(
-            _BC{Base.Broadcast.DefaultArrayStyle{ndims(dest)}}(kbc.f, args, axes(dest)))
-        _broadcast_loop_batch!(Val(B), dest, ddest.vals, ikbc)
-        return nothing
-    end
-    _run_broadcast_batch_lanes!(Val(B), dest, ddest, bc, d)
+    kbc = _batch_kernel_bc(Val(B), bc, d)
+    args = _unalias_batch_kbc_args(
+        Val(B), _batch_kernel_nprimals(kbc.f), dest, ddest.vals, kbc.args)
+    ikbc = Base.Broadcast.instantiate(
+        _BC{Base.Broadcast.DefaultArrayStyle{ndims(dest)}}(kbc.f, args, axes(dest)))
+    _broadcast_loop_batch!(Val(B), dest, ddest.vals, ikbc)
     return nothing
 end
 

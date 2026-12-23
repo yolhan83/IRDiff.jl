@@ -171,10 +171,34 @@ end
     return ((y, nothing), (dy, nothing))
 end
 
+# Whether the functions of a broadcast may write derivatives into memory: that which they capture, or that which they
+# receive as an element. Their result alone does not tell that they have none.
+@inline function _may_write_tangents(bc::_BC, d)
+    d === nothing && return false
+    return _bc_f_tangent(bc, d) !== nothing ||
+           _any_memory_element(bc.args, _bc_args_tangent(bc, d))
+end
+@inline _any_memory_element(::Tuple{}, ::Tuple{}) = false
+@inline _any_memory_element(args::Tuple, ds::Tuple) = _is_memory_element(args[1], ds[1]) ||
+                                                      _any_memory_element(
+    Base.tail(args), Base.tail(ds))
+@inline _is_memory_element(a, ::Nothing) = false
+@inline _is_memory_element(a, d) = !isbitstype(_bc_eltype(a))
+@inline _is_memory_element(a::_BC, d) = _may_write_tangents(a, d)
+@inline _is_memory_element(a::_BC, ::Nothing) = false
+
+# The values of a broadcast whose results have no derivative. The kernel runs once per element.
+@inline _kernel_values(kbc::_BC{Base.Broadcast.DefaultArrayStyle{0}}, value::V) where {V} = value(
+    Base.Broadcast.instantiate(kbc)[CartesianIndex()])
+@inline _kernel_values(kbc::_BC, value::V) where {V} = value.(Base.Broadcast.materialize(kbc))
+@inline _inactive_values(bc::_BC, d) = _may_write_tangents(bc, d) ?
+                                       _kernel_values(_kernel_broadcast(bc, d), _dual_val) :
+                                       Base.Broadcast.materialize(bc)
+
 @inline function _jvp_materialize(bc::_BC, d)
     R = Base.Broadcast.combine_eltypes(bc.f, bc.args)
     if isconcretetype(R) && _is_fwd_inactive(R)
-        return (Base.Broadcast.materialize(bc), nothing)
+        return (_inactive_values(bc, d), nothing)
     end
     lbc, ld = _limit_args(bc, d)
     kbc = _kernel_broadcast(lbc, ld)
@@ -332,8 +356,14 @@ end
         () -> _jvp_tuple_plan_call(xs[1], dxs[1], (), ()), xs[2], xs[3])
 end
 
-# Generic styles (GPU arrays, static arrays, tuples, structured matrices): two fused broadcasts
+# Generic styles: two fused broadcasts for GPU arrays and structured matrices, one for the arrays stored in line, such as
+# `SVector`
 @inline function _run_broadcast(bc::_BC, kbc::_BC, ::Type{R}) where {R}
+    if isbitstype(Base.promote_op(Base.Broadcast.materialize, typeof(bc)))
+        pairs = Base.Broadcast.materialize(kbc)
+        y = map(_dual_val, pairs)
+        return (y, to_tangent(y, map(_dual_deriv, pairs)))
+    end
     y = Base.Broadcast.materialize(bc)
     return (y, to_tangent(y, _broadcast_deriv(kbc)))
 end
@@ -346,12 +376,15 @@ end
     return (_dual_val(r), _dual_deriv(r))
 end
 
-# CPU arrays: value and derivative are computed in the same loop
+# CPU arrays: one call of the function computes the value and the derivative of an element. A second call would repeat
+# its effects.
 @inline function _run_broadcast(
         bc::_BC, kbc::_BC{Base.Broadcast.DefaultArrayStyle{N}}, ::Type{R}) where {N,R}
-    if !(isconcretetype(R) && R <: Number)
-        y = Base.Broadcast.materialize(bc)
-        return (y, to_tangent(y, _broadcast_deriv(kbc)))
+    if !isconcretetype(R)
+        # The elements decide the type of the array
+        pairs = Base.Broadcast.materialize(kbc)
+        y = isempty(pairs) ? Base.Broadcast.materialize(bc) : _dual_val.(pairs)
+        return (y, to_tangent(y, _dual_deriv.(pairs)))
     end
     y = similar(kbc, R)
     dy = similar(kbc, R)
@@ -379,8 +412,9 @@ end
         return (dest, ddest)
     end
     if ddest === nothing
-        _is_fwd_inactive(typeof(dest)) &&
-            return (Base.Broadcast.materialize!(dest, bc), nothing)
+        _is_fwd_inactive(typeof(dest)) && return (
+            Base.Broadcast.materialize!(
+                dest, _may_write_tangents(bc, d) ? _inactive_values(bc, d) : bc), nothing)
         # The derivative is computed apart, and must be zero
         dtmp = zero_component(dest)
         jvp(Base.Broadcast.materialize!, xs, (dtmp, d))

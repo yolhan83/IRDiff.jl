@@ -43,6 +43,13 @@ function _reaches_memory(T::TypeRef)
     widen_type(T.type) <: Ptr || _is_memory_arg(T) || _holds_indices(T)
 end
 
+# The function of the task that the statement creates
+function _task_function(
+        @nospecialize(stmt::Statement), args::Vector{Operand})::Union{Nothing,Operand}
+    _makes_task(stmt) || return nothing
+    return stmt isa Expr && stmt.head === :foreigncall ? Operand(stmt.args[6]) : args[1]
+end
+
 # Foreign calls that write only through their first argument, and those that write nothing
 const _FOREIGN_COPIES = (:memcpy, :memmove, :memset, :jl_genericmemory_copyto)
 const _FOREIGN_READS = (:jl_genericmemory_copy_slice, :memchr, :strlen, :memhash_seed,
@@ -114,6 +121,15 @@ function _collect_call_effects!(
             out.mutated_args[inst.ssa_idx] = args[1:1]
             continue
         end
+        # A new task runs its function: it modifies what this function modifies
+        run = _task_function(stmt, args)
+        if run !== nothing
+            T = _orig_type(run, arg_types, ssa_types)
+            p = _call_params(TypeRef(Tuple{T.type}), config, world)
+            isempty(p.mutated) || (out.mutated_args[inst.ssa_idx] = Operand[run])
+            out.returned_args[inst.ssa_idx] = isempty(p.returned) ? Operand[] : Operand[run]
+            continue
+        end
         (f.f === nothing || f.f isa Core.Builtin || f.f isa Core.IntrinsicFunction ||
          _has_known_targets(f) ||
          f.f isa Core.OpaqueClosure || is_inactive_call(stmt) || _is_alias_call(f, args) ||
@@ -161,7 +177,8 @@ function _call_params(tt::TypeRef, config::IRDiffConfig, world::UInt)::_CallPara
     cached === nothing || return cached
     effects = try
         F = types[1].type::DataType
-        CC.is_effect_free(Base.infer_effects(
+        # Julia does not know the types of the boxed variables: it may see an error where the code that runs has none
+        config.boxes.type === Union{} && CC.is_effect_free(Base.infer_effects(
             F.instance, Tuple{_raw_types(types[2:end])...}; world = world))
     catch
         _rethrow_interrupt()
@@ -174,11 +191,15 @@ function _call_params(tt::TypeRef, config::IRDiffConfig, world::UInt)::_CallPara
     params = try
         _, sci, ret_type = capture_structured_ir_by_type(tt.type, config; world)
         arg_types = _map_types(widen_type, sci.argtypes)
-        rewrite_calls!(sci, arg_types, TypeRef(config.numbers.type), config.verify_ir)
+        rewrite_calls!(sci, arg_types, config)
         defs = IRStructurizer.defs(sci)
         ssa_types = _collect_ssa_types(sci)
+        carried = _carried_values!(Dict{IRKey,Vector{Operand}}(), sci.entry)
         calls, returns, closed_calls = collect_call_effects(
             sci, arg_types, config, world, ssa_types)
+        for idx in keys(ssa_types)
+            _collect_stored!(carried, idx, defs, calls)
+        end
         found, closed = Set{Int}(), Set{Int}()
         effects || for idx in keys(ssa_types)
             stmt = _statement(IRStructurizer.def(defs, SSAValue(idx))::Instruction)
@@ -188,7 +209,7 @@ function _call_params(tt::TypeRef, config::IRDiffConfig, world::UInt)::_CallPara
                 own = get(closed_calls, idx, Operand[])
                 for t in own
                     _collect_closed!(closed, found, Operand[t], t, defs, arg_types,
-                        ssa_types, returns, every)
+                        ssa_types, returns, every, carried)
                 end
                 filter(t -> !any(o -> _raw(o) === _raw(t), own), calls[idx])
             elseif f.f !== nothing && _has_known_targets(f)
@@ -196,23 +217,29 @@ function _call_params(tt::TypeRef, config::IRDiffConfig, world::UInt)::_CallPara
             else
                 writes = _raw_writes(stmt, f, args)
                 if stmt isa Expr && stmt.head === :foreigncall
+                    _makes_task(stmt) && continue
                     for t in writes
+                        _orig_type(t, arg_types, ssa_types).type === Task && continue
                         _collect_closed!(closed, found, _operands(stmt.args[6:end]), t,
-                            defs, arg_types, ssa_types, returns, every)
+                            defs, arg_types, ssa_types, returns, every, carried)
                     end
                     continue
                 end
                 writes
             end
             for t in targets
+                # The fields of a task belong to the scheduler: what its function captures is not modified with them
+                _orig_type(t, arg_types, ssa_types).type === Task && continue
                 _collect_origins!(
-                    found, t, defs, arg_types, ssa_types, returns, every, Set{Int}())
+                    found, t, defs, arg_types, ssa_types, returns, every, carried,
+                    Set{IRKey}())
             end
         end
         returned = Set{Int}()
         _reaches_memory(ret_type) && for v in _returned_values!(Operand[], sci.entry)
             _collect_origins!(
-                returned, v, defs, arg_types, ssa_types, returns, every, Set{Int}())
+                returned, v, defs, arg_types, ssa_types, returns, every, carried,
+                Set{IRKey}())
         end
         setdiff!(closed, found)
         (mutated = sort!(filter(in(every), collect(union(found, closed)))),
@@ -250,6 +277,49 @@ function _returned_values!(out::Vector{Operand}, block::Block)
     return out
 end
 
+# The values that the statement may store in a container, kept together in `carried`
+const _STORED = _arg_key(0)
+function _collect_stored!(carried::Dict{IRKey,Vector{Operand}}, idx::Int, defs, calls)
+    stmt = _statement(IRStructurizer.def(defs, SSAValue(idx))::Instruction)
+    stmt isa Expr || return nothing
+    (; fn, callee, args) = _extract_call(stmt)
+    values = if stmt.head === :foreigncall
+        _is_unknown_foreign_call(stmt) ? _operands(stmt.args[6:end]) : Operand[]
+    elseif haskey(calls, idx)
+        _called_values(fn, callee, args)
+    elseif fn.f !== nothing && _has_known_targets(fn)
+        args[2:end]
+    else
+        Operand[]
+    end
+    append!(get!(Vector{Operand}, carried, _STORED), values)
+    return nothing
+end
+
+# Whether other memory may be stored in a `T` after it was made
+function _stores_memory(T::TypeRef)::Bool
+    T = TypeRef(widen_type(T.type))
+    T.type isa DataType || return _holds_memory(T)
+    T.type <: Union{Array,Core.GenericMemory,Core.GenericMemoryRef} &&
+        return _is_memory_arg(TypeRef(_eltype(T.type)))
+    return ismutabletype(T.type) && any(_is_memory_arg, _raw_field_types(T.type))
+end
+
+# The values that each variable, and each result, of the loops may have
+function _carried_values!(carried::Dict{IRKey,Vector{Operand}}, block::Block)
+    for inst in instructions(block)
+        stmt = _statement(inst)
+        stmt isa ControlFlowOp || continue
+        if stmt isa Union{ForOp,WhileOp,LoopOp}
+            _loop_edges(inst.ssa_idx, stmt, carries(stmt)) do v, key
+                push!(get!(Vector{Operand}, carried, key.value), v)
+            end
+        end
+        foreach(b -> _carried_values!(carried, b), _child_blocks(stmt))
+    end
+    return carried
+end
+
 # Values that a block passes to the rest of the code
 function _passed_values(block::Block)::Vector{Operand}
     term = terminator(block)
@@ -261,13 +331,13 @@ end
 # nothing else that may hold a derivative, `found` otherwise
 function _collect_closed!(
         closed::Set{Int}, found::Set{Int}, values::Vector{Operand}, target::Operand, defs,
-        arg_types::TypeList, ssa_types, returns, every)
+        arg_types::TypeList, ssa_types, returns, every, carried)
     from = Set{Int}()
     seen = Set{Int}()
     alone = all(v -> _only_arguments!(from, v, defs, arg_types, ssa_types, seen), values) &&
             length(from) <= 1
     _collect_origins!(alone ? closed : found, target, defs, arg_types, ssa_types,
-        returns, every, Set{Int}())
+        returns, every, carried, Set{IRKey}())
     return nothing
 end
 
@@ -310,36 +380,53 @@ const _SAME_MEMORY = (:jl_value_ptr, :jl_array_ptr, :jl_ptr_to_array_1d, :jl_ptr
 
 # Arguments whose memory the value `v` may be, or be part of
 function _collect_origins!(
-        found::Set{Int}, v::Operand, defs, arg_types::TypeList, ssa_types, returns, every, seen::Set{Int})
+        found::Set{Int}, v::Operand, defs, arg_types::TypeList, ssa_types, returns,
+        every, carried::Dict{IRKey,Vector{Operand}}, seen::Set{IRKey})
+    # What a loop passes on: the values that it starts from, and those of its iterations
+    function _collect_carried!(key::IRKey)
+        haskey(carried, key) || return union!(found, every)
+        key in seen && !_is_ssa_key(key) && return found
+        push!(seen, key)
+        for x in carried[key]
+            _collect_origins!(
+                found, x, defs, arg_types, ssa_types, returns, every, carried, seen)
+        end
+        return found
+    end
     if _raw(v) isa Argument
         push!(found, _id(v))
+        _stores_memory(arg_types[_id(v)]) && _collect_carried!(_STORED)
     elseif _raw(v) isa BlockArgument
-        union!(found, every)
+        _holds_memory(TypeRef(widen_type(_barg_type(v).type))) || return nothing
+        _collect_carried!(_barg_key(_id(v)))
     elseif _raw(v) isa SSAValue
-        _id(v) in seen && return nothing
-        push!(seen, _id(v))
+        _ssa_key(_id(v)) in seen && return nothing
+        push!(seen, _ssa_key(_id(v)))
         T = TypeRef(widen_type(get(ssa_types, _id(v), Any)))
         T.type <: Ptr || _holds_memory(T) || return nothing
+        _stores_memory(T) && _collect_carried!(_STORED)
         inst = IRStructurizer.def(defs, SSAValue(_id(v)))
         inst === nothing && return nothing
         stmt = _statement(inst)
         if stmt isa PiNode
             _collect_origins!(
-                found, Operand(stmt.val), defs, arg_types, ssa_types, returns, every, seen)
+                found, Operand(stmt.val), defs, arg_types,
+                ssa_types, returns, every, carried, seen)
         elseif stmt isa IfOp
             for b in _child_blocks(stmt), x in _passed_values(b)
                 _collect_origins!(
-                    found, x, defs, arg_types, ssa_types, returns, every, seen)
+                    found, x, defs, arg_types, ssa_types, returns, every, carried, seen)
             end
         elseif stmt isa ControlFlowOp
-            union!(found, every)
+            _collect_carried!(_ssa_key(_id(v)))
         elseif haskey(returns, _id(v))
             for x in returns[_id(v)]
                 _collect_origins!(
-                    found, x, defs, arg_types, ssa_types, returns, every, seen)
+                    found, x, defs, arg_types, ssa_types, returns, every, carried, seen)
             end
         elseif stmt isa Operand
-            _collect_origins!(found, stmt, defs, arg_types, ssa_types, returns, every, seen)
+            _collect_origins!(
+                found, stmt, defs, arg_types, ssa_types, returns, every, carried, seen)
         elseif stmt isa Expr
             call = _extract_call(stmt)
             f, args = call.fn, call.args
@@ -359,7 +446,7 @@ function _collect_origins!(
              f.f !== nothing && _is_alloc_fn(f) && f.f !== Core.tuple) && return nothing
             for a in vals
                 _collect_origins!(
-                    found, a, defs, arg_types, ssa_types, returns, every, seen)
+                    found, a, defs, arg_types, ssa_types, returns, every, carried, seen)
             end
         end
     end

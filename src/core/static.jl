@@ -142,6 +142,10 @@ function _wrapper(T::TypeRef)
 end
 _union_members(T::TypeRef)::TypeList = TypeList((Base.uniontypes(T.type)...,))
 
+_field_symbols(T::TypeRef)::Vector{Symbol} = Symbol[fieldname(T.type::DataType, i)::Symbol
+                                                    for i in 1:fieldcount(T.type)]
+_module_of(T::TypeRef)::Module = parentmodule(T.type::DataType)
+
 # The same, with the free parameters
 _raw_field_types(@nospecialize(T))::TypeList = _map_types(
     i -> fieldtype(T, i), 1:fieldcount(T))

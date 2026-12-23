@@ -114,7 +114,8 @@ end
 
 function _is_alloc_fn(fn::FuncRef)::Bool
     return fn.f === Base.zeros || fn.f === Base.ones || fn.f === Base.fill ||
-           fn.f === Base.similar || fn.f === Core.tuple || fn.f === Core.memorynew
+           fn.f === Base.similar || fn.f === Core.tuple || fn.f === Core.memorynew ||
+           fn.f === _new_gpu_array
 end
 
 function _is_mutating_builtin(fn::FuncRef)::Bool

@@ -427,17 +427,16 @@ gpu_mul(x) = sum(abs2, mul!(similar(x, 2), reshape(x, 2, 2), x[1:2]))
     end
 end
 
-@testset "B1: robustesse forward — CRASH-1, MAIN-4/8/9, tuples" begin
+@testset "Forward: integer inputs and tuple results" begin
     B1F = AutoIRDiffForward(chainrules_fallback = false)
 
-    # CRASH-1 : segfault forward (rc=139 sur main) avec tuple + entrée Int.
-    # Désormais : valeur correcte au point de branche, ArgumentError explicite sinon.
+    # A tuple result with an Int input: the right value at the branch point, a clear error otherwise
     f_crash(x::Int) = x == 0 ? 0 : (x,)
     @test DI.derivative(f_crash, B1F, 0) == 0
     @test_throws ArgumentError DI.derivative(f_crash, B1F, 1)
     f_crash_nb(x::Int) = (x,)
     @test_throws ArgumentError DI.derivative(f_crash_nb, B1F, 0)
-    # Variantes de la matrice breaker (probe3) : Int32, Bool, tuple-2, NamedTuple.
+    # Same with Int32, Bool, a tuple of two numbers and a NamedTuple
     f_i32(x::Int32) = x == 0 ? 0 : (x,)
     @test DI.derivative(f_i32, B1F, Int32(0)) == 0
     @test_throws ArgumentError DI.derivative(f_i32, B1F, Int32(1))
@@ -451,24 +450,24 @@ end
     @test DI.derivative(f_nt, B1F, 0) == 0
     @test_throws ArgumentError DI.derivative(f_nt, B1F, 1)
 
-    # Tuple ACTIF (Float64) : la tangente tuple est correcte en forward.
+    # Active tuple (Float64): forward mode gives the tuple of the derivatives
     f_tout(x::Float64) = x == 0.0 ? 0.0 : (x,)
     @test DI.derivative(f_tout, B1F, 0.0) === 0.0
     @test DI.derivative(f_tout, B1F, 1.0) === (1.0,)
     f_tout2(x::Float64) = (x, 2.0 * x)
     @test DI.derivative(f_tout2, B1F, 1.0) === (1.0, 2.0)
 
-    # MAIN-4 : entrée Int, point de branche → 0 (comportement forward préservé).
+    # Int input, at the branch point: 0
     f_int(x::Int) = x == 1 ? 0 : 2 * (x - 1)
     @test DI.derivative(f_int, B1F, 1) == 0
-    # MAIN-8 : littéraux entiers.
+    # Integer literals
     f_lit(x) = x == 1 ? 0 : 2 * (x - 1)
     @test DI.derivative(f_lit, B1F, 1.0) == 0
-    # MAIN-9 : retour mixte Int/Float64.
+    # Int or Float64 result
     f_mix(x) = x == 1.0 ? 0 : 2.0 * (x - 1.0)
     @test DI.derivative(f_mix, B1F, 1.0) == 0
 
-    # Sortie inactive non-Number : ArgumentError explicite (pas de résultat silencieux).
+    # Inactive result that is not a number: a clear error, never a silent result
     f_str(x::Float64) = "abc"
     @test_throws ArgumentError DI.derivative(f_str, B1F, 1.0)
     f_itup(x::Float64) = (1, 2)

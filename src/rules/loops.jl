@@ -116,6 +116,21 @@ function _broadcast_loop(bc::Base.Broadcast.Broadcasted{<:Base.Broadcast.Abstrac
     end
     return dest
 end
+# The values for `dest .= bc`: the functions are called for each element of `dest`, even when `bc` has fewer
+function _broadcast_loop(dest::AbstractArray, bc::Base.Broadcast.Broadcasted)
+    Base.Broadcast.check_broadcast_axes(axes(dest), bc)
+    values = Array{Base.Broadcast.combine_eltypes(bc.f, bc.args)}(undef, size(dest))
+    for I in CartesianIndices(values)
+        values[I] = Base.Broadcast._broadcast_getindex(bc, I)
+    end
+    return values
+end
+# The same loop, in an array of the type that Base chooses
+function _broadcast_like(::Type{T}, bc::Base.Broadcast.Broadcasted) where {T}
+    dest = similar(Base.Broadcast.instantiate(bc), T)
+    dest .= _broadcast_loop(dest, bc)
+    return dest
+end
 function _broadcast_loop(bc::Base.Broadcast.Broadcasted{<:Base.Broadcast.AbstractArrayStyle{0}})
     Base.Broadcast._broadcast_getindex(
         bc, CartesianIndex())
@@ -123,6 +138,30 @@ end
 function _broadcast_loop(bc::Base.Broadcast.Broadcasted{Base.Broadcast.Style{Tuple}})
     ntuple(
         i -> Base.Broadcast._broadcast_getindex(bc, i), Val(length(Base.Broadcast.combine_axes(bc.args...)[1])))
+end
+
+# As Base does for these matrices, with an element type that is known
+const _StructuredBroadcast = Base.Broadcast.Broadcasted{<:LinearAlgebra.StructuredMatrixStyle}
+function _structured_broadcast(::Type{T}, bc::_StructuredBroadcast) where {T}
+    whole = Base.Broadcast.instantiate(bc)
+    return copyto!(similar(whole, T), whole)
+end
+
+function _structured_store!(dest::AbstractArray, bc::_StructuredBroadcast)
+    return copyto!(dest,
+        Base.Broadcast.instantiate(
+            Base.Broadcast.Broadcasted(bc.style, bc.f, bc.args, axes(dest))))
+end
+
+# The call for a structural zero counts: Base makes one less for a `Diagonal`
+function _structured_broadcast(::Type{T},
+        bc::Base.Broadcast.Broadcasted{LinearAlgebra.StructuredMatrixStyle{Diagonal}}) where {T}
+    whole = Base.Broadcast.instantiate(bc)
+    if LinearAlgebra.isstructurepreserving(whole) || LinearAlgebra.fzeropreserving(whole)
+        return Diagonal(Base.Broadcast.materialize(LinearAlgebra.preprocess_broadcasted(
+            Diagonal, whole)))
+    end
+    return copyto!(similar(whole, T), whole)
 end
 
 # A new array for the results of a loop over `x`, of the type that Base chooses: that of `x` for the dense arrays of
@@ -261,7 +300,7 @@ function _is_mapreduce_redirectable(T::TypeRef)::Bool
     return hasmethod(Base.iterate, Tuple{T.type})
 end
 
-# --- Chemin AbstractArray IndexLinear : boucle d'indices sur LinearIndices ---
+# --- Arrays with linear indices: loop over `LinearIndices` ---
 function _irc_mapreduce_linear(f, op, A::AbstractArray)
     inds = LinearIndices(A)
     n = length(inds)
@@ -282,7 +321,7 @@ function _irc_mapreduce_linear(f, op, A::AbstractArray)
     return v
 end
 
-# --- Chemin itérateur quelconque : boucle sur iterate / Iterators.rest ---
+# --- Other iterators: loop with `iterate` ---
 function _irc_mapreduce_iter(f, op, itr)
     y = iterate(itr)
     y === nothing && return Base.mapreduce_empty_iter(f, op, itr, Base.IteratorEltype(itr))
@@ -293,9 +332,8 @@ function _irc_mapreduce_iter(f, op, itr)
     return v
 end
 
-# Dispatch public : `IndexStyle` décide du chemin, comme `Base._mapreduce`
-# (IndexCartesian → itérateur) ; tout le reste (générateurs, tuples, itérateurs
-# custom…) prend le chemin itérateur.
+# `IndexStyle` chooses the path, as in `Base._mapreduce`: arrays with Cartesian indices, generators and other iterators use
+# `iterate`
 _irc_mapreduce(f, op, A::AbstractArray) = _irc_mapreduce_style(f, op, IndexStyle(A), A)
 function _irc_mapreduce_style(f, op, ::IndexLinear, A::AbstractArray)
     _irc_mapreduce_linear(f, op, A)
@@ -304,12 +342,22 @@ function _irc_mapreduce_style(f, op, ::IndexCartesian, A::AbstractArray)
     _irc_mapreduce_iter(f, op, A)
 end
 _irc_mapreduce(f, op, itr) = _irc_mapreduce_iter(f, op, itr)
+# As Base and LinearAlgebra, which reduce the parent when the order of the elements does not change the result. A function that
+# counts its calls sees this order.
+const _AnyOrder = Union{typeof(+),typeof(Base.add_sum),typeof(max),typeof(min)}
+const _Permuted = Union{
+    LinearAlgebra.AdjOrTrans{<:Number,<:AbstractMatrix},PermutedDimsArray}
+_permutation(::LinearAlgebra.AdjOrTrans) = (2, 1)
+_permutation(::PermutedDimsArray{T,N,perm}) where {T,N,perm} = perm
+_on_parent(f::F, ::_Permuted) where {F} = f
+_on_parent(f::F, ::Adjoint{<:Complex,<:AbstractMatrix}) where {F} = f ∘ conj
+function _irc_mapreduce(f, op::_AnyOrder, x::_Permuted)
+    _irc_mapreduce(_on_parent(f, x), op, parent(x))
+end
 
-# --- Forme `init` (kwcall) : init utilisé exactement une fois, au début ---
-# Sémantique de `Base._mapreduce_dim(f, op, nt, A, ::Colon)` et
-# `Base.mapfoldl` (Julia 1.13) : collection vide → `init` retourné tel quel ;
-# sinon `v = op(init, f(y1))` puis pli à gauche. Valable pour les deux familles
-# (Base itère aussi les tableaux dans ce chemin).
+# --- `init` is used exactly once, at the start ---
+# As `Base._mapreduce_dim(f, op, nt, A, ::Colon)` and `Base.mapfoldl` (Julia 1.13): an empty collection returns `init` as it
+# is, others start from `op(init, f(y1))` and fold from the left. Base also iterates over arrays in this path.
 function _irc_mapreduce_init(kw::NamedTuple{(:init,)}, f, op, itr)
     init = kw.init
     y = iterate(itr)
@@ -388,6 +436,60 @@ function _reduce_loop(kw::@NamedTuple{init::I}, ::typeof(mapreduce),
     end
     return v
 end
+# A function that counts its calls sees those that Base makes to start a reduction over `dims`: one with zero for the sums, one
+# with one for the products, those of a first slice for `max` and `min`, which give the value that all the results start from
+function _counted_reduction(kw::NamedTuple, r::_Reduction, f, x::AbstractArray)
+    return _counted_reduction(kw, mapreduce, f, _reduction_op(r), x)
+end
+function _counted_reduction(kw::@NamedTuple{dims::D}, ::typeof(mapreduce), f::F, op::O,
+        x::AbstractArray{T}) where {D,F,O,T}
+    kw.dims isa Colon && return _irc_mapreduce(f, op, x)
+    isempty(x) || f(op isa Union{typeof(*),typeof(Base.mul_prod)} ? one(T) : zero(T))
+    return _reduce_in_order(kw, f, op, x)
+end
+function _counted_reduction(kw::@NamedTuple{dims::D}, ::typeof(mapreduce), f::F, op::O,
+        x::AbstractArray{T,N}) where {D,F,O<:Union{typeof(max),typeof(min)},T,N}
+    kw.dims isa Colon && return _irc_mapreduce(f, op, x)
+    isempty(x) && return _reduce_loop(kw, mapreduce, f, op, x)
+    slice = CartesianIndices(ntuple(d -> d in kw.dims ? 1 : size(x, d), Val(N)))
+    # The largest value for `min`: it is above the result, except when the function gives another value the second time
+    opposite = op isa typeof(min) ? max : min
+    first = f(x[slice[1]])
+    for k in 2:length(slice)
+        first = opposite(first, f(x[slice[k]]))
+    end
+    y = _reduce_in_order(kw, f, op, x)
+    # As Base, which does not start from `NaN`
+    return isnan(first) ? y : op.(first, y)
+end
+# `f` is called in the order of the elements in memory. The sums of `_reduce_loop` do so when the first dimensions are reduced.
+function _reduce_in_order(
+        kw::NamedTuple, f::F, op::O, x::AbstractArray{T,N}) where {F,O,T,N}
+    reduced = ntuple(d -> d in kw.dims, Val(N))
+    (isempty(x) || issorted(reduced; rev = true)) &&
+        return _reduce_loop(kw, mapreduce, f, op, x)
+    E = Base.promote_op(f, T)
+    y = _new_array(
+        x, Base.promote_op(op, E, E), ntuple(d -> reduced[d] ? 1 : size(x, d), Val(N)))
+    return _reduce_elements!(y, f, op, x, reduced)
+end
+function _reduce_in_order(
+        kw::NamedTuple, f::F, op::O, x::_Permuted) where {F,O<:_AnyOrder}
+    perm = _permutation(x)
+    dims = map(d -> d <= length(perm) ? perm[d] : d, kw.dims)
+    y = _reduce_in_order((; dims), _on_parent(f, x), op, parent(x))
+    return permutedims(y, perm)
+end
+function _reduce_elements!(y, f::F, op::O, x::AbstractArray{T,N},
+        reduced::NTuple{N,Bool}) where {F,O,T,N}
+    for I in CartesianIndices(x)
+        J = CartesianIndex(ntuple(d -> reduced[d] ? 1 : I[d], Val(N)))
+        first = all(ntuple(d -> !reduced[d] || I[d] == 1, Val(N)))
+        v = f(x[I])
+        y[J] = first ? v : op(y[J], v)
+    end
+    return y
+end
 # The operators that Base reduces over `dims` without `init`; it throws for any other one
 const _DimsOperator = Union{typeof(+),typeof(Base.add_sum),typeof(*),
     typeof(Base.mul_prod),typeof(max),typeof(min)}
@@ -446,11 +548,5 @@ function _reduce_loop(kw::@NamedTuple{dims::D}, ::typeof(mapreduce), f::F, op::O
         end
         return y
     end
-    for I in CartesianIndices(x)
-        J = CartesianIndex(ntuple(d -> reduced[d] ? 1 : I[d], Val(N)))
-        first = all(ntuple(d -> !reduced[d] || I[d] == 1, Val(N)))
-        v = f(x[I])
-        y[J] = first ? v : op(y[J], v)
-    end
-    return y
+    return _reduce_elements!(y, f, op, x, reduced)
 end

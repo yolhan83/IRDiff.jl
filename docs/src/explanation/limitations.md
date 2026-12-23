@@ -28,7 +28,9 @@ IRDiff aims at a right derivative or an error. This page lists what throws, then
 | `qr` of a matrix with more columns than rows, last columns of its square `Q` | error | error | `Matrix(F.Q)` |
 | Number rebuilt from its bits (`reinterpret`) | error | error | a rule |
 | Memory accessed through a pointer | error | yes | the array itself |
-| Values whose type is not inferred (`Any`, boxed variables, globals that are not `const`) | error | yes, slower | `@code_warntype` |
+| Values whose type is not inferred (`Any`, globals that are not `const`) | error | yes, slower | `@code_warntype` |
+| Variable modified by a closure, without a type (`Core.Box`) | yes, slower. Error for an array assigned again before the closure, a recursive local function, a variable with more than 3 types | yes, slower | see [Types that are not inferred](@ref) |
+| Function that depends on how many times it is called (a counter, `rand`), applied to the elements of an array that is not an `Array` | error in some cases | error in some cases | see [Functions that depend on the number of calls](@ref) |
 | Active value written into a global, a captured buffer or a `DI.Constant`, then read | error | error, also if it is not read | `DI.Cache`, or a rule |
 | `Dict` whose keys are active | error | yes | active values, not keys |
 | `IdDict` whose type of values is not concrete, iteration on one whose keys may be active | error | error | `IdDict{Symbol,Float64}()` |
@@ -105,9 +107,58 @@ When the arguments cannot change, write a [rule](../tutorials/rules.md) for the 
 Reverse mode accepts a value that is written and never read back, such as a log. It takes two different arguments, or two
 fields of an argument, for different memory, and trusts a rule for what it writes.
 
+## Functions that depend on the number of calls
+
+Julia does not promise that `map`, `sum`, `mapreduce` or `g.(A)` call the function once per element. For a sparse matrix,
+`sum(g, A)` calls `g` once for all the zeros. For a `Diagonal`, `g.(A)` first calls `g` with a zero, to know whether the
+zeros stay zero. The result of a function that counts its calls is then a detail of the type of the array.
+
+IRDiff differentiates such functions over an `Array`. Over other arrays it does so when it makes the same calls as Julia, and
+throws otherwise. In reverse mode, a broadcast over a matrix with a structure (`Diagonal`, `UpperTriangular`...) throws when
+these three conditions are met:
+
+1. the matrix has a structure;
+2. the function modifies memory: a counter, `rand`, a buffer, a lock;
+3. the function captures an active value, here `a`.
+
+```@example limits
+using LinearAlgebra
+function counted(x)
+    n, a = Ref(0), x[1]
+    g = v -> (n[] += 1; n[] * v * a)
+    return sum(g.(Diagonal(x)))
+end
+message(counted, AutoIRDiff(), [1.0, 2.0])
+```
+
+The other cases that throw, for a function that modifies memory:
+
+- the reductions of a sparse matrix (`sum(g, A)`, `maximum`, `mapreduce`) in both modes, and `map` in reverse mode;
+- `map!` into an array that is not an `Array`, in forward mode;
+- `g.(A)` over a sparse matrix in both modes, or over some arrays of packages in forward mode, when `g` also captures an active
+  value.
+
+IRDiff does not know whether the result depends on the number of calls: it also refuses a buffer that each call fills again.
+
+Instead, write the loop, which says how many times the function is called:
+
+```@example limits
+function counted_loop(x)
+    s = 0.0
+    for i in eachindex(x)
+        s += i * x[i] * x[1]
+    end
+    return s
+end
+DI.gradient(counted_loop, AutoIRDiff(), [1.0, 2.0])
+```
+
+Or convert to a `Matrix`. The function is then called for the zeros too, and a counter gives another value.
+
 ## Types that are not inferred
 
-A variable captured and modified by a closure is the usual cause:
+Julia keeps a variable that a closure modifies in a box, without its type. IRDiff finds the type and differentiates such
+code, in both modes:
 
 ```@example limits
 function boxed(x)
@@ -115,10 +166,10 @@ function boxed(x)
     foreach(v -> (s += v^2), x)
     return s
 end
-message(boxed, AutoIRDiff(), [1.0, 2.0])
+DI.gradient(boxed, AutoIRDiff(), [1.0, 2.0])
 ```
 
-A `Ref` keeps the type:
+The function itself is slow, and so is its derivative. A `Ref` keeps the type, and is much faster:
 
 ```@example limits
 function with_ref(x)

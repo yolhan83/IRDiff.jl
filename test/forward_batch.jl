@@ -13,6 +13,7 @@ using ForwardDiff: ForwardDiff
 using GPUArrays, JLArrays
 using SparseConnectivityTracer: TracerSparsityDetector
 using SparseMatrixColorings: GreedyColoringAlgorithm
+using StaticArrays: SVector
 
 const FDM = central_fdm(5, 1)
 fd(f, x, dx) = FDM(t -> f(x .+ t .* dx), 0.0)
@@ -1043,6 +1044,90 @@ end
         positive, zeros(4, 4), prep, AutoIRDiffForward(), [-1.0, 1.0, 1.0, 1.0])
     @test_throws DimensionMismatch DI.pushforward!(
         positive, (zeros(4),), AutoIRDiffForward(), [-1.0, 1.0, 1.0, 1.0], (x,))
+end
+
+struct Tagged
+    a::Float64
+    n::Int
+end
+
+# A function with a state gives another result when it is called again, for the value or for another direction
+@testset "One call of the function per element" begin
+    calls = Ref(0)
+    @noinline counted(v) = (calls[] += 1; v^2)
+    programs = [
+        "map" => x -> sum(map(i -> counted(x[i]), 1:3)),
+        "map!" => x -> sum(map!(i -> counted(x[i]), similar(x), 1:3)),
+        "map to structs" => x -> sum(t -> t.a, map(v -> Tagged(counted(v), 1), x)),
+        "map to arrays" => x -> sum(sum, map(v -> [counted(v), v], x)),
+        "broadcast" => x -> sum((i -> counted(x[i])).(1:3)),
+        "broadcast in place" => x -> (y = similar(x); y .= (i -> counted(x[i])).(1:3); sum(y)),
+        "broadcast over a tuple" => x -> sum((v -> counted(v) * x[1]).((x[1], x[2], x[3]))),
+        "sum" => x -> (a = x[1]; sum(v -> counted(v) * a, x)),
+        "maximum" => x -> (a = x[1]; maximum(v -> counted(v) * a, x)),
+        "filter" => x -> sum(filter(v -> counted(v) > 0.02, x))]
+    x = [0.1, 0.2, 0.3]
+    @testset "$name" for (name, f) in programs
+        calls[] = 0
+        f(x)
+        expected = calls[]
+        for B in (1, 3)
+            calls[] = 0
+            DI.pushforward(f, AutoIRDiffForward(), x, ntuple(_ -> ones(3), B))
+            @test calls[] == expected
+        end
+    end
+    stateful = [
+        "map" => x -> (n = Ref(0); sum(map(i -> (n[] += 1; n[] * x[i]), 1:3))),
+        "map!" => x -> (n = Ref(0);
+        y = similar(x);
+        map!(
+            i -> (n[] += 1; n[] * x[i]^2), y, 1:3);
+        sum(y)),
+        "map!, sum kept in a Ref" => x -> (s = Ref(0.0);
+        y = similar(x);
+        map!(i -> (s[] += x[i]; s[]^2), y, 1:3);
+        sum(y)),
+        "map! reads its destination" => x -> (y = copy(x);
+        map!(i -> i > 1 ? y[i - 1] * x[i] : x[1], y, 1:3);
+        sum(y)),
+        "broadcast over a SVector" => x -> (n = Ref(0);
+        sum((v -> (n[] += 1; n[] * v^2)).(SVector(x[1], x[2], x[3])))),
+        "sum" => x -> (n = Ref(0); a = x[1]; sum(v -> (n[] += 1; n[] * v * a), x)),
+        "maximum" => x -> (n = Ref(0); a = x[1]; maximum(v -> (n[] += 1; n[] * v * a), x)),
+        "extrema" => x -> (n = Ref(0);
+        a = x[1];
+        e = extrema(
+            v -> (n[] += 1; n[] * v * a), x);
+        e[2] - e[1]),
+        "filter" => x -> (n = Ref(0); sum(filter(v -> (n[] += 1; n[] != 2), x))),
+        "broadcast over a tuple" => x -> (n = Ref(0);
+        sum((v -> (n[] += 1; n[] * v^2)).((
+            x[1], x[2], x[3]))))]
+    x = [0.4, 0.9, 1.3]
+    @testset "$name" for (name, f) in stateful
+        expected = [fd(f, x, Float64.(1:3 .== i)) for i in 1:3]
+        y, g = DI.value_and_gradient(f, AutoIRDiffForward(), x)
+        @test y == f(x)
+        @test g≈expected atol=1e-7
+        for i in 1:3
+            @test DI.pushforward(
+                f, AutoIRDiffForward(), x, (Float64.(1:3 .== i),))[1]≈expected[i] atol=1e-7
+        end
+    end
+end
+
+@testset "Types of the elements of a map" begin
+    x = [0.4, 0.9, 1.3]
+    for f in (x -> map(v -> v > 1 ? v^2 : 1, x)[3],
+        x -> something(map(v -> v > 1 ? nothing : v^2, x)[3], x[1]),
+        x -> sum(skipmissing(map(v -> v > 1 ? missing : v^2, x))),
+        x -> length(map(v -> (v^2, 1), x[1:0])) + x[1]^2,
+        x -> map(v -> (z -> z * v), x)[2](x[3]),
+        x -> (r = ((a, b) -> a * b * x[1]).((x[1], 2, x[3]), (1, x[2], 2.0)); sum(r)))
+        expected = [fd(f, x, Float64.(1:3 .== i)) for i in 1:3]
+        @test DI.gradient(f, AutoIRDiffForward(), x)≈expected atol=1e-7
+    end
 end
 
 end # module ForwardBatchTests

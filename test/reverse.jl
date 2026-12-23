@@ -517,8 +517,7 @@ B_f_rr(x) = B_f_recur_rule(x, 3)
 B_f_ccall(x) = x == 1.0 ? 0.0 : ccall(:sqrt, Float64, (Float64,), x)
 B_f_cint(x) = x == 1 ? 0 : ccall(:abs, Int, (Int,), x)
 
-# --- Helpers B3 foreigncall (défaut Enzyme + handlers sémantiques) ---
-# Sondes miroir de /tmp/enzyme_iddict_probe_modes.jl (mesures Enzyme 0.13.224 du parent).
+# --- Helpers for foreign calls ---
 B_f_iddict_get(x) = begin
     d = IdDict{Any,Float64}()
     d[:a] = x
@@ -534,10 +533,8 @@ B_f_dict_values(x) = begin
     d[:a] = x
     sum(values(d))
 end
-# Miroir de test/dict_bigfloat.jl « IdDict: arrays as keys and values » : le hessian
-# SecondOrder(F, R) compile la machinerie d'ombre IdDict avec le forward externe, où
-# `jl_eqtable_nextind` siège dans des chemins jamais exécutés (handler `:lazy` requis
-# pour que ça compile ; sans lui, ArgumentError compile-time — vérifié par sonde DBG).
+# As "IdDict: arrays as keys and values" in test/dict_bigfloat.jl: the Hessian of `SecondOrder(F, R)` compiles the shadow
+# of the IdDict with the outer forward mode, where `jl_eqtable_nextind` is only in paths that never run. It must compile.
 B_f_iddict_arrays(x) = begin
     d = IdDict{Any,Vector{Float64}}()
     d[x] = x .^ 2
@@ -545,7 +542,7 @@ B_f_iddict_arrays(x) = begin
     d[:a][1] *= x[3]
     sum(d[x] .* d[:a]) + sum(deepcopy(IdDict(:a => x .^ 3))[:a])
 end
-# Différences finies centrées (même schéma que test/dict_bigfloat.jl).
+# Central finite differences, as in test/dict_bigfloat.jl
 function B_fd_gradient(f, x, h)
     [(f(x + h * e) - f(x - h * e)) / 2h for e in eachcol(Matrix(I, length(x), length(x)))]
 end
@@ -554,8 +551,8 @@ function B_fd_hessian(f, x, h)
     for e in eachcol(Matrix(I, length(x), length(x))))
 end
 
-# --- Helpers B3 MAIN-15 (override ciblé de Base.mapreduce_impl) ---
-# Valeurs sensibles à l'arrondi (sin) pour que l'ordre de summation compte.
+# --- Helpers for `mapreduce` ---
+# Values that round (`sin`), so that the order of the sum matters
 const B_MR_A100 = [sin(i * 0.7) + i * 1e-3 for i in 1:100]
 struct B_MRPoint
     a::Float64
@@ -563,7 +560,7 @@ struct B_MRPoint
 end
 const B_MR_PTS = [B_MRPoint(sin(i * 0.7) + i * 1e-3, i * 0.01) for i in 1:50]
 
-B_mr_mwe(x) = mapreduce(i -> x^i, +, 1:5)  # MWE du chantier (primal 62.0, dérivée 129.0 à x=2)
+B_mr_mwe(x) = mapreduce(i -> x^i, +, 1:5)  # primal 62.0, derivative 129.0 at x=2
 B_mr_r16(x) = mapreduce(i -> (sin(i * 0.7) + i * 1e-3)^2 + 0.1 * x, +, 1:16)
 B_mr_r64(x) = mapreduce(i -> (sin(i * 0.7) + i * 1e-3)^2 + 0.1 * x, +, 1:64)
 B_mr_r65(x) = mapreduce(i -> (sin(i * 0.7) + i * 1e-3)^2 + 0.1 * x, +, 1:65)
@@ -575,9 +572,9 @@ B_mr_p64(x) = mapreduce(i -> (sin(i * 0.7) + i * 1e-3) * x, *, 1:64)
 B_mr_view(x) = mapreduce(t -> t^2 + 0.1 * x, +, view(B_MR_A100, 11:90))
 B_mr_struct(x) = mapreduce(p -> p.a * x + p.b, +, view(B_MR_PTS, 1:40))
 B_mr_reshaped(x) = mapreduce(t -> t^2 + 0.1 * x, +, reshape(B_MR_A100, 10, 10))
-B_mr_dense(x) = mapreduce(t -> t^2, +, x)  # vecteur dense : chemin 3-arg préexistant
+B_mr_dense(x) = mapreduce(t -> t^2, +, x)  # dense vector
 
-# Tableau à getindex compté, pour vérifier nombre/ordre des appels (contrat parent).
+# An array that counts its `getindex` calls, to check their number and order
 struct B_MRCounted{T} <: AbstractVector{T}
     data::Vector{T}
     gi::Base.RefValue{Int}
@@ -596,7 +593,7 @@ function B_mr_counted(x)
         (a, b) -> (B_MR_OPC[] += 1; a + b), B_MRCounted(B_MR_A100[1:20], B_MR_GI))
 end
 
-# --- Helpers B3 MAIN-15 refonte (boucles IRS génériques, arbitrage parent « reset ») ---
+# --- Helpers for the loops that replace `mapreduce` ---
 B_mr_vec(x) = mapreduce(v -> v * x, +, [1.0, 2.0, 3.0])
 B_mr_mat(x) = mapreduce(v -> v * x, +, [1.0 2.0; 3.0 4.0])
 B_mr_gen(x) = mapreduce(i -> x^i, +, (i for i in 1:5))
@@ -617,76 +614,73 @@ B_mr_init(x) = mapreduce(v -> v * x, +, [1.0, 2.0]; init = 10.0)
 B_mr_init_gen(x) = mapreduce(i -> x^i, +, (i for i in 1:3); init = 100.0)
 B_mr_vec1025(x) = mapreduce(v -> v * x, +, collect(1.0:1025.0))
 B_mr_vec2000(x) = mapreduce(v -> sin(v * x), +, collect(1.0:2000.0))
-B_mr_sum_gen(x) = sum(i -> x^i, (i for i in 1:5))   # transitif : mapreduce dans le corps de sum
-B_mr_reduce_range(x) = reduce(+, [x, 2x, 3x])         # transitif : mapreduce dans le corps de reduce
-B_mr_num(x) = mapreduce(v -> v * x, +, 3.0)           # scalaire : méthode Base dédiée (garde exclut)
-B_mr_fd(f, x, h = 1e-5) = (f(x + h) - f(x - h)) / 2h    # différences finies centrées
+B_mr_sum_gen(x) = sum(i -> x^i, (i for i in 1:5))   # `mapreduce` called by `sum`
+B_mr_reduce_range(x) = reduce(+, [x, 2x, 3x])         # `mapreduce` called by `reduce`
+B_mr_num(x) = mapreduce(v -> v * x, +, 3.0)           # number: Base has its own method
+B_mr_fd(f, x, h = 1e-5) = (f(x + h) - f(x - h)) / 2h    # central finite differences
 function B_mr_ulp(a, b)
     abs(reinterpret(Int64, reinterpret(UInt64, a)) -
         reinterpret(Int64, reinterpret(UInt64, b)))
 end
 
-@testset "B1: robustesse reverse — MAIN-4/8/9, tuples, formes de sortie" begin
-    # MAIN-4 : entrée Int, point de branche → 0 (plus de MethodError interne).
+@testset "Reverse: integer inputs, tuples, shapes of the result" begin
+    # Int input, at the branch point: 0
     @test DI.derivative(B_f_int, B_REV, 1) == 0
-    # MAIN-8 : littéraux entiers → 0.0 (plus de TypeError interne).
+    # Integer literals: 0.0
     @test DI.derivative(B_f_lit, B_REV, 1.0) === 0.0
-    # MAIN-9 : retour mixte Int/Float64 → 0.0.
+    # Int or Float64 result: 0.0
     @test DI.derivative(B_f_mix, B_REV, 1.0) === 0.0
 
-    # CRASH-1 reverse : MethodError `iterate(::Nothing)` sur main → désormais explicite.
+    # A tuple result is refused with a clear error
     @test DI.derivative(B_f_crash, B_REV, 0) == 0
     @test_throws ArgumentError DI.derivative(B_f_crash, B_REV, 1)
     @test_throws ArgumentError DI.derivative(B_f_crash_nb, B_REV, 0)
 
-    # Sortie tuple inactive : ArgumentError explicite (pas de `nothing`/0.0 silencieux).
+    # Inactive tuple result: a clear error, never a silent `nothing` or 0.0
     @test_throws ArgumentError DI.derivative(B_f_itup, B_REV, 1.0)
-    # Tuple constant à éléments flottants : son TYPE est actif même si sa valeur ne dépend
-    # pas de x. Il doit suivre le même refus non scalaire, y compris après préparation.
+    # Constant tuple of floats: its type is active even if its value does not depend on x. It is refused as any result that
+    # is not a number, also after a preparation.
     @test_throws ArgumentError DI.derivative(B_f_itup_float, B_REV, 1.0)
     @test_throws ArgumentError DI.derivative(B_f_intup_float, B_REV, 1.0)
     @test_throws ArgumentError DI.value_and_derivative(B_f_itup_float, B_REV, 1.0)
     prep_itup_float = DI.prepare_derivative(B_f_itup_float, B_REV, 1.0)
     @test_throws ArgumentError DI.derivative(B_f_itup_float, prep_itup_float, B_REV, 1.0)
-    # Sorties tuple/NamedTuple actives sur le chemin à seed par défaut : ArgumentError
-    # explicite et documenté (plus de 0.0 silencieux ni de TypeError interne ; sur main
-    # c'était un MethodError/TypeError interne). Les sorties ARRAY sont déléguées au
-    # fallback DI (comportement préexistant, scénarios DIT derivative) : elles marchent.
+    # Active tuples and named tuples with the default seed: a clear error, never a silent 0.0. Arrays go to the fallback of
+    # DifferentiationInterface, which supports them.
     @test_throws ArgumentError DI.derivative(B_f_tup, B_REV, 1.0)
     @test DI.derivative(B_f_vec, B_REV, 1.0) == DI.derivative(B_f_vec, B_FWD, 1.0)
     @test DI.derivative(B_f_vec, B_REV, 1.0) == [1.0, 2.0]
     @test_throws ArgumentError DI.derivative(B_f_nt, B_REV, 1.0)
-    # Retour Union scalaire/tuple : explicite aux deux bras.
+    # Number or tuple result: a clear error on both sides of the branch
     @test DI.derivative(B_f_u, B_REV, 0.0) === 0.0
     @test_throws ArgumentError DI.derivative(B_f_u, B_REV, 1.0)
 end
 
-@testset "B2: MAIN-1 — signed zero scalaire préservé en reverse" begin
+@testset "Reverse keeps the sign of zero" begin
     bits(x) = reinterpret(UInt64, x)
     NEGZERO = 0x8000000000000000
 
-    # derivative, avec et sans branche, aux deux infinis.
+    # derivative, with and without a branch, at both infinities
     @test bits(DI.derivative(B_f_inv, B_REV, Inf)) == NEGZERO
     @test bits(DI.derivative(B_f_inv, B_REV, -Inf)) == NEGZERO
     @test bits(DI.derivative(B_f_inv_br, B_REV, Inf)) == NEGZERO
-    @test bits(DI.derivative(B_f_inv_br, B_REV, -Inf)) == 0x0000000000000000  # bras constant
-    # Contrôles forward identiques.
+    @test bits(DI.derivative(B_f_inv_br, B_REV, -Inf)) == 0x0000000000000000  # constant branch
+    # Same checks in forward mode
     @test bits(DI.derivative(B_f_inv, B_FWD, Inf)) == NEGZERO
     @test bits(DI.derivative(B_f_inv_br, B_FWD, Inf)) == NEGZERO
-    # value_and_derivative.
+    # value_and_derivative
     @test bits(DI.value_and_derivative(B_f_inv_br, B_REV, Inf)[2]) == NEGZERO
-    # pullback / value_and_pullback (seed explicite 1.0) : [1] = gradient de l'unique entrée.
+    # pullback / value_and_pullback (seed 1.0): [1] is the gradient of the only input
     @test bits(DI.pullback(B_f_inv, B_REV, Inf, (1.0,))[1]) == NEGZERO
     @test bits(DI.pullback(B_f_inv_br, B_REV, Inf, (1.0,))[1]) == NEGZERO
     @test bits(DI.value_and_pullback(B_f_inv, B_REV, -Inf, (1.0,))[2][1]) == NEGZERO
-    # Règle d'accumulation scalaire (B2-ATK-2) : première contribution gagnante puis
-    # addition IEEE — `1/x - 1/x` à Inf : contributions -0.0 et +0.0 → +0.0 (annulation
-    # exacte RNE), `1/x + 1/x` → -0.0 (deux contributions -0.0).
+    # Accumulation of numbers: the first contribution is kept, the next ones are added with the IEEE rules. `1/x - 1/x` at Inf
+    # adds -0.0 and +0.0, which gives +0.0; `1/x + 1/x` adds -0.0 twice, which gives -0.0.
     @test bits(DI.derivative(B_f_sub, B_REV, Inf)) == 0x0000000000000000
     @test bits(DI.derivative(B_f_add, B_REV, Inf)) == NEGZERO
 end
 
-@testset "B2: MAIN-11 — primal à effet de bord exécuté une seule fois en reverse" begin
+@testset "Reverse runs a primal with side effects only once" begin
     for (f, x, kinds) in (
         (B_g_nb, 2.0, (:derivative, :value_and_derivative, :value_and_pullback, :pullback)),
         (B_g_br, 2.0, (:derivative, :value_and_derivative, :value_and_pullback, :pullback)),
@@ -710,8 +704,7 @@ end
             @test B_COUNTER[] == 1
         end
     end
-    # B2-ATK-4 : pas de cache de primal — la préparation n'exécute pas le primal, et
-    # la même prep à deux points l'exécute une fois par point.
+    # The primal is not cached: the preparation does not run it, and each call with the same preparation runs it once
     B_COUNTER[] = 0
     prep = DI.prepare_derivative(B_g_nb, B_REV, 2.0)
     @test B_COUNTER[] == 0
@@ -719,31 +712,24 @@ end
     r2 = DI.derivative(B_g_nb, prep, B_REV, 4.0)
     @test B_COUNTER[] == 2
     @test r1 ≈ -0.25 && r2 ≈ -0.0625
-    # Q4 (arbitrage parent) : contrat documenté — une prep est liée à la méthode/au world
-    # au moment de `prepare`. Après redéfinition de f (même nom, même signature) :
-    # les appels frais et les preps FRAÎCHES voient la nouvelle méthode ; une ANCIENNE
-    # prep tenue sert l'ancienne méthode (comportement documenté, convention préexistante
-    # des preps natifs IRDiff — identique sur le chemin gradient). Il faut re-preparer.
+    # A preparation belongs to the method and world age of `prepare`. After a new definition of f with the same signature, new
+    # calls and new preparations use the new method, and an old preparation still uses the old one: prepare again.
     @eval B_g_nb(x) = (B_bump!(); 5.0 / x)
     B_COUNTER[] = 0
-    @test Base.invokelatest(DI.derivative, B_g_nb, B_REV, 2.0) ≈ -1.25  # appel frais
+    @test Base.invokelatest(DI.derivative, B_g_nb, B_REV, 2.0) ≈ -1.25  # new call
     @test B_COUNTER[] == 1
     prep_fresh = Base.invokelatest(DI.prepare_derivative, B_g_nb, B_REV, 2.0)
-    @test Base.invokelatest(DI.derivative, B_g_nb, prep_fresh, B_REV, 2.0) ≈ -1.25  # prep fraîche
-    @test Base.invokelatest(DI.derivative, B_g_nb, prep, B_REV, 2.0) ≈ -0.25  # ancienne prep : ancienne méthode (documenté)
+    @test Base.invokelatest(DI.derivative, B_g_nb, prep_fresh, B_REV, 2.0) ≈ -1.25  # new preparation
+    @test Base.invokelatest(DI.derivative, B_g_nb, prep, B_REV, 2.0) ≈ -0.25  # old preparation: old method
 end
 
-@testset "B2: Q5 — derivative rejette explicitement les entrées non scalaires (deux modes)" begin
+@testset "`derivative` refuses inputs that are not numbers" begin
     f_sum(x) = sum(x)
-    # L'API `derivative` est scalaire en entrée (seed oneunit(x) côté DI) : entrée
-    # tableau → ArgumentError explicite dans les DEUX modes (plus de MethodError interne
-    # `one(::Vector)` du fallback générique).
+    # `derivative` takes a number (its seed is `oneunit(x)`): an array gives a clear error in both modes
     @test_throws ArgumentError DI.derivative(f_sum, B_REV, [1.0, 2.0])
     @test_throws ArgumentError DI.derivative(f_sum, B_FWD, [1.0, 2.0])
-    # Le rejet suit exactement le contrat DI (seed `oneunit(x)` → `one(x)` défini) :
-    # les entrées pour lesquelles `one(x)` existe restent acceptées, comme dans le
-    # fallback générique DI ; les autres reçoivent une ArgumentError explicite.
-    # Contrôles : entrée scalaire inchangée dans les deux modes, y compris via prep.
+    # Inputs for which `one(x)` exists are accepted, as in the generic fallback of DifferentiationInterface; the others give
+    # a clear error. Numbers work in both modes, also with a preparation.
     g_sq(x) = x^2
     @test DI.derivative(g_sq, B_REV, 3.0) == 6.0
     @test DI.derivative(g_sq, B_FWD, 3.0) == 6.0
@@ -751,28 +737,21 @@ end
     prep_f = DI.prepare_derivative(g_sq, B_FWD, 3.0)
     @test DI.derivative(g_sq, prep_r, B_REV, 3.0) == 6.0
     @test DI.derivative(g_sq, prep_f, B_FWD, 3.0) == 6.0
-    # Sortie tableau : déléguée au fallback DI dans les deux modes (comportement main).
+    # Array result: left to the fallback of DifferentiationInterface in both modes
     h_vec(x) = [sin(x), x^2]
     @test DI.derivative(h_vec, B_REV, 1.0) == DI.derivative(h_vec, B_FWD, 1.0)
 end
 
-@testset "B3: MAIN-14 — nombreux if séquentiels (n=39/40/100/200, deux variantes)" begin
-    # Suppression de la passe RB (arbitrage parent, patch de référence appliqué) : les
-    # branches ne sont plus
-    # éliminées. Convention documentée (docs/src/explanation/limitations.md) : au
-    # point de branchement, la dérivée suit le CÔTÉ PRIS. Mesures (sonde
-    # /tmp/fixb_m14_probe.jl, deux modes concordants) : en x=1.0 le bras pris de
-    # a_1 est une constante (dérivée 0) et les n-1 autres bras valent 2 → 2(n-1) ;
-    # en x=0.5 (point lisse, aucune branche prise) → 2n exact, deux variantes.
+@testset "Many branches in sequence" begin
+    # At a branch point, the derivative follows the branch taken (docs/src/explanation/limitations.md). At x=1.0 the branch
+    # taken for a_1 is a constant (derivative 0) and each of the n-1 others gives 2: 2(n-1). At x=0.5 no branch is taken: 2n.
     for n in (39, 40, 100, 200)
         for red in (true, false)
             f = B_make_many(n; redundant = red)
-            # Point lisse x=0.5 : aucune branche prise → polynôme 2nx - n(n+1),
-            # dérivée 2n exacte, deux variantes, deux modes.
+            # Smooth point x=0.5: no branch is taken, the polynomial is 2nx - n(n+1) and its derivative is exactly 2n
             @test Base.invokelatest(DI.derivative, f, B_FWD, 0.5) == 2.0 * n
             @test Base.invokelatest(DI.derivative, f, B_REV, 0.5) == 2.0 * n
-            # Point de branchement x=1.0 : convention « côté pris » → 2(n-1),
-            # deux variantes, deux modes concordants.
+            # Branch point x=1.0: the branch taken gives 2(n-1), in both variants and both modes
             d_fwd = Base.invokelatest(DI.derivative, f, B_FWD, 1.0)
             d_rev = Base.invokelatest(DI.derivative, f, B_REV, 1.0)
             @test d_fwd == 2.0 * (n - 1)
@@ -782,35 +761,28 @@ end
     end
 end
 
-@testset "B3: récursion — règle définie supportée, garde documentée sinon" begin
-    # Récursion SANS règle : ArgumentError explicite (garde anti-récursion, tape infini).
+@testset "Recursion: supported with a rule, clear error without" begin
+    # Recursion without a rule: a clear error, since the tape would be infinite
     @test DI.derivative(B_f_r, B_FWD, 2.0) ≈ 2.0
     @test_throws ArgumentError DI.derivative(B_f_r, B_REV, 2.0)
-    # MAIN-15 : mapreduce — l'arbitrage parent « reset » (redirection de l'appel public
-    # mapreduce vers les boucles IRS séquentielles `_irc_mapreduce*`, testset
-    # « B3: MAIN-15 » ci-dessous) REMPLACE l'ancienne limite : le reverse est
-    # désormais supporté (primal === appel direct Base, dérivée 129.0) au lieu de
-    # tomber sur la garde anti-récursion.
+    # `mapreduce` is recursive in Base, and supported because loops replace it (`_irc_mapreduce*`, see the testset on
+    # `mapreduce` below)
     @test DI.derivative(B_f_mr, B_FWD, 2.0) ≈ 129.0
     @test DI.derivative(B_f_mr, B_REV, 2.0) ≈ 129.0
-    # Récursion inactive (pas de dépendance active) : supportée dans les deux modes.
+    # Recursion that does not depend on the input: supported in both modes
     @test DI.derivative(B_f_fibx, B_REV, 2.0) ≈ 8.0
-    # Récursion AVEC règle ChainRules définie : supportée en reverse (nécessite
-    # chainrules_fallback=true, qui active justement la consultation de ChainRules).
+    # Recursion with a ChainRules rule: supported in reverse (needs chainrules_fallback=true)
     REV_CR = AutoIRDiff(chainrules_fallback = true, chainrules_warn = false)
     @test DI.derivative(B_f_rr, REV_CR, 2.0) ≈ 2.0
 end
 
-@testset "B3: MAIN-6 — ccall sur valeur active : ArgumentError explicite (arbitrage final)" begin
-    # Arbitrage utilisateur final (remplace l'ancien Q3) : TOUT ccall sur une valeur
-    # active doit lever une ArgumentError IRDiff explicite — aucune règle AD ciblée,
-    # aucune réécriture (pas de passage par sqrt_llvm), dans les DEUX modes et aux DEUX
-    # points, y compris le forward à x=1.0 (bras non pris) qui retournait avant
-    # silencieusement 0.0 : le throw forward est désormais compile-time.
+@testset "`ccall` on an active value: clear error" begin
+    # Every `ccall` on an active value gives a clear error, in both modes and at both points. No rule and no rewriting is used.
+    # Forward mode also refuses at x=1.0, where the branch with the call is not taken: a silent 0.0 there would be wrong.
     for backend in (B_FWD, B_REV), x in (1.0, 4.0)
         @test_throws ArgumentError DI.derivative(B_f_ccall, backend, x)
     end
-    # Le message erreur nomme bien le foreign call (pas de MethodError/TypeError interne).
+    # The message names the foreign call
     for backend in (B_FWD, B_REV), x in (1.0, 4.0)
         msg = try
             DI.derivative(B_f_ccall, backend, x)
@@ -821,11 +793,10 @@ end
         @test occursin("foreign call", msg)
         @test occursin("sqrt", msg)
     end
-    # Un ccall réellement INACTIF n'est pas nouvellement rejeté (garde-fou non élargi) :
-    # entrée Int inactive → dérivée nulle dans les deux modes.
+    # A `ccall` on an inactive Int is not refused: the derivative is zero in both modes
     @test DI.derivative(B_f_cint, B_FWD, 4) == 0
     @test DI.derivative(B_f_cint, B_REV, 4) == 0
-    # Autre foreign call actif (autre nom) : toujours refusé explicitement, deux modes.
+    # Another active foreign call: refused in both modes
     B_f_abs(x) = x == 1.0 ? 0.0 : ccall(:abs, Float64, (Float64,), x)
     @test_throws ArgumentError DI.derivative(B_f_abs, B_FWD, 4.0)
     @test_throws ArgumentError DI.derivative(B_f_abs, B_REV, 4.0)
@@ -833,47 +804,36 @@ end
     @test_throws ArgumentError DI.derivative(B_f_abs, B_REV, 1.0)
 end
 
-@testset "B3: foreigncall — défaut Enzyme + handlers sémantiques (arbitrage parent)" begin
-    # Arbitrage parent : défaut aligné sur Enzyme — tout foreign call actif sans
-    # sémantique connue produit une erreur explicite, Y COMPRIS les internes `jl_*`
-    # (aucune exemption fondée sur le préfixe du nom). Des handlers sémantiques
-    # ciblés, au niveau IRS uniquement (pas de LLVM/codegen), déclarent la sémantique
-    # d'internes précis nécessaires aux tests existants ; chacun raisonne sur
-    # l'activité RÉELLE des arguments et du résultat
-    # (`IRDiff._active_foreigncall_decision`, src/analysis/foreign_calls.jl). Signature
-    # inconnue → erreur explicite, jamais de dérivée silencieusement fausse.
+@testset "Foreign calls: error by default, known functions of Julia" begin
+    # An active foreign call of unknown meaning gives a clear error, also for the `jl_*` functions of Julia: no name is exempt.
+    # The few that the package knows are decided from the real activity of their arguments and result
+    # (`IRDiff._active_foreigncall_decision`, src/analysis/foreign_calls.jl).
     D = IRDiff._active_foreigncall_decision
     TR = IRDiff.TypeRef
 
-    # --- Décision du handler : activité réelle des arguments et du résultat ---
-    # Layout observé (Julia 1.13) : résultat UInt64 (index inactif), seule la table
-    # porte une tangente, signature Base 1.13 valide → `:lazy` (le throw
-    # runtime-lazy préexistant est conservé : un chemin exécuté avec des valeurs
-    # actives erreur explicitement).
+    # --- Decision from the activity of the arguments and of the result ---
+    # In Julia 1.13 the result is a UInt64 (inactive index), only the table has a tangent, and the signature is the one of
+    # Base: `:lazy`, an error only if the call runs with active values.
     @test D(:jl_eqtable_nextind, TR(UInt64), Bool[1, 0, 0], true) === :lazy
-    # Résultat actif → sémantique inconnue → erreur.
+    # Active result: unknown meaning, error
     @test D(:jl_eqtable_nextind, TR(Float64), Bool[1, 0, 0], true) === :error
-    # Opérande index actif → erreur.
+    # Active index: error
     @test D(:jl_eqtable_nextind, TR(UInt64), Bool[1, 1, 0], true) === :error
-    # Signature inconnue (sig_ok = false) → erreur.
+    # Unknown signature (sig_ok = false): error
     @test D(:jl_eqtable_nextind, TR(UInt64), Bool[1, 0, 0], false) === :error
-    # AUCUNE exemption par préfixe : un interne `jl_*` non listé garde le défaut
-    # erreur, exactement comme un ccall utilisateur.
+    # No exemption by prefix: a `jl_*` function that is not listed gives an error, as a `ccall` of the user
     @test D(:jl_eqtable_get, TR(Any), Bool[1, 0, 0], true) === :error
     @test D(:jl_eqtable_put, TR(Any), Bool[1, 0, 0], true) === :error
     @test D(:sqrt, TR(Float64), Bool[1], true) === :error
-    # Signature Base 1.13 isolée dans `_svec_sig_ok` (dispatch concret sur
-    # `Core.SimpleVector`, appelé après un check `isa` au site d'appel).
+    # The signature of Base 1.13 is checked by `_svec_sig_ok`, called on a `Core.SimpleVector` after an `isa` check
     @test IRDiff._svec_sig_ok(Core.svec(Any, Csize_t)) === true
-    @test IRDiff._svec_sig_ok(Core.svec(Any, Any, UInt64)) === false  # arité
-    @test IRDiff._svec_sig_ok(Core.svec(Any, Float64)) === false      # 2e arg non entier
-    @test IRDiff._svec_sig_ok(Core.svec(Any)) === false               # arité
+    @test IRDiff._svec_sig_ok(Core.svec(Any, Any, UInt64)) === false  # number of arguments
+    @test IRDiff._svec_sig_ok(Core.svec(Any, Float64)) === false      # second argument is not an integer
+    @test IRDiff._svec_sig_ok(Core.svec(Any)) === false               # number of arguments
 
-    # --- Intégration : chemin `jl_*` ACTIF exécuté → erreur explicite, deux modes ---
-    # `sum(values(::IdDict))` itère une table active : `jl_eqtable_nextind` s'exécute.
-    # Comportement identique à main (sondes prepare/exec : /tmp/fixb_split_probe_mine.log
-    # vs /tmp/fixb_split_probe_main.log) : erreur compile-time en reverse
-    # (`_check_lost_derivatives` préexistant), runtime-lazy en forward.
+    # --- An active `jl_*` call that runs: a clear error in both modes ---
+    # `sum(values(::IdDict))` iterates over an active table, so `jl_eqtable_nextind` runs. The error comes when compiling in
+    # reverse mode (`_check_lost_derivatives`), and when running in forward mode.
     for backend in (B_FWD, B_REV)
         @test_throws ArgumentError DI.gradient(B_f_iddict_values, backend, 1.2)
         msg = try
@@ -886,62 +846,44 @@ end
         @test occursin("foreign call", msg)
     end
 
-    # --- Intégration : cas supportés préservés (IRDiff supporte plus qu'Enzyme) ---
-    # Enzyme 0.13.224 échoue en forward sur iddict_get (« Not yet implemented forward
-    # for jl_eqtable_put ») ; IRDiff réussit dans les deux modes grâce aux règles
-    # sémantiques Dict/IdDict (src/rules/dict_rules.jl). dict_values : parité (OK partout).
+    # --- Supported dictionaries ---
+    # Both modes work thanks to the rules of Dict and IdDict (src/rules/dict_rules.jl)
     @test DI.gradient(B_f_iddict_get, B_FWD, 1.2) ≈ 1.0
     @test DI.gradient(B_f_iddict_get, B_REV, 1.2) ≈ 1.0
     @test DI.gradient(B_f_dict_values, B_FWD, 1.2) ≈ 1.0
     @test DI.gradient(B_f_dict_values, B_REV, 1.2) ≈ 1.0
 
-    # --- Intégration : chemin nextind JAMAIS exécuté (machinerie second ordre) ---
-    # Miroir de test/dict_bigfloat.jl « IdDict: arrays as keys and values » : sans le
-    # handler, le forward externe du hessian lève l'ArgumentError compile-time sur
-    # `jl_eqtable_nextind` bien que le chemin ne soit jamais exécuté ; avec le handler
-    # (`:lazy`) ça compile et le résultat reste numériquement correct.
+    # --- `jl_eqtable_nextind` in a path that never runs (second order) ---
+    # As "IdDict: arrays as keys and values" in test/dict_bigfloat.jl: the `:lazy` decision lets the outer forward mode of the
+    # Hessian compile, and the result is right.
     x0 = [0.3, 1.2, 0.7]
     H = DI.hessian(B_f_iddict_arrays, DI.SecondOrder(B_FWD, B_REV), x0)
     @test all(isfinite, H)
     @test H≈B_fd_hessian(B_f_iddict_arrays, x0, 1e-4) rtol=1e-4
 end
 
-@testset "B3: MAIN-15 — boucles IRS génériques sur l'appel public mapreduce (arbitrage parent « reset »)" begin
-    # Arbitrage parent « reset mapreduce — boucles IRS génériques, plus de pairwise
-    # spécial » : la redirection remonte à l'appel PUBLIC `mapreduce` (3 arguments +
-    # forme kwcall `init`), dans `_rewritten_call` (pipeline REVERSE) ET
-    # `_rewrite_forward_block!` (pipeline FORWARD), vers des boucles Julia ordinaires
-    # séquentielles diferenciées nativement (`IRDiff._irc_mapreduce*`,
-    # src/compiler/call_rewrites.jl) — sur le modèle de l'override Enzyme (simple boucle
-    # séquentielle, pas d'arbre pairwise), niveau IRS uniquement. Deux chemins :
-    # AbstractArray CPU IndexLinear (boucle d'indices sur `LinearIndices`, axes
-    # respectés, pas d'hypothèse 1:length ; IndexCartesian → chemin itérateur comme
-    # Base) et itérateur quelconque (boucle `iterate`/`Iterators.rest`, sans exiger
-    # length/getindex/axes). Garde anti-récursion : les corps n'appellent jamais
-    # mapreduce/_mapreduce/mapreduce_impl/mapfoldl. Sémantiques Base (Julia 1.13) :
-    # vide → `mapreduce_empty_iter` ; singleton → `mapreduce_first` ; `init` utilisé
-    # exactement une fois au début, retourné tel quel si la collection est vide.
-    # ORDRE DE CALCUL : la redirection est séquentielle ; Base peut être pairwise
-    # sur les grandes collections. Aucun bit-à-bit général n'est exigé : les tests
-    # vérifient les valeurs et dérivées, avec les tolérances documentées ci-dessous.
-    # NON couvert (chemin Base natif conservé, listé) : `dims`, entrées multiples
-    # `mapreduce(f, op, itr, itrs...)`, `Tuple`/`NamedTuple` (chemin natif `afoldl`
-    # non reproduit — règle parent « pas de déroulage massif »), `SkipMissing` ;
-    # `mapreduce(f, op, ::Number)` garde exclue (méthode Base dédiée, testée
-    # ci-dessous) ; GPU exclu par les gardes (comportement existant conservé).
+@testset "`mapreduce` replaced by loops" begin
+    # `mapreduce(f, op, itr)`, also with `init`, is replaced in both modes by ordinary sequential loops (`_irc_mapreduce*`,
+    # src/rules/loops.jl): over `LinearIndices` for CPU arrays with linear indices, whatever their axes, and with `iterate` for
+    # the others. The loops never call `mapreduce` or `mapfoldl`, which would recurse.
+    # They follow Base: `mapreduce_empty_iter` when empty, `mapreduce_first` for one element, `init` used exactly once at the
+    # start and returned as it is when empty.
+    # Order: the loops are sequential and Base may be pairwise on large collections. Results are compared with the tolerances
+    # given below, not bit by bit.
+    # Not replaced: `dims`, several collections, `Tuple` and `NamedTuple` (Base uses `afoldl`), `SkipMissing`, a `Number`, and
+    # arrays on a GPU.
 
-    # --- MWE du chantier, sans le hardcoder : mapreduce(i -> x^i, +, 1:5) à x = 2 ---
+    # --- mapreduce(i -> x^i, +, 1:5) at x = 2 ---
     for backend in (B_FWD, B_REV)
         y, d = DI.value_and_derivative(B_mr_mwe, backend, 2.0)
         @test y === 62.0
-        @test y === Base.mapreduce(i -> 2.0^i, +, 1:5)  # primal === appel direct Base
+        @test y === Base.mapreduce(i -> 2.0^i, +, 1:5)  # primal === direct call
         @test d == 129.0
-        @test d≈B_mr_fd(B_mr_mwe, 2.0) rtol=1e-6      # différences finies
+        @test d≈B_mr_fd(B_mr_mwe, 2.0) rtol=1e-6      # finite differences
     end
 
-    # --- Familles de collections : range, Vector, vue, matrice, reshaped ---
-    # n ≤ 1024 : Base est séquentiel dans le même ordre → primal === direct (mesuré
-    # ulp = 0, deux modes, sonde /tmp/fixb_mr_refonte_probe3.log).
+    # --- Collections: range, Vector, view, matrix, reshaped ---
+    # n ≤ 1024: Base is sequential in the same order, so the primal is === to the direct call
     for (f, direct) in (
         (B_mr_r16, Base.mapreduce(i -> (sin(i * 0.7) + i * 1e-3)^2 + 0.1 * 0.5, +, 1:16)),
         (B_mr_r64, Base.mapreduce(i -> (sin(i * 0.7) + i * 1e-3)^2 + 0.1 * 0.5, +, 1:64)),
@@ -959,7 +901,7 @@ end
             @test isfinite(d)
         end
     end
-    # op = * sur petite taille (produit) : primal === direct, deux modes.
+    # op = * on a small collection: the primal is === to the direct call, in both modes
     for (f, n) in ((B_mr_p16, 16), (B_mr_p64, 64))
         direct = Base.mapreduce(i -> (sin(i * 0.7) + i * 1e-3) * 0.5, *, 1:n)
         for backend in (B_FWD, B_REV)
@@ -968,14 +910,12 @@ end
             @test isfinite(d)
         end
     end
-    # Vue, eltype struct (via vue), reshaped : écarts mesurés ≤ 1/1/2 ulp vs l'appel
-    # direct Base (classe préexistante d'arithmétique compilée AD — le forward
-    # diverge aussi sans redirection) ; bornés et documentés, pas masqués.
+    # View, view of structs, reshaped: at most 1, 1 and 2 ulp away from the direct call, because the compiled arithmetic differs
     let direct = Base.mapreduce(t -> t^2 + 0.1 * 0.5, +, view(B_MR_A100, 11:90))
         for backend in (B_FWD, B_REV)
             y, d = DI.value_and_derivative(B_mr_view, backend, 0.5)
             @test isapprox(y, direct; rtol = 1e-15)
-            @test B_mr_ulp(y, direct) <= 2        # mesuré : 1 ulp (deux modes)
+            @test B_mr_ulp(y, direct) <= 2        # measured: 1 ulp
             @test isfinite(d)
         end
     end
@@ -983,7 +923,7 @@ end
         for backend in (B_FWD, B_REV)
             y, d = DI.value_and_derivative(B_mr_struct, backend, 0.5)
             @test isapprox(y, direct; rtol = 1e-15)
-            @test B_mr_ulp(y, direct) <= 2        # mesuré : 1 ulp (deux modes)
+            @test B_mr_ulp(y, direct) <= 2        # measured: 1 ulp
             @test isapprox(d, sum(p.a for p in view(B_MR_PTS, 1:40)); rtol = 1e-14)
         end
     end
@@ -991,16 +931,13 @@ end
         for backend in (B_FWD, B_REV)
             y, d = DI.value_and_derivative(B_mr_reshaped, backend, 0.5)
             @test isapprox(y, direct; rtol = 1e-15)
-            @test B_mr_ulp(y, direct) <= 4        # mesuré : 2 ulp (deux modes)
+            @test B_mr_ulp(y, direct) <= 4        # measured: 2 ulp
             @test isfinite(d)
         end
     end
 
-    # --- Itérateurs quelconques : générateur, itérateur custom (Tuple/NamedTuple exclus
-    # de la redirection : chemin natif Base `afoldl` conservé — voir la garde ; les
-    # assertions ci-dessous valident ce chemin natif, correct sur main comme ici) ---
-    # Générateur et itérateur custom : Base est déjà séquentiel (mapfoldl) dans le
-    # même ordre → primal === direct, deux modes.
+    # --- Other iterators ---
+    # Generator and custom iterator: Base is already sequential in the same order, so the primal is === to the direct call
     for (f, direct) in (
         (B_mr_gen, Base.mapreduce(i -> 2.0^i, +, (i for i in 1:5))),
         (B_mr_custom, Base.mapreduce(v -> v * 2.0, +, B_MRIter(3)))
@@ -1011,9 +948,8 @@ end
             @test d≈B_mr_fd(f, 2.0) rtol=1e-6
         end
     end
-    # Tuple / NamedTuple : NON redirigés (garde) — chemin natif Base conservé ;
-    # on vérifie qu'il reste correct (primal === direct, dérivée ≈ différences
-    # finies), deux modes.
+    # Tuple and NamedTuple are not replaced: the path of Base must stay right (primal === direct call, derivative close to
+    # finite differences), in both modes
     for (f, direct) in (
         (B_mr_tuple, Base.mapreduce(v -> v * 2.0, +, (1.0, 2.0, 3.0))),
         (B_mr_nt, Base.mapreduce(v -> v * 2.0, +, (a = 1.0, b = 2.0)))
@@ -1024,13 +960,13 @@ end
             @test d≈B_mr_fd(f, 2.0) rtol=1e-6
         end
     end
-    # Cas Iterators.product du parent : mapreduce(X -> X[1]*X[2], +, product(x, x)).
+    # mapreduce(X -> X[1]*X[2], +, product(x, x))
     for backend in (B_FWD, B_REV)
         @test DI.gradient(B_mr_product, backend, [1.0, 2.0]) == [6.0, 6.0]
     end
 
-    # --- empty / singleton / init (sémantiques Base, deux modes) ---
-    # Vide sans init : même ArgumentError que l'appel direct Base, deux modes.
+    # --- Empty, one element, `init` (as in Base, both modes) ---
+    # Empty without `init`: the same ArgumentError as the direct call
     for backend in (B_FWD, B_REV)
         @test_throws ArgumentError DI.value_and_derivative(B_mr_empty, backend, 2.0)
         msg = try
@@ -1041,22 +977,21 @@ end
         end
         @test occursin("empty", msg)
     end
-    # Vide avec init : init retourné tel quel, dérivée nulle.
+    # Empty with `init`: `init` is returned as it is, with a zero derivative
     for backend in (B_FWD, B_REV)
         y, d = DI.value_and_derivative(B_mr_empty_init, backend, 2.0)
         @test y === 1.5
         @test y === Base.mapreduce(v -> v * 2.0, +, Float64[]; init = 1.5)
         @test d === 0.0
     end
-    # Singleton : mapreduce_first (reduce_first(op, f(a1))).
+    # One element: mapreduce_first (reduce_first(op, f(a1)))
     for backend in (B_FWD, B_REV)
         y, d = DI.value_and_derivative(B_mr_singleton, backend, 2.0)
         @test y === 4.0
         @test y === Base.mapreduce(v -> v * 2.0, +, [2.0])
         @test d === 2.0
     end
-    # init utilisé exactement une fois, au début (sémantique Base _mapreduce_dim /
-    # mapfoldl) : (10 + x) + 2x = 16 à x = 2, dérivée 3 ; idem sur générateur.
+    # `init` is used exactly once, at the start: (10 + x) + 2x = 16 at x = 2, derivative 3. Same with a generator.
     for backend in (B_FWD, B_REV)
         y, d = DI.value_and_derivative(B_mr_init, backend, 2.0)
         @test y === 16.0
@@ -1068,45 +1003,41 @@ end
         @test d2 === 17.0
     end
 
-    # --- n ≥ 1025 (pairwise chez Base) : ça marche, ordre séquentiel documenté ---
-    # Vecteur n = 1025 : valeurs exactement représentables → primal === direct et
-    # dérivée 525825.0 exacte (valeur de référence Enzyme/ForwardDiff/Zygote du
-    # parent), deux modes.
+    # --- n ≥ 1025: pairwise in Base, sequential here ---
+    # Vector with n = 1025: the values are exact, so the primal is === to the direct call and the derivative is exactly 525825.0
     for backend in (B_FWD, B_REV)
         y, d = DI.value_and_derivative(B_mr_vec1025, backend, 2.0)
         @test y === Base.mapreduce(v -> v * 2.0, +, collect(1.0:1025.0))
         @test d == 525825.0
     end
-    # Range n = 1025 : Base est pairwise → écart mesuré 4 ulp (deux modes), borné ;
-    # dérivée analytique 0.1 * 1025 = 102.5.
+    # Range with n = 1025: 4 ulp away from the pairwise sum of Base. Derivative 0.1 * 1025 = 102.5.
     let direct = Base.mapreduce(i -> (sin(i * 0.7) + i * 1e-3)^2 + 0.1 * 0.5, +, 1:1025)
         for backend in (B_FWD, B_REV)
             y, d = DI.value_and_derivative(B_mr_r1025, backend, 0.5)
             @test isapprox(y, direct; rtol = 1e-14)
-            @test B_mr_ulp(y, direct) <= 8       # mesuré : 4 ulp (deux modes)
+            @test B_mr_ulp(y, direct) <= 8       # measured: 4 ulp
             @test isapprox(d, 102.5; rtol = 1e-12)
         end
     end
-    # n = 2000 (sin) : écart mesuré 16 ulp vs Base pairwise (deux modes), borné ;
-    # dérivées forward/reverse cohérentes entre elles et avec les différences finies.
+    # n = 2000 (sin): 16 ulp away from the pairwise sum of Base. Both modes agree with each other and with finite differences.
     let direct = Base.mapreduce(v -> sin(v * 0.5), +, collect(1.0:2000.0))
         ds = map((B_FWD, B_REV)) do backend
             y, d = DI.value_and_derivative(B_mr_vec2000, backend, 0.5)
             @test isapprox(y, direct; rtol = 1e-14)
-            @test B_mr_ulp(y, direct) <= 32      # mesuré : 16 ulp (deux modes)
+            @test B_mr_ulp(y, direct) <= 32      # measured: 16 ulp
             d
         end
         @test ds[1]≈ds[2] rtol=1e-12
         @test ds[1]≈B_mr_fd(B_mr_vec2000, 0.5) rtol=1e-3
     end
 
-    # --- Vecteur dense : gradient = 2x (chemin 3-arg, deux modes) ---
+    # --- Dense vector: the gradient is 2x, in both modes ---
     xv = [0.7, 1.3, -2.1, 0.4]
     for backend in (B_FWD, B_REV)
         @test DI.gradient(B_mr_dense, backend, copy(xv)) ≈ 2 .* xv
     end
 
-    # --- Appels transitifs : mapreduce dans les corps Base de sum et reduce ---
+    # --- `mapreduce` called by `sum` and `reduce` ---
     for backend in (B_FWD, B_REV)
         y, d = DI.value_and_derivative(B_mr_sum_gen, backend, 2.0)
         @test y === 62.0
@@ -1116,9 +1047,8 @@ end
         @test d2 == 6.0
     end
 
-    # --- Nombre d'appels à getindex / f / op : identique à l'appel direct Base ---
-    # Base direct : getindex = n, f = n, op = n - 1. Les deux modes doivent matcher
-    # exactement (mesuré : (20, 20, 19) partout, sonde probe3).
+    # --- Number of calls of getindex, f and op ---
+    # As the direct call: getindex = n, f = n, op = n - 1, in both modes
     B_MR_GI[] = 0
     B_MR_FC[] = 0
     B_MR_OPC[] = 0
@@ -1134,7 +1064,7 @@ end
         @test y === direct
     end
 
-    # --- fallback = true : pas de régression (mêmes résultats qu'en fallback = false) ---
+    # --- Same results with chainrules_fallback = true ---
     rev_fb = AutoIRDiff(chainrules_fallback = true)
     fwd_fb = AutoIRDiffForward(chainrules_fallback = true)
     for backend in (rev_fb, fwd_fb), f in (B_mr_mwe, B_mr_gen)
@@ -1143,7 +1073,7 @@ end
         @test d == 129.0
     end
 
-    # --- Gardes : GPU, scalaire Number et Tuple/NamedTuple exclus de la redirection ---
+    # --- Not replaced: GPU arrays, numbers, tuples and named tuples ---
     @test !IRDiff._is_mapreduce_redirectable(IRDiff.TypeRef(JLArrays.JLArray{Float64,1}))
     @test !IRDiff._is_mapreduce_redirectable(IRDiff.TypeRef(Float64))
     @test !IRDiff._is_mapreduce_redirectable(IRDiff.TypeRef(Tuple{Float64,Float64}))
@@ -1152,7 +1082,7 @@ end
     @test IRDiff._is_mapreduce_redirectable(IRDiff.TypeRef(UnitRange{Int}))
     @test IRDiff._is_mapreduce_redirectable(IRDiff.TypeRef(Vector{Float64}))
     @test IRDiff._is_mapreduce_redirectable(IRDiff.TypeRef(B_MRIter))
-    # Scalaire : méthode Base dédiée conservée (chemin natif, deux modes).
+    # Number: the method of Base is kept, in both modes
     for backend in (B_FWD, B_REV)
         y, d = DI.value_and_derivative(B_mr_num, backend, 2.0)
         @test y === 6.0

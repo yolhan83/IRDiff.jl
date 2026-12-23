@@ -58,6 +58,20 @@ function is_gpu_array_type(T::TypeRef)::Bool
     return false
 end
 
+# `A(undef, dims...)`, apart from the constructors that copy an array
+function _new_gpu_array(
+        ::Type{A}, ::UndefInitializer, dims::Vararg{Any,N}) where {A<:AbstractGPUArray,N}
+    A(
+        undef, dims...)
+end
+function _is_new_gpu_array(f::FuncRef, args::TypeList)::Bool
+    # The interpreter gives the type of the function
+    f.f isa Type || return false
+    A = TypeRef(Base.isType(f.f) ? _params(f.f)[1] : f.f)
+    return A.type isa Type && A.type <: AbstractGPUArray && !isempty(args) &&
+           args[1].type === UndefInitializer
+end
+
 @inline function _is_supported_gpu_op(f::FuncRef)::Bool
     return f.f === Base.Broadcast.materialize ||
            f.f === Base.Broadcast.materialize! ||
@@ -97,7 +111,8 @@ Return `true` when `f` is a supported high-level GPU operation and at least one
 argument type satisfies `is_gpu_array_type`.
 """
 function has_gpu_rule(f::FuncRef, argtypes::TypeRef)::Bool
-    if f.f === Base.Broadcast.materialize || f.f === Base.Broadcast.materialize!
+    if f.f === Base.Broadcast.materialize || f.f === Base.Broadcast.materialize! ||
+       f.f === _broadcast_once
         return true
     end
     _is_supported_gpu_op(f) || return false

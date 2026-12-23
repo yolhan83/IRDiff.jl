@@ -167,10 +167,10 @@ function _follow_function!(c::_LoopAccesses, call::CallParts, frame::_CalledFram
     tt = TypeRef(Tuple{Core.Typeof(f.f),_raw_types(types)...})
     Base.isdispatchtuple(tt.type) || return false
     _safe_resolve_call_rule(f, argtypes, c.config) === :recurse || return false
-    _, sci, _ = _capture_reverse(tt, c.config, c.world, f, argtypes)
+    _, sci, _, _ = _capture_reverse(tt, c.config, c.world, f, argtypes)
     length(sci.argtypes) == length(types) + 1 || return false
     rewrite_calls!(sci, _map_types(widen_type, sci.argtypes),
-        TypeRef(c.config.numbers.type), c.config.verify_ir)
+        c.config)
     arrays = Dict{IRKey,Int}(_arg_key(k + 1) => array for (k, array) in tracked)
     in_body = frame.place === nothing
     values = in_body ? Operand[Operand(nothing); call.args] : nothing

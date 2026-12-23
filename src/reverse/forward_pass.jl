@@ -183,7 +183,10 @@ function _augment_new!(s::_FwdStmt, stmt::Expr)
         _set_shadow!(s, sh)
         kind = all(_is_nothing, parts) ? :shadow_alloc :
                ismutabletype(s.typ.type) ? :shadow_struct : :shadow_alias
-        _needs_shadow_push(s) && _record_shadow!(s, sh, T, kind)
+        # The reverse of the statement takes there the cotangents of the numbers, even when only the caller uses the object
+        holds_numbers = s.act == ACT_DUPLICATED &&
+                        any(a -> _orig_activity(s, a) == ACT_ACTIVE, fields)
+        (holds_numbers || _needs_shadow_push(s)) && _record_shadow!(s, sh, T, kind)
     end
     _record_value!(s)
     return nothing
@@ -262,6 +265,8 @@ function _augment_call!(::typeof(Core.setfield!), s::_FwdStmt, call::CallParts):
     if _is_memory_field(S, V)
         isempty(order) || return false
         _augment_memory_field!(s, obj, x, fld, v, val)
+    elseif isempty(order) && _is_open_field(S, fld) && _raw(get_shadow(s, obj)) !== nothing
+        _augment_open_field!(s, x, get_shadow(s, obj), fld, val, _stored_field_type(S, fld))
     elseif _is_overwrite(s)
         F = _stored_field_type(S, fld)
         F.type === Any && (F = V)
@@ -304,6 +309,22 @@ function _augment_memory_field!(
         save!(s.ctx.ow_shadow_slots, dx)
         emit!(s, Expr(:call, Core.setfield!, _raw(dx), _raw(fld), _raw(dv)), V)
     end
+    return nothing
+end
+# The field may be undefined, or hold a value of another type: its shadow takes the type of the number stored
+function _augment_open_field!(
+        s::_FwdStmt, x::Operand, dx::Operand, fld::Operand, val::Operand, F::TypeRef)
+    s.b.has_overwrites = true
+    T = TypeRef(Union{Nothing,Some{F.type}})
+    function read(o)
+        emit!(
+            s, Expr(:call, GlobalRef(IRDiff, :_saved_field), _raw(o), _raw(fld), F.type), T)
+    end
+    _is_overwrite(s) && _record_overwritten!(s, s.ctx.ow_slots, read(x), T)
+    _record_overwritten!(s, s.ctx.ow_shadow_slots, read(dx), T)
+    emit!(
+        s, Expr(:call, GlobalRef(IRDiff, :_define_field!), _raw(dx), _raw(fld), _raw(val)),
+        TypeRef(Nothing))
     return nothing
 end
 function _shadow_to_store!(s::_FwdStmt, val::Operand, dv::Operand, V::TypeRef)::Operand

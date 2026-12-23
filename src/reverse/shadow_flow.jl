@@ -41,7 +41,9 @@ function _shadow_value!(
     _raw(v) isa Undef && return Operand(_undef_output!(fwd_b, block, T))
     sh = get_shadow(am, v)
     _raw(sh) === nothing || return sh
-    fn = _activity(T.type) == ACT_MIXED ? :extract_fshadow : :make_shadow
+    # A number has no shadow when the other branch gives an array
+    fn = _activity(T.type) == ACT_MIXED || T.type isa Union && Nothing <: T.type ?
+         :extract_fshadow : :make_shadow
     return Operand(emit!(
         fwd_b, block, Expr(:call, GlobalRef(IRDiff, fn), _raw(resolve_val(am, v))), T))
 end

@@ -469,7 +469,8 @@ Base.@constprop :none function _forward_function!(c::_FwdCall)
     FT.type isa DataType && FT.type <: Core.OpaqueClosure &&
         return _forward_opaque!(c, precision)
 
-    if !_among(c.fn.f, (Base.Broadcast.materialize, Base.Broadcast.materialize!))
+    if !_among(
+        c.fn.f, (Base.Broadcast.materialize, Base.Broadcast.materialize!, _broadcast_once))
         c = _with_tangents(c, c.df,
             Operand[!_is_nothing(d) && _is_lazy_tangent(_emitted_type(b, d)) ?
                     _emit_materialized!(b, c.block, c.e, a, T, d) : d

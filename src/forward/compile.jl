@@ -21,7 +21,7 @@ function _capture_forward(tt::TypeRef, config::IRDiffConfig, world::UInt)
     argt = TypeRef(Tuple{_raw_types(_params_from(tt.type, 2))...})
     # Differentiated by `_forward_threads!`, not from its code, which starts tasks
     f.f === Threads.threading_run &&
-        return _single_call_sci(f, tt, TypeRef(Nothing)), nothing, TypeRef(Nothing)
+        return _single_call_sci(f, tt, TypeRef(Nothing)), nothing, TypeRef(Nothing), config
     if f.f isa Core.Builtin ||
        (f.f !== nothing && resolve_forward_rule(f, argt.type, config, world) !== :recurse)
         if !(f.f isa Core.Builtin)
@@ -34,16 +34,17 @@ function _capture_forward(tt::TypeRef, config::IRDiffConfig, world::UInt)
                 _track_code_instance!(mi_rule, IRDiffInterpreter(config; world = world))
         end
         R = TypeRef(infer_return_type(f, argt.type, world))
-        return _single_call_sci(f, tt, R), nothing, R
+        return _single_call_sci(f, tt, R), nothing, R, config
     end
     if F.type isa Type && F.type <: _ForwardClosure
         sci, R = _forward_closure_source(tt.type, config, world)
-        return sci, nothing, R
+        return sci, nothing, R, config
     end
-    mi, sci, R = capture_structured_ir_by_type(tt.type, config; world = world)
-    _rewrite_forward_calls!(sci, _map_types(widen_type, sci.argtypes), config.verify_ir)
+    mi, sci, R, config = _capture_with_boxes(
+        tt.type, config, world, FuncRef(F.type), argt.type)
+    _rewrite_forward_calls!(sci, _map_types(widen_type, sci.argtypes), config)
     _hoist_invariants!(sci, config.verify_ir, false)
-    return sci, mi, R
+    return sci, mi, R, config
 end
 
 """
@@ -58,7 +59,7 @@ function compile_forward_plan(
     n = length(_params(tt))
     length(mask) == n ||
         throw(ArgumentError("expected $n activity flags for $tt, got $(length(mask))"))
-    sci, mi, R = _capture_forward(TypeRef(tt), config, world)
+    sci, mi, R, config = _capture_forward(TypeRef(tt), config, world)
     return _compile_forward_plan(
         _Key((tt, mask)), TypeRef(tt), mask, sci, mi, R, config, world, in_progress, emissions)
 end

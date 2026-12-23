@@ -4,12 +4,29 @@
 # `CC.src_inlining_policy` reads. Forward and reverse mode, for instance, keep different calls atomic.
 # `rule_world` partitions the cache whenever a new AD rule (rrule/frule/EnzymeRules/@import_chainrule/jvp)
 # is defined, so previously inlined callees are re-inferred with updated inlining barriers.
+#
+# A search of the types of boxed variables (`boxes.jl`) has a cache of its own: each inference must see all the writes. Two
+# searches are never equal, also after the precompilation of a package.
+mutable struct _BoxSearch
+    const types::Dict{Symbol,TypeList}         # what is written in each variable
+    const visited::Set{Method}                        # the functions inferred
+    const writers::Dict{Method,Vector{Symbol}}        # the closures made, and the variables that they write
+    changed::Bool
+    failed::Bool
+end
+function _BoxSearch()
+    _BoxSearch(Dict{Symbol,TypeList}(), Set{Method}(),
+        Dict{Method,Vector{Symbol}}(), false, false)
+end
+
 struct IRDiffCacheOwner
     forward::Bool
     numbers::TypeRef
     chainrules_fallback::Bool
     enzyme_rules::Bool
     rule_world::UInt
+    boxes::TypeRef
+    search::Union{Nothing,_BoxSearch}
 end
 
 # Julia 1.14 keeps the local inference results in an `InferenceCache`, 1.13 in a vector
@@ -24,10 +41,12 @@ struct IRDiffInterpreter <: CC.AbstractInterpreter
     inf_params::CC.InferenceParams
     opt_params::CC.OptimizationParams
     config::IRDiffConfig
+    search::Union{Nothing,_BoxSearch}
 end
 
 function IRDiffInterpreter(
-        config::IRDiffConfig = IRDiffConfig(); world::UInt = get_world_counter())
+        config::IRDiffConfig = IRDiffConfig(); world::UInt = get_world_counter(),
+        search::Union{Nothing,_BoxSearch} = nothing)
     mt = CC.CachedMethodTable(CC.InternalMethodTable(world))
     inf_cache = _InferenceCache()
     inf_params = CC.InferenceParams()
@@ -36,7 +55,7 @@ function IRDiffInterpreter(
         assume_fatal_throw = false
     )
     return IRDiffInterpreter(
-        world, _latest_rule_world(world), mt, inf_cache, inf_params, opt_params, config)
+        world, _latest_rule_world(world), mt, inf_cache, inf_params, opt_params, config, search)
 end
 
 CC.InferenceParams(i::IRDiffInterpreter) = i.inf_params
@@ -46,7 +65,7 @@ CC.get_inference_cache(i::IRDiffInterpreter) = i.inf_cache
 function CC.cache_owner(i::IRDiffInterpreter)
     IRDiffCacheOwner(
         i.config.forward, i.config.numbers, i.config.chainrules_fallback,
-        i.config.enzyme_rules, i.rule_world)
+        i.config.enzyme_rules, i.rule_world, i.config.boxes, i.search)
 end
 CC.method_table(i::IRDiffInterpreter) = i.method_table
 
@@ -410,6 +429,8 @@ function _is_array_operation(
     # Never enter GPUArrays.gpu_call / kernels!
     has_gpu = any(_type_contains_gpu, args)
     has_gpu && (f.f === (+) || f.f === (-)) && return true
+    # The shadow of a new array starts at zero, which the code of an allocation does not do
+    (has_gpu && f.f === Base.similar || _is_new_gpu_array(f, args)) && return true
     # Reverse mode differentiates the methods of immutable arrays
     has_gpu ||
         any(_type_contains_array, args) &&
@@ -570,11 +591,17 @@ function _dependency_entry(interp::IRDiffInterpreter, mi::Core.MethodInstance)
     return CC.typeinf_ext_toplevel(interp, mi, CC.SOURCE_MODE_NOT_REQUIRED)
 end
 function _ir_entry(interp::IRDiffInterpreter, mi::Core.MethodInstance)
-    return CC.typeinf_ircode(interp, mi, nothing)
+    ir, R = CC.typeinf_ircode(interp, mi, nothing)
+    return (ir, TypeRef(R))
 end
 function _struct_entry(ir::IRCode)
     return _complete_loop_types!(
         IRStructurizer.StructuredIRCode(ir; validate = true, promote = true))
+end
+# The IR of `mi`, and the type of its result
+function _infer_ir(interp::IRDiffInterpreter,
+        mi::Core.MethodInstance)::Tuple{Union{Nothing,IRCode},TypeRef}
+    return invoke(_ir_entry, _IR_METHOD[], interp, mi)::Tuple{Union{Nothing,IRCode},TypeRef}
 end
 const _DEPENDENCY_METHOD = Ref(only(methods(_dependency_entry)))
 const _IR_METHOD = Ref(only(methods(_ir_entry)))
@@ -645,26 +672,42 @@ function capture_structured_ir_by_type(
         f::FuncRef = FuncRef(_params(tt)[1]),
         @nospecialize(argtypes=_tuple_type(_params_from(tt, 2)))
 )
+    mi, sci, R, _ = _capture_with_boxes(tt, config, world, f, argtypes)
+    return (mi, sci, R)
+end
+
+# As `capture_structured_ir_by_type`, with the configuration to use for the functions called: it holds the types found for the
+# boxed variables
+function _capture_with_boxes(@nospecialize(tt::Type{<:Tuple}), config::IRDiffConfig,
+        world::UInt, f::FuncRef, @nospecialize(argtypes))
     mi = resolve_method_instance(tt, world)
     F = TypeRef(_params(tt)[1])
     if F.type isa Type && F.type <: _ForwardClosure
         sci, R = _forward_closure_source(tt, config, world)
-        return (mi, sci, R)
+        return (mi, sci, R, config)
     end
     # The tasks of a `Threads.@threads` loop, one after the other
     serial = F.type === typeof(_run_loop) ? FuncRef(_serial_loop) :
              F.type === typeof(Threads.threading_run) ? FuncRef(_serial_threading_run) :
              FuncRef(nothing)
     if serial.f !== nothing
-        _, sci, R = capture_structured_ir_by_type(
-            Tuple{Core.Typeof(serial.f),_raw_types(_params_from(tt, 2))...}, config; world)
-        return (mi, sci, R)
+        types = _params_from(tt, 2)
+        _, sci, R, config = _capture_with_boxes(
+            Tuple{Core.Typeof(serial.f),_raw_types(types)...}, config, world, serial, _tuple_type(types))
+        return (mi, sci, R, config)
     end
     interp = IRDiffInterpreter(config; world = world)
     # Resolve once: the IR and the tracked dependency must use the same specialization.
     _warm_compiler()
-    ir, inferred = invoke(
-        _ir_entry, _IR_METHOD[], interp, mi)::Tuple{Union{Nothing,IRCode},Type}
+    ir, inferred = _infer_ir(interp, mi)
+    if ir !== nothing && _makes_box(ir)
+        boxes = _find_boxes(mi, config, world)
+        if boxes !== config.boxes
+            config = _derived_config(config; boxes)
+            interp = IRDiffInterpreter(config; world)
+            ir, inferred = _infer_ir(interp, mi)
+        end
+    end
     if ir === nothing
         throw(IRDiffStructurizationError(
             f.f, argtypes, "typeinf_ircode returned no IR", String[]))
@@ -685,6 +728,6 @@ function capture_structured_ir_by_type(
     end
     config.forward || _count_array_loops!(sci, config.verify_ir)
     # Each return must end the code that runs (see `early_returns.jl`)
-    _lift_nested_returns!(sci, inferred, config.verify_ir)
-    return (mi, sci, TypeRef(inferred))
+    _lift_nested_returns!(sci, inferred.type, config.verify_ir)
+    return (mi, sci, inferred, config)
 end
