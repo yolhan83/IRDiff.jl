@@ -67,7 +67,8 @@ an IRDiff reverse gradient with ForwardDiff.
 
 Measurements from 22 December 2026 use IRDiff at `2e89780`, DifferentiationInterface 0.7.22, Enzyme 0.13.224,
 Mooncake 0.5.75, ForwardDiff 1.5.1 and BenchmarkTools 1.8.0 with Julia 1.13.5 on Apple M1 (aarch64), with one Julia thread and one
-OpenBLAS thread. Inputs and directions come from fixed seeds. Each implementation uses
+OpenBLAS thread. The Jacobian rows were measured again for every backend on 23 December 2026 with IRDiff at `622a63e`,
+in the same environment. Inputs and directions come from fixed seeds. Each implementation uses
 a separate copy. Preparation, compilation, two numerical checks and BenchmarkTools tuning
 happen outside the timed samples. The measurement budget is 0.35 seconds per trial with
 up to 10,000 samples.
