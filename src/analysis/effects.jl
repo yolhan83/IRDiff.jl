@@ -17,7 +17,8 @@ _has_known_targets(f::FuncRef) = f in _KNOWN_MUTATING || _is_dict_write(f)
 const _KNOWN_MUTATING = _functions([
     Base.setindex!, Core.setfield!, Base.setfield!, Core.memoryrefset!, Base.copyto!, Base.fill!,
     LinearAlgebra.mul!, Base.Broadcast.materialize!, LinearAlgebra.lmul!, LinearAlgebra.rmul!,
-    LinearAlgebra.axpy!, LinearAlgebra.axpby!, _push!, _pop!, _assign!])
+    LinearAlgebra.axpy!, LinearAlgebra.axpby!, _push!, _pop!, _assign!,
+    _set_entry!, _set_region!])
 # Those of the dictionaries: the calls that give access to what they hold, and that modify them
 _is_dict_read(f::FuncRef) = f.f === _dict_value
 function _is_dict_write(f::FuncRef)
@@ -28,7 +29,7 @@ end
 function _only_reads(f::FuncRef)::Bool
     return f.f === _solve || f.f === _rsolve || f.f === _logdet || f.f === _pinv_mul ||
            f.f === _pinv_adj_mul || f.f === _qr || f.f === _qmul || f.f === _qtmul ||
-           f.f === _gpu_reduce
+           f.f === _gpu_reduce || f.f === _prod || f.f === _spectral_map
 end
 
 function _is_memory_arg(T::TypeRef)
@@ -40,7 +41,7 @@ end
 
 # A pointer gives access to the memory of the array that it comes from. The reverse of `y[I]` reads the integers of `I`.
 function _reaches_memory(T::TypeRef)
-    widen_type(T.type) <: Ptr || _is_memory_arg(T) || _holds_indices(T)
+    widen_type(T.type) <: Ptr || _is_memory_arg(T) || _holds_indices(T) || _views_bits(T)
 end
 
 # The function of the task that the statement creates

@@ -8,7 +8,8 @@
     map(_natural, d.vals))
 @inline _entry_tangents_batch(f, dxs::Tuple) = map(_entry_tangent_batch, dxs)
 for F in (typeof(copyto!), typeof(LinearAlgebra.lmul!), typeof(LinearAlgebra.rmul!),
-    typeof(LinearAlgebra.ldiv!), typeof(LinearAlgebra.rdiv!))
+    typeof(LinearAlgebra.ldiv!), typeof(LinearAlgebra.rdiv!), typeof(push_tape!),
+    typeof(_store_entry!))
     @eval @inline _entry_tangents_batch(::$F, dxs::Tuple) = dxs
 end
 
@@ -75,13 +76,19 @@ Call `ChainRulesCore.frule` per lane for `f(xs...)` and pack the `B` tangents in
 @inline function chainrule_forward_batch(
         ::Val{B}, rcfg::IRDiffForwardRuleConfig, f::F, df, xs::Tuple, dxs::Tuple) where {
         B,F}
-    y, d1 = chainrule_forward(rcfg, f, _lane(df, 1), xs, _extract_lane(dxs, 1))
+    y, dy = _call_frule(rcfg, f, _lane(df, 1), xs, _extract_lane(dxs, 1))
+    d1 = to_tangent(y, dy)
     d1 === nothing && return (y, nothing)
+    # Without derivative in any direction: another call would only repeat its effects (`randn(rng, n)` draws numbers)
+    (dy isa NoTangent || _all_constant(df, dxs)) &&
+        return (y, _pack_batch(y, d1, ntuple(_ -> to_tangent(y, NoTangent()), Val(B - 1))))
     rest = ntuple(
         i -> chainrule_forward(rcfg, f, _lane(df, i + 1), xs, _extract_lane(dxs, i + 1))[2],
         Val(B - 1))
     return (y, _pack_batch(y, d1, rest))
 end
+
+@inline _all_constant(df, dxs::Tuple) = df === nothing && all(isnothing, dxs)
 
 """
     chainrule_forward_modifying(rcfg, modified, f, df, xs::Tuple, dxs::Tuple) -> (y, dy)
@@ -98,27 +105,34 @@ end
 @inline function chainrule_forward_restored(
         ::Val{B}, rcfg::IRDiffForwardRuleConfig, modified::Tuple, f::F, df, xs::Tuple,
         dxs::Tuple) where {B,F}
-    if all(k -> k != 0 && _is_plain_array(xs[k]), modified)
-        targets = map(k -> xs[k], modified)
-        saved = map(copy, targets)
-        rest = ntuple(Val(B - 1)) do b
-            direction = chainrule_forward_modifying(
-                rcfg, modified, f, _lane(df, b), xs, _extract_lane(dxs, b))[2]
+    _all_constant(df, dxs) && return chainrule_forward_batch(Val(B), rcfg, f, df, xs, dxs)
+    in_place = all(k -> k != 0 && _is_plain_array(xs[k]), modified)
+    # The first direction runs on the arguments. The others start from the same values: these are put back, or the call
+    # receives copies, which share what the arguments share.
+    targets = in_place ? map(k -> xs[k], modified) : ()
+    saved = in_place ? map(copy, targets) :
+            ntuple(_ -> deepcopy((f, xs))::Tuple{F,typeof(xs)}, Val(B - 1))
+    y, dy = _call_frule(rcfg, f, _lane(df, 1), xs, _extract_lane(dxs, 1))
+    function tangent(d, b)
+        _returned_tangent(
+            y, to_tangent(y, d), modified, xs, _extract_lane(dxs, b))
+    end
+    d1 = tangent(dy, 1)
+    dy isa NoTangent &&
+        return (y, _pack_batch(y, d1, ntuple(b -> tangent(NoTangent(), b + 1), Val(B - 1))))
+    rest = ntuple(Val(B - 1)) do b
+        if in_place
             foreach(copyto!, targets, saved)
-            direction
-        end
-    else
-        # The last direction runs on the arguments, the others on copies, which share what the arguments share
-        rest = ntuple(Val(B - 1)) do b
-            g, ys = deepcopy((f, xs))::Tuple{F,typeof(xs)}
             chainrule_forward_modifying(
-                rcfg, modified, g, _lane(df, b), ys, _extract_lane(dxs, b))[2]
+                rcfg, modified, f, _lane(df, b + 1), xs, _extract_lane(dxs, b + 1))[2]
+        else
+            g, ys = saved[b]
+            chainrule_forward_modifying(
+                rcfg, modified, g, _lane(df, b + 1), ys, _extract_lane(dxs, b + 1))[2]
         end
     end
-    y, d = chainrule_forward_modifying(
-        rcfg, modified, f, _lane(df, B), xs, _extract_lane(dxs, B))
-    d === nothing && return (y, nothing)
-    return (y, TangentBatch((rest..., d)))
+    d1 === nothing && return (y, nothing)
+    return (y, TangentBatch((d1, rest...)))
 end
 _is_plain_array(x) = x isa Array && isbitstype(eltype(x))
 @inline _returned_tangent(y, d, modified, xs, dxs) = d

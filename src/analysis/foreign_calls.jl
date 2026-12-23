@@ -83,7 +83,8 @@ end
 function _may_lose(s::_LossSearch, id::Int, @nospecialize(stmt::Statement))::Bool
     T = _type_of_result(s, id)
     (_is_unknown_foreign_call(stmt) || _is_llvmcall(stmt) || _is_atomic_update(stmt) ||
-     _makes_task(stmt) || _sets_task_value(stmt)) &&
+     _makes_task(stmt) || _gives_tasks(stmt, T) || _sets_task_value(stmt) ||
+     _written_bits(s, id, stmt) !== nothing) &&
         return true
     s.reverse &&
         (_is_pointer_access(stmt) ||
@@ -124,7 +125,8 @@ end
 # Whether the result of the call depends on its active arguments
 function _passes_on(s::_LossSearch, id::Int, fn::FuncRef, args::Vector{Operand})::Bool
     T = TypeRef(widen_type(_type_of_result(s, id).type))
-    (_carries_derivative(T) || fn.f === Core.Intrinsics.bitcast) && return true
+    (_carries_derivative(T) || _views_bits(T) || fn.f === Core.Intrinsics.bitcast) &&
+        return true
     active = _map_types(a -> _orig_type(s, a).type, filter(a -> _is_active(s, a), args))
     _holds_digits(T) && any(A -> _is_boxed_number(A) || _holds_digits(A), active) &&
         return true
@@ -153,7 +155,7 @@ function _loss_message(
         return number && any(a -> _is_active(s, a), args) ?
                "an atomic update (`$(_extract_call(stmt).fn.f)`)" : nothing
     end
-    if _makes_task(stmt)
+    if _makes_task(stmt) || _gives_tasks(stmt, R)
         return any(a -> _is_active(s, a), _operands(stmt.args)) ?
                "a task (`Threads.@spawn`, `@async`)" : nothing
     end
@@ -163,6 +165,10 @@ function _loss_message(
                "`task_local_storage(f, key, value)` with a value that depends on the differentiated arguments" :
                nothing
     end
+    bits = _written_bits(s, id, stmt)
+    bits === nothing || return _is_active(s, bits) ?
+           "a write into an array of numbers through their bits, in a `$(_wrapper_name(_orig_type(s, bits)))` that \
+`reinterpret` gives" : nothing
     llvm = _is_llvmcall(stmt)
     if llvm || stmt.head === :foreigncall
         values = _operands(stmt.args[(llvm ? 5 : 6):end])
@@ -190,6 +196,38 @@ function _loss_message(
            "a number rebuilt from the bits of another one (`reinterpret`)" : nothing
 end
 
+# An array of integers in the memory of numbers with a derivative, as `reinterpret(Int64, y)`: it has no shadow, and what is
+# written through it would leave that of `y` as it was
+function _views_bits(T::TypeRef)::Bool
+    # Through the views of such an array too
+    while T.type isa DataType && _inactive(T.type) &&
+              T.type <: Union{Base.ReinterpretArray,SubArray,Base.ReshapedArray}
+        T = TypeRef(_params(T.type)[T.type <: Base.ReinterpretArray ? 4 : 3])
+        T.type isa DataType && !_inactive(T.type) && return true
+    end
+    return false
+end
+_wrapper_name(T::TypeRef)::Symbol = nameof(T.type::DataType)
+# The array of this kind that the statement modifies
+function _written_bits(
+        s::_LossSearch, id::Int, @nospecialize(stmt::Statement))::Union{Nothing,Operand}
+    stmt isa Expr && stmt.head in (:call, :invoke) || return nothing
+    (; fn, args) = _extract_call(stmt)
+    targets = haskey(s.mutated_args, id) ? s.mutated_args[id] :
+              fn.f !== nothing && _has_known_targets(fn) ? _known_target(fn, args) :
+              return nothing
+    k = findfirst(t -> _views_bits(_orig_type(s, t)), targets)
+    return k === nothing ? nothing : targets[k]
+end
+
+# What the calls of the code modify, for the forward mode, which only needs it for such an array
+function _written_through_bits(sci::StructuredIRCode, arg_types::TypeList,
+        ssa_types::TypeMap, config::IRDiffConfig, world::UInt)::Dict{Int,Vector{Operand}}
+    any(id -> _views_bits(TypeRef(ssa_types[id])), keys(ssa_types)) ||
+        return Dict{Int,Vector{Operand}}()
+    return collect_call_effects(sci, arg_types, config, world, ssa_types).mutated_args
+end
+
 # Types that may hold the digits of a `BigFloat`, which are integers
 function _holds_digits(T::TypeRef)
     T.type isa DataType &&
@@ -215,6 +253,15 @@ function _makes_task(@nospecialize(stmt::Statement))
         return true
     return stmt isa Expr && stmt.head === :foreigncall &&
            _foreigncall_name(stmt) === :jl_new_task
+end
+# A call that gives tasks, as `[Threads.@spawn f(x[i]) for i in 1:n]`: its result has no derivative by its type, so that its
+# code would not be looked at
+function _gives_tasks(@nospecialize(stmt::Statement), T::TypeRef)::Bool
+    stmt isa Expr && stmt.head in (:call, :invoke) || return false
+    T = TypeRef(widen_type(T.type))
+    T.type === Task && return !(_extract_call(stmt).fn.f isa Core.Builtin)
+    T.type isa DataType || return false
+    return T.type <: AbstractArray{Task} || T.type <: Tuple{Task,Vararg{Task}}
 end
 # `task_local_storage(f, key, value)`: `f` would read the value without its derivative
 function _sets_task_value(@nospecialize(stmt::Statement))

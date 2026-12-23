@@ -26,7 +26,8 @@ IRDiff aims at a right derivative or an error. This page lists what throws, then
 | `Threads.Atomic`, `@atomic` update of an active value | error | error | one element of an array for each group of iterations |
 | `ccall` and `llvmcall` on active values, LAPACK without rule (`schur`, `qr` with pivots) | error | error | a rule |
 | `qr` of a matrix with more columns than rows, last columns of its square `Q` | error | error | `Matrix(F.Q)` |
-| Number rebuilt from its bits (`reinterpret`) | error | error | a rule |
+| Number rebuilt from its bits (`reinterpret`), or written through them (`reinterpret(Int64, y)[1] = i`) | error | error | a rule |
+| Integers as the argument to differentiate (`3`, `[1, 2]`) | error | error | `3.0`, `float(x)` |
 | Memory accessed through a pointer | error | yes | the array itself |
 | Values whose type is not inferred (`Any`, globals that are not `const`) | error | yes, slower | `@code_warntype` |
 | Variable modified by a closure, without a type (`Core.Box`) | yes, slower. Error for an array assigned again before the closure, a recursive local function, a variable with more than 3 types | yes, slower | see [Types that are not inferred](@ref) |
@@ -53,7 +54,8 @@ the factorizations `cholesky`, `lu`, `qr`, thin `svd`, and `eigen` and `eigvals`
 
 IRDiff has native rules for dense real `Float32` and `Float64` matrices for thin `svd`, `svdvals`, the spectral
 norm (`opnorm(A)`), and the matrix exponential. Use a real `Symmetric` or `Hermitian` wrapper for `eigen` and
-`eigvals`, and a positive definite matrix in such a wrapper for the principal matrix square root. The derivatives
+`eigvals`, for `A^2.5`, `exp`, `cos`, `cbrt`... of a symmetric matrix, whose eigenvalues may be equal, and a positive
+definite matrix in such a wrapper for the principal matrix square root. The derivatives
 of LU assume that the pivot choices stay fixed. For singular vectors, use full-rank inputs with distinct singular
 values. Only the leading singular value needs to be simple and nonzero for the first derivative of the spectral norm.
 
@@ -204,6 +206,8 @@ DI.gradient(with_ref, AutoIRDiff(), [1.0, 2.0])
 - **Large reductions** (`sum`, `mapreduce`) of the differentiated function are computed from left to right, not pairwise:
   the last bits of the value may differ from those of Base.
 - **A wrong rule** gives a wrong derivative.
+- **A result read from a cache** that an earlier call has filled, such as a global `Dict`, is a constant: its derivative is
+  zero.
 - **Your own methods of Base functions** (`size`, `similar`, `==`, `copyto!`...) must keep the meaning of those of Julia: a
   `size` that modifies its argument, or a `similar` whose content is used, gives a wrong derivative.
 - **A prepared object** holds memory that is reused: do not share it between tasks, and

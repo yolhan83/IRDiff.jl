@@ -29,6 +29,10 @@ A function named with [`@ignore_rules`](@ref) skips 3, 4 and 5: its code is diff
 The `rrule`s of ChainRules.jl itself are only used for the code of LinearAlgebra: for the functions of Base,
 differentiating their code is faster. The rules of other packages and your own are always used.
 
+A broadcast or a reduction (`g.(x)`, `sum(g, x)`) follows the rules of `g`, and of the functions that `g` calls. It then
+calls `g` for one element at a time, which is slower than the broadcast of a function without rule. On a GPU it stays a
+broadcast: the rule of `g` must then be code that the GPU can run.
+
 A rule defined after a first derivative is taken into account: the derivatives already compiled are compiled again.
 
 ## ChainRules

@@ -501,7 +501,7 @@ Base.@constprop :none function _forward_function!(c::_FwdCall)
     rule = c.fn.f === nothing ? :recurse :
            resolve_forward_rule(c.fn, argts.type, b.config, b.world)
     # A rule of ChainRules for abstract types may hide a better one for the types met at run time
-    rule === :chainrule && !is_concrete && (rule = :recurse)
+    rule in (:chainrule, :transposed_chainrule) && !is_concrete && (rule = :recurse)
     if !_is_nothing(precision)
         is_concrete ||
             _throw_unsupported_forward("`setprecision` of a function whose type is not inferred")
@@ -524,6 +524,13 @@ Base.@constprop :none function _forward_function!(c::_FwdCall)
             _emit_rule!(c, chainrule_forward_modifying, chainrule_forward_restored,
                 Operand[], Operand[rcfg, Operand(Tuple(modified)), c.f, c.df])
         end
+    elseif rule === :transposed_chainrule
+        _warn_chainrule(b.config, c.fn, argts)
+        _emit_rule!(c, transposed_chainrule,
+            Operand[Operand(IRDiffRuleConfig(b.config)), c.f, c.df])
+    elseif rule === :transposed_enzyme
+        _emit_rule!(c, transposed_enzyme,
+            Operand[Operand(_rule_config(length(c.args))), Operand(c.typ.type), c.f, c.df])
     elseif is_concrete
         _forward_plan!(c, precision)
     elseif _is_nothing(precision) && _is_split_call(FT, c.types, b.world)

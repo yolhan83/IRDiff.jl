@@ -296,6 +296,14 @@ function _seed_return!(
         am.shadows[ret_v] = Operand(emit_pop!(rev_b, block, slot, et))
     end
     sh = get_shadow(am, ret_v)
+    slot = _return_shadow_slot(rev_b.tape_layout)
+    if _raw(sh) === nothing && slot !== nothing
+        # Nothing else in the reverse pass uses this shadow, as that of a tuple made for the result: the forward pass has
+        # left it for the caller
+        S = TypeRef(shadow_type_for_arg(T, act))
+        sh = Operand(emit!(rev_b, block,
+            Expr(:call, GlobalRef(IRDiff, :_return_shadow), Argument(2), Val(slot)), S))
+    end
     _raw(sh) === nothing ||
         emit!(
             rev_b, block, Expr(:call, GlobalRef(IRDiff, :_seed_shadow!), _raw(sh), dsh),

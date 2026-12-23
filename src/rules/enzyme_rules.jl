@@ -32,13 +32,19 @@ function is_enzyme_inactive(f::FuncRef, argtypes::TypeRef, inlining::Bool = fals
            _matches_inactive(TypeRef(typeof(EnzymeRules.inactive_noinl)), FT, ts)
 end
 
-function _matches_inactive(rule::TypeRef, FT::TypeRef, ts::TypeList)::Bool
+# The packages whose rules give the derivative of the code itself, for functions of Julia
+_is_rule_library(m::Method)::Bool = nameof(Base.moduleroot(m.module)) in (
+    :IRDiff, :Enzyme, :EnzymeCore, :ChainRules)
+
+function _matches_inactive(
+        rule::TypeRef, FT::TypeRef, ts::TypeList, user_only::Bool = false)::Bool
     full_sig = TypeRef(Tuple{rule.type,FT.type,_raw_types(ts)...})
     full_sig.type === Union{} && return false
     ms = Base._methods_by_ftype(full_sig.type, -1, Base.get_world_counter())
     ms isa Vector || return false
     for mm in ms
         cand = (mm::Core.MethodMatch).method
+        user_only && _is_rule_library(cand) && continue
         ps = _params(cand.sig)
         if length(ps) >= 2
             p2 = ps[2]

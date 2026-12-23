@@ -624,15 +624,17 @@ function B_mr_ulp(a, b)
 end
 
 @testset "Reverse: integer inputs, tuples, shapes of the result" begin
-    # Int input, at the branch point: 0
-    @test DI.derivative(B_f_int, B_REV, 1) == 0
+    # Int input: a clear error, unless it is a constant
+    @test_throws "integers have no derivative" DI.derivative(B_f_int, B_REV, 1)
+    @test_throws "integers have no derivative" DI.gradient(sum, B_REV, [1, 2])
+    @test_throws "integers have no derivative" DI.jacobian(x -> 2 .* x, B_REV, [1, 2])
+    @test DI.gradient((x, n) -> n * sum(x), B_REV, [1.0, 2.0], DI.Constant(3)) == [3.0, 3.0]
     # Integer literals: 0.0
     @test DI.derivative(B_f_lit, B_REV, 1.0) === 0.0
     # Int or Float64 result: 0.0
     @test DI.derivative(B_f_mix, B_REV, 1.0) === 0.0
 
     # A tuple result is refused with a clear error
-    @test DI.derivative(B_f_crash, B_REV, 0) == 0
     @test_throws ArgumentError DI.derivative(B_f_crash, B_REV, 1)
     @test_throws ArgumentError DI.derivative(B_f_crash_nb, B_REV, 0)
 
@@ -793,9 +795,11 @@ end
         @test occursin("foreign call", msg)
         @test occursin("sqrt", msg)
     end
-    # A `ccall` on an inactive Int is not refused: the derivative is zero in both modes
-    @test DI.derivative(B_f_cint, B_FWD, 4) == 0
-    @test DI.derivative(B_f_cint, B_REV, 4) == 0
+    # A `ccall` on a constant Int is not refused
+    @test DI.derivative((x, n) -> x * B_f_cint(n), B_FWD, 2.0, DI.Constant(4)) ==
+          B_f_cint(4)
+    @test DI.derivative((x, n) -> x * B_f_cint(n), B_REV, 2.0, DI.Constant(4)) ==
+          B_f_cint(4)
     # Another active foreign call: refused in both modes
     B_f_abs(x) = x == 1.0 ? 0.0 : ccall(:abs, Float64, (Float64,), x)
     @test_throws ArgumentError DI.derivative(B_f_abs, B_FWD, 4.0)

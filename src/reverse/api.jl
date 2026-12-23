@@ -3,6 +3,7 @@
 =============================================================================#
 
 function prepare_pullback(f, x, contexts...; backend::AutoIRDiff = AutoIRDiff())::ADPrep
+    _check_input(x)
     acts = (ACT_CONST, _arg_activity(x), map(_arg_activity, contexts)...)
     return prepare_ad(f, x, contexts...; activities = acts, config = IRDiffConfig(backend))
 end
@@ -14,6 +15,7 @@ Prepare a reverse-mode pullback for an in-place function `f!(y, x, contexts...)`
 """
 function prepare_pullback_inplace(
         f!, y, x, contexts...; backend::AutoIRDiff = AutoIRDiff())::ADPrep
+    _check_input(x)
     acts = (ACT_CONST, ACT_DUPLICATED, _arg_activity(x), map(_arg_activity, contexts)...)
     cfg = _with_discarded_result(IRDiffConfig(backend), true)
     return prepare_ad(
@@ -21,6 +23,7 @@ function prepare_pullback_inplace(
 end
 
 function prepare_gradient(f, x, contexts...; backend::AutoIRDiff = AutoIRDiff())::ADPrep
+    _check_input(x)
     acts = (ACT_CONST, _arg_activity(x), map(_arg_activity, contexts)...)
     return prepare_ad(f, x, contexts...; activities = acts, config = IRDiffConfig(backend))
 end

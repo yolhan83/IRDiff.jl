@@ -47,6 +47,14 @@ function unbroadcast_add!(dx::AbstractArray{T,M}, dval::AbstractArray{S,N}) wher
     return dx
 end
 
+# The cotangent of a broadcast, for a matrix that stores a part of its entries. A sparse vector may be broadcast along the
+# columns of the result.
+function _accumulate_broadcast!(dx::PartialMatrix, dval)
+    d = Array(dval)
+    size(d) == size(dx) && return accumulate_natural!(dx, d)
+    return accumulate_natural!(dx, unbroadcast_add!(zeros(eltype(d), size(dx)), d))
+end
+
 @inline unbroadcast_scalar(::Nothing) = nothing
 @inline unbroadcast_scalar(dval::Number) = dval
 @inline unbroadcast_scalar(dval::Union{Tuple,AbstractArray}) = sum(dval)

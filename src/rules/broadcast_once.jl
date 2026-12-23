@@ -170,7 +170,7 @@ struct _PullPartial{At,N} end
 @inline _pull_record!(::Nothing, dy, records, k) = nothing
 @inline function _pull_record!(dx::AbstractArray, dy, records, k::K) where {K}
     dval = k.(dy, records)
-    dx isa PartialMatrix ? accumulate_natural!(dx, Array(dval)) : unbroadcast_add!(dx, dval)
+    dx isa PartialMatrix ? _accumulate_broadcast!(dx, dval) : unbroadcast_add!(dx, dval)
     return nothing
 end
 @inline function _pull_record!(dx::Base.RefValue, dy, records, k::K) where {K}

@@ -63,7 +63,7 @@ end
 @inline function _bc_arg_add_inplace!(
         dx::AbstractArray, f::F, ::Val{I}, dy, flat_args::Tuple) where {F,I}
     dx isa PartialMatrix &&
-        return accumulate_natural!(dx, Array(_bc_arg_deriv(f, Val(I), dy, flat_args)))
+        return _accumulate_broadcast!(dx, _bc_arg_deriv(f, Val(I), dy, flat_args))
     if size(dx) == size(dy)
         if length(flat_args) == 1 && _is_known_prim_unary(f)
             dx .+= _bc_prim_unary_rev.(f, flat_args[1], dy)
@@ -153,7 +153,7 @@ end
         dx::AbstractArray, f::F, mask::UInt64, dy, flat_args::Tuple) where {F}
     kern = _BwdSeededMask{F}(f, mask)
     dx isa PartialMatrix &&
-        return accumulate_natural!(dx, Array(kern.(dy, flat_args...)))
+        return _accumulate_broadcast!(dx, kern.(dy, flat_args...))
     if size(dx) == size(dy)
         dx .+= kern.(dy, flat_args...)
         return dx

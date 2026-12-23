@@ -19,7 +19,9 @@
 end
 
 # Elements carry both value and derivative through the reduction operator
-@inline function _jvp_mapreduce(f, df, op, x, dx, nt::NamedTuple)
+#
+# `dinit`: the tangent of the keyword `init`
+@inline function _jvp_mapreduce(f, df, op, x, dx, nt::NamedTuple, dinit = nothing)
     k = elementwise_kernel(f, df, (x,), (dx,))
     # StridedVector also includes device arrays that forbid scalar indexing.
     if (op === Base.add_sum || op === (+)) && isempty(nt) && k isa _DualKernel &&
@@ -30,20 +32,32 @@ end
     end
     bc = Base.Broadcast.instantiate(Base.Broadcast.broadcasted(
         k, x, _drop_nothing((dx,))...))
-    return _reduce_duals(op, bc, nt)
+    return _reduce_duals(op, bc, nt, dinit)
 end
+@inline _init_tangent(nt::NamedTuple, dnt) = haskey(nt, :init) ?
+                                             tangent_getfield(nt.init, dnt, :init) : nothing
 # The operators of `FastMath` on dual numbers: Base gives the array of the result of a reduction the type of a number
 @inline _plain_op(op) = op
 @inline _plain_op(::typeof(Base.FastMath.max_fast)) = max
 @inline _plain_op(::typeof(Base.FastMath.min_fast)) = min
 @inline _plain_op(::typeof(Base.FastMath.add_fast)) = +
 @inline _plain_op(::typeof(Base.FastMath.mul_fast)) = *
-@inline _reduce_duals(op, bc, nt::NamedTuple) = _reduce_plain_duals(
-    _plain_op(op), bc, _dual_init(nt))
+@inline _reduce_duals(op, bc, nt::NamedTuple, dinit) = _reduce_plain_duals(
+    _plain_op(op), bc, _dual_init(nt, dinit))
 # An `init` of the type of the numbers: the reduction gives dual numbers, and Base types its result after `init`
-@inline _dual_init(nt::NamedTuple) = haskey(nt, :init) && nt.init isa Real ?
-                                     merge(
+@inline _dual_init(nt::NamedTuple, ::Nothing) = haskey(nt, :init) && nt.init isa Real ?
+                                                merge(
     nt, (init = _ScalarDual(nt.init, zero(nt.init)),)) : nt
+@inline _dual_init(nt::NamedTuple, dinit) = merge(
+    nt, (init = _dual_number(nt.init, dinit),))
+@inline _dual_number(x::Real, dx) = _ScalarDual(x, convert(typeof(x), dx))
+@inline _dual_number(x::Complex, dx) = Complex(
+    _dual_number(real(x), real(dx)), _dual_number(imag(x), imag(dx)))
+@inline _dual_number(x::Tuple, dx::Tuple) = map(_dual_number, x, dx)
+_dual_number(x, dx) = _throw_active_init(x)
+@noinline _throw_active_init(x) = throw(ArgumentError(
+    "IRDiff forward mode cannot differentiate a reduction whose `init`, a `$(typeof(x))`, depends on the \
+    differentiated arguments. Add it to the result of the reduction instead."))
 @inline function _reduce_plain_duals(op, bc, nt::NamedTuple)
     if haskey(nt, :dims) && !(nt.dims isa Colon)
         r = mapreduce(identity, op, Base.Broadcast.materialize(bc); nt...)
@@ -70,28 +84,36 @@ const _Reduction = Union{typeof(sum),typeof(prod),typeof(maximum),typeof(minimum
     xs[1], dxs[1], xs[2], xs[3], dxs[3], (;))
 
 @inline jvp(::typeof(Core.kwcall), xs::Tuple{NamedTuple,_Reduction,_NumArray}, dxs::Tuple) = _jvp_mapreduce(
-    identity, nothing, _reduction_op(xs[2]), xs[3], dxs[3], xs[1])
+    identity, nothing, _reduction_op(xs[2]), xs[3], dxs[3], xs[1],
+    _init_tangent(xs[1], dxs[1]))
 @inline jvp(::typeof(Core.kwcall), xs::Tuple{NamedTuple,typeof(sum),_NumArray}, dxs::Tuple) = (
-    sum(xs[3]; xs[1]...), sum(dxs[3]; _drop_init(xs[1])...))
+    sum(xs[3]; xs[1]...),
+    _sum_tangent(xs[3], dxs[3], xs[1], _init_tangent(xs[1], dxs[1])))
+@inline _sum_tangent(x, ::Nothing, nt::NamedTuple, ::Nothing) = nothing
+@inline _sum_tangent(x, dx, nt::NamedTuple, ::Nothing) = sum(dx; _drop_init(nt)...)
+@inline _sum_tangent(x, dx, nt::NamedTuple, dinit) = sum(
+    dx === nothing ? zero(x) : dx; merge(nt, (init = dinit,))...)
 @inline _drop_init(nt::NamedTuple{N}) where {N} = :init in N ?
                                                   Base.structdiff(
     nt, NamedTuple{(:init,)}) :
                                                   nt
 @inline jvp(::typeof(Core.kwcall), xs::Tuple{NamedTuple,_Reduction,Any,_NumArray}, dxs::Tuple) = _jvp_mapreduce(
-    xs[3], dxs[3], _reduction_op(xs[2]), xs[4], dxs[4], xs[1])
+    xs[3], dxs[3], _reduction_op(xs[2]), xs[4], dxs[4], xs[1],
+    _init_tangent(xs[1], dxs[1]))
 @inline jvp(::typeof(Core.kwcall),
 xs::Tuple{NamedTuple,typeof(mapreduce),Any,Any,_NumArray}, dxs::Tuple) = _jvp_mapreduce(
-    xs[3], dxs[3], xs[4], xs[5], dxs[5], xs[1])
+    xs[3], dxs[3], xs[4], xs[5], dxs[5], xs[1], _init_tangent(xs[1], dxs[1]))
 
-@inline function _jvp_extrema(f, df, x, dx, nt::NamedTuple)
+@inline function _jvp_extrema(f, df, x, dx, nt::NamedTuple, dinit = nothing)
     k = elementwise_kernel(f, df, (x,), (dx,))
     bc = Base.Broadcast.instantiate(Base.Broadcast.broadcasted(
         k, x, _drop_nothing((dx,))...))
-    return _reduce_extrema(bc, nt)
+    return _reduce_extrema(bc, dinit === nothing ? nt : _dual_init(nt, dinit))
 end
 @inline function _jvp_mapreduce(
-        f::Base.ExtremaMap, df, ::typeof(Base._extrema_rf), x, dx, nt::NamedTuple)
-    return _jvp_extrema(f.f, tangent_getfield(f.f, df, :f), x, dx, nt)
+        f::Base.ExtremaMap, df, ::typeof(Base._extrema_rf), x, dx, nt::NamedTuple,
+        dinit = nothing)
+    return _jvp_extrema(f.f, tangent_getfield(f.f, df, :f), x, dx, nt, dinit)
 end
 @inline function _reduce_extrema(bc, nt::NamedTuple)
     if haskey(nt, :dims) && !(nt.dims isa Colon)
@@ -109,9 +131,9 @@ end
 @inline jvp(::typeof(extrema), xs::Tuple{Any,_NumArray}, dxs::Tuple) = _jvp_extrema(
     xs[1], dxs[1], xs[2], dxs[2], (;))
 @inline jvp(::typeof(Core.kwcall), xs::Tuple{NamedTuple,typeof(extrema),_NumArray}, dxs::Tuple) = _jvp_extrema(
-    identity, nothing, xs[3], dxs[3], xs[1])
+    identity, nothing, xs[3], dxs[3], xs[1], _init_tangent(xs[1], dxs[1]))
 @inline jvp(::typeof(Core.kwcall), xs::Tuple{NamedTuple,typeof(extrema),Any,_NumArray}, dxs::Tuple) = _jvp_extrema(
-    xs[3], dxs[3], xs[4], dxs[4], xs[1])
+    xs[3], dxs[3], xs[4], dxs[4], xs[1], _init_tangent(xs[1], dxs[1]))
 
 const _LinearKw = Union{typeof(cumsum),typeof(reverse),typeof(repeat),typeof(diff)}
 @inline function jvp(

@@ -380,10 +380,13 @@ function should_block_inlining(interp::IRDiffInterpreter, mi::MethodInstance)::B
         return true
     _is_kept_number_operation(f, F, args, types, mi.def) && return true
     _is_array_operation(f, args, types, forward) && return true
+    _is_spectral_call(f, types) && return true
+    (_is_sort_algorithm(f, types) || _random_fill_target(f, types) != 0) && return true
     if forward
         f.f === Core.kwcall && length(args) == 3 && args[2].type === typeof(sort) &&
             _is_sort_call(f, args) && return true
-        return _should_block_inlining_forward(interp, mi, f, args)
+        _should_block_inlining_forward(interp, mi, f, args) && return true
+        return interp.config.reverse_rules && _has_reverse_rule(interp, mi, f, args)
     end
     return _is_rewritten_operation(f, args, types) || _has_reverse_rule(interp, mi, f, args)
 end
@@ -730,5 +733,6 @@ function _capture_with_boxes(@nospecialize(tt::Type{<:Tuple}), config::IRDiffCon
     config.forward || _count_array_loops!(sci, config.verify_ir)
     # Each return must end the code that runs (see `early_returns.jl`)
     _lift_nested_returns!(sci, inferred.type, config.verify_ir)
+    config.forward || _lift_loop_exits!(sci, config.verify_ir)
     return (mi, sci, inferred, config)
 end

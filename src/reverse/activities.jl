@@ -11,8 +11,18 @@
 
 @inline _arg_activity(x) = classify_type(Core.Typeof(x))
 
+# An integer has no derivative: its zeros would pass for a result
+_check_input(x) = nothing
+function _check_input(x::Union{
+        Integer,Complex{<:Integer},AbstractArray{<:Union{Integer,Complex{<:Integer}}}})
+    throw(ArgumentError(
+        "IRDiff cannot differentiate with respect to an argument of type `$(typeof(x))`: integers have no derivative. \
+        Pass floating point numbers, such as `3.0` or `float(x)`."))
+end
+
 # Activity of the argument to differentiate, asked when the derivative is prepared
 function _input_activity(@nospecialize(x))::ActivityKind
+    _check_input(x)
     T = Core.Typeof(x)
     _hides_activity(TypeRef(T)) &&
         throw(ArgumentError("IRDiff reverse mode cannot differentiate \

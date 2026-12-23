@@ -102,7 +102,8 @@ function _compile_forward_plan(
     active_args = Bool[i <= n_fixed ? flags[i] : any(@view flags[i:end])
                        for i in 1:length(sci.argtypes)]
     sci_types = _map_types(widen_type, sci.argtypes)
-    lost = _lost_derivatives(sci, active_args, (), index.dead, sci_types, index.types)
+    lost = _lost_derivatives(sci, active_args, (), index.dead, sci_types, index.types;
+        mutated_args = _written_through_bits(sci, sci_types, index.types, config, world))
     b = FwdBuilder(emissions, sci.entry, 0, 0, TypeMap(), closure_types, index,
         sci_types, _read_only_allocations(index), lost,
         _maybe_undef_values(index), Set{IRKey}(), R, config, world, in_progress,

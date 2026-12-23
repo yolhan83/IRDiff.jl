@@ -2,7 +2,7 @@ module SilentTests
 
 # A derivative is right or an error is thrown: it is never lost silently
 
-using IRDiff, JLArrays, LinearAlgebra, SparseArrays, StaticArrays, Test
+using IRDiff, JLArrays, LinearAlgebra, Random, SparseArrays, StaticArrays, Test
 using IRDiff: ChainRulesCore
 using IRDiff.EnzymeCore: EnzymeRules
 import DifferentiationInterface as DI
@@ -920,6 +920,514 @@ end
         s))
         @test check(f, REV)
         @test check(f, FWD)
+    end
+end
+
+# A `break` inside an `if` that other code of the iteration follows: the reverse pass used to run this code for the last
+# iteration too
+const COLUMNS = [1, 2, 3, 5]
+function break_in_if(x)
+    s = 0.0
+    for c in 1:3
+        k = COLUMNS[c]
+        while true
+            if k < 99
+                k < COLUMNS[c + 1] || break
+                v = x[k]
+            else
+                v = 2x[k]
+            end
+            k += 1
+            s += v^2
+        end
+    end
+    return s
+end
+function break_and_continue(x)
+    s, k = 0.0, 0
+    while true
+        k += 1
+        if isodd(k)
+            k > 4 && break
+            x[k] > 1.9 && continue
+            v = x[k]
+        else
+            k > 4 && break
+            v = 2x[k]
+        end
+        s += v^2
+    end
+    return s
+end
+function break_with_mutation(x)
+    y, k = copy(x), 0
+    while true
+        k += 1
+        if k > 1
+            if k == 4
+                y[1] *= 2
+                break
+            end
+            y[k] *= y[k - 1]
+        end
+        y[k] = y[k]^2
+    end
+    return sum(y)
+end
+function return_in_loop(x)
+    s, n = x[1], 0
+    while true
+        n += 1
+        if s < 3
+            n > 6 && break
+            s = s * 1.5 + x[3]
+        elseif s < 50
+            s = s * s
+        else
+            return s * x[4]
+        end
+        s += sin(x[4])
+    end
+    return s^2
+end
+@testset "Exit from a loop inside an if" begin
+    x = [0.6, 1.5, 2.0, 0.7]
+    for f in (break_in_if, break_and_continue, break_with_mutation, return_in_loop),
+        b in (REV, FWD)
+
+        @test check(f, b, x)
+    end
+    for f in (break_in_if, break_and_continue)
+        H = DI.hessian(f, DI.SecondOrder(FWD, REV), x)
+        @test H ≈ DI.hessian(f, DI.SecondOrder(FWD, FWD), x)
+    end
+end
+
+# Julia sorts numbers as integers with the same bits from 11 elements on
+@testset "Sort" begin
+    x = [-1.5 + 0.37 * mod(7i, 20) for i in 1:20]
+    c = 1.0:20.0
+    for f in (x -> dot(sort(x), c), x -> dot(sort(x; rev = true), c),
+            x -> dot(sort(x; by = abs), c), x -> (y = copy(x); sort!(y); dot(y, c)),
+            x -> (y = copy(x); sort!(view(y, 3:18)); dot(y, c)),
+            x -> partialsort(x, 3), x -> (y = copy(x); dot(partialsort!(y, 3:6), 1:4)),
+            x -> dot(sort(reshape(vcat(x, 2x), 20, 2); dims = 1), [c c])),
+        b in (REV, FWD)
+
+        @test check(f, b, x)
+    end
+end
+
+@testset "Random numbers" begin
+    x = [0.6, 1.5, 2.0]
+    function sde(fill_random!, x)
+        rng, dw, u = Xoshiro(1), zeros(3), copy(x)
+        for _ in 1:3
+            fill_random!(rng, dw)
+            u .= 0.9 .* u .+ 0.3 .* u .* dw
+        end
+        return sum(abs2, u)
+    end
+    # The buffer has held differentiated numbers
+    function reused(fill_random!, x)
+        t = x .^ 2
+        s = sum(t)
+        fill_random!(Xoshiro(1), t)
+        return s + dot(t, x)
+    end
+    for fill_random! in (randn!, rand!, randexp!), b in (REV, FWD)
+        @test check(x -> sde(fill_random!, x), b, x)
+        @test check(x -> reused(fill_random!, x), b, x)
+    end
+    f(x) = dot(x, randn(Xoshiro(3), 3))
+    for b in (REV, FWD)
+        y, g = DI.value_and_gradient(f, b, x)
+        @test y == f(x) && g ≈ randn(Xoshiro(3), 3)
+        @test check(x -> sum(x[1] .* rand(Xoshiro(1), 20)), b, x)
+    end
+    @test check(
+        x -> sde(randn!, x), AutoIRDiff(checkpointing = Revolve(2)), x)
+end
+
+@testset "Sparse matrices made of active values" begin
+    x = [0.6, 1.5, 2.0, 0.7, -1.2, 0.4]
+    A(x) = sparse([1, 2, 3, 1], [1, 2, 3, 3], x[1:4])
+    S = sparse([1.0 0 2; 0 3 0; 4 0 5])
+    for f in (x -> sum(abs2, A(x) * x[4:6]), x -> sum(abs2, A(x)' * x[4:6]),
+            x -> sum(abs2, A(x) * A(x)'), x -> sum(abs2, (x[1] * S + x[2] * I) * x[4:6]),
+            x -> sum(A(x)) * x[1], x -> sum(abs2, view(A(x), :, 1:2) * x[1:2]),
+            x -> sum(abs2, UpperTriangular(A(x)) * x[4:6]),
+            x -> sum(abs2, Symmetric(A(x)) * x[4:6]),
+            x -> sum(abs2, M * sparsevec([1, 3], x[1:2])),
+            x -> (B = A(x); B[1, 3] = x[5]^2; B[2, 2] *= x[1]; sum(abs2, B * x[4:6]))),
+        b in (REV, FWD)
+
+        @test check(f, b, x)
+    end
+end
+
+# Writes that change which entries are stored
+@testset "New entries of a sparse array" begin
+    x = [0.6, 1.5, 2.0, 0.7, -1.2, 0.4]
+    A(x) = sparse([1, 2, 3, 1], [1, 2, 3, 3], x[1:4])
+    q(B, x) = sum(abs2, B * x[4:6])
+    function assembled(x)
+        B, s = spzeros(3, 3), 0.0
+        for i in 1:3, j in 1:3
+            abs(i - j) <= 1 && (B[i, j] += x[i] * x[j + 3])
+            i == j && (s += q(B, x))
+        end
+        return s
+    end
+    function used_before(x)
+        B = A(x)
+        s = q(B, x)
+        B[2, 1] = x[5]
+        B[3, 1] = x[6]^2
+        B[2, 1] *= x[1]
+        return s * q(B, x)
+    end
+    function in_vector(x)
+        u = sparsevec([1], x[1:1], 3)
+        u[3] = x[2]
+        u[2] = x[3]
+        return sum(abs2, u) + dot(u, x[4:6])
+    end
+    function into_constant(x)
+        B = sparse([1.0 0 0; 0 2 0; 0 0 3])
+        B[1, 2] = x[1]
+        return q(B, x)
+    end
+    into(write!) = x -> (B = A(x); write!(B, x); q(B, x))
+    writes = ((B, x) -> B[:, 1] = x[4:6], (B, x) -> B[2, :] = x[4:6],
+        (B, x) -> B[1:2, 1:2] = x[1:2] * x[3:4]', (B, x) -> B[1:2, 2] .= x[5],
+        (B, x) -> B[:, 1] .= x[4:6] .^ 2, (B, x) -> B[:, 1] .+= x[4:6],
+        (B, x) -> B .= B .* x[5] .+ sparse(x[1:3] * x[4:6]'),
+        (B, x) -> view(B, :, 1)[2] = x[5], (B, x) -> B[2] = x[5],
+        (B, x) -> B[:, 1] = sparsevec([2], x[5:5], 3), (B, x) -> B[2, 1] = 5.0,
+        # Through a transpose or a view of one
+        (B, x) -> B'[3, 2] = x[5]^2, (B, x) -> transpose(B)[3, 2] = x[5]^2,
+        (B, x) -> B'[4] = x[5], (B, x) -> B'[:, 1] = x[4:6],
+        (B, x) -> B'[1:2, 2:3] = x[1:2] * x[3:4]', (B, x) -> B' .= x[1:3] .* x[4:6]',
+        (B, x) -> B' .= x[5], (B, x) -> view(B', :, 2)[3] = x[5]^2,
+        (B, x) -> view(B', :, 2) .= x[4:6], (B, x) -> view(B, :, 2:3)'[2, 2] = x[5]^2,
+        (B, x) -> view(B, :, 2)[1:2] = x[4:5])
+    for f in (assembled, used_before, in_vector, into_constant, map(into, writes)...),
+        b in (REV, FWD)
+
+        @test check(f, b, x)
+    end
+    # Complex numbers and vectors
+    f1 = x -> (B = spzeros(ComplexF64, 2, 2);
+    B'[1, 2] = Complex(x[1], x[2]);
+    abs2(sum(B .* [1 2im; 3im 4]) + x[3]))
+    f2 = x -> (v = sparsevec([1], x[1:1], 3); v'[1, 3] = x[2]^2; sum(abs2, v) * x[3])
+    @test all(check(f, b) for f in (f1, f2), b in (REV, FWD))
+    @test_throws DimensionMismatch DI.gradient(into((B, x) -> B'[:, 1] = x[4:5]), REV, x)
+    for f in (assembled, used_before)
+        @test DI.hessian(f, DI.SecondOrder(FWD, REV), x) ≈
+              DI.hessian(f, DI.SecondOrder(FWD, FWD), x)
+    end
+end
+
+# A lazy broadcast that holds an active number, made elsewhere than where it is used
+@noinline lazy_product(x) = Base.Broadcast.broadcasted(*, x[1], x)
+@noinline of_lazy(bc) = Base.Broadcast.materialize(bc)
+@noinline copy_of_lazy(bc) = copy(Base.Broadcast.instantiate(bc))
+@noinline sum_of_lazy(bc) = sum(Base.Broadcast.instantiate(bc))
+@noinline into_buffer(bc) = (y = zeros(3); y .= bc; y)
+@testset "Lazy broadcast given to a function" begin
+    for f in (
+            x -> sum(abs2, of_lazy(lazy_product(x))), x -> sum_of_lazy(lazy_product(x))^2,
+            x -> sum(abs2, copy_of_lazy(lazy_product(x))),
+            x -> sum(abs2, into_buffer(lazy_product(x))),
+            x -> sum(abs2, of_lazy(Base.Broadcast.broadcasted(+, lazy_product(x), x[2])))),
+        b in (REV, FWD)
+
+        @test check(f, b)
+    end
+end
+
+@testset "Reductions with an active init" begin
+    for f in (x -> sum(x[2:3]; init = x[1]^2), x -> sum(sin, x[2:3]; init = x[1]^2),
+            x -> maximum(x[2:3]; init = 10x[1]), x -> prod(x[2:3]; init = x[1]^2),
+            x -> sum([1.0, 2.0]; init = x[1]^2),
+            x -> abs2(sum(abs2, x[2:3]; init = complex(x[1], x[2]^2))),
+            x -> abs2(prod(x[2:3]; init = complex(x[1], x[2]^2))),
+            x -> (t = extrema(x[2:3]; init = (x[1], 10x[1])); t[1] * t[2])),
+        b in (REV, FWD)
+
+        @test check(f, b)
+    end
+    @test DI.derivative(t -> sum([1.0, 2.0]; init = t^2), FWD, 3.0) == 6
+    # Numbers in another object
+    pair(t) = SVector(t, t^2)
+    objects = (x -> sum(abs2, mapreduce(pair, +, x; init = SVector(x[1], 2x[2]))),
+        x -> sum(abs2, sum(pair, x; init = SVector(x[1], 0.0))),
+        x -> sum(abs2, mapreduce(pair, +, x; init = SVector(1.0, 2.0))),
+        x -> sum(abs2, mapreduce(t -> [t, t^2], +, x; init = [x[1], 0.0])),
+        x -> sum(abs2,
+            mapreduce(t -> (t, t^2, 1.0), (p, q) -> p .+ q, x;
+                init = (x[1], x[2], 0.0))),
+        x -> (r = mapreduce(t -> (a = t, b = t^2),
+            (p, q) -> (a = p.a + q.a, b = p.b * q.b), x; init = (a = x[1], b = x[2]));
+        r.a * r.b))
+    for f in objects, b in (REV, FWD)
+        @test check(f, b)
+        @test first(DI.value_and_gradient(f, b, X)) === f(X)
+    end
+    @test check(
+        x -> sum(
+            sum, mapreduce(pair, +, reshape(x, 1, 3); dims = 2,
+                init = SVector(x[1], 0.0))), FWD)
+end
+
+@testset "Views of a transpose" begin
+    x = [1.0, 2.0, 3.0, 4.0]
+    for f in (x -> sum(abs2, view(x', :, 2)), x -> sum(abs2, view(transpose(x), 1, :)),
+            x -> sum(abs2, view(x', 1:2, 1)), x -> sum(abs2, view(view(x, 1:2, 1:2)', :, 2)),
+            x -> sum(abs2, (view(x, :, 2)')'),
+            x -> (B = x .* 1; view(B', :, 2)[1] = x[1, 1]^2; sum(abs2, B))),
+        b in (REV, FWD)
+
+        @test check(x -> f(reshape(x, 2, 2)), b, x)
+    end
+end
+
+struct OneArray
+    a::Vector{Float64}
+end
+mutable struct ArrayAndNumber
+    a::Vector{Float64}
+    s::Float64
+    n::Int
+end
+@testset "Cotangents of tuples and structs" begin
+    o = ones(3)
+    pb(f, s) = only(DI.pullback(f, REV, X, (s,)))
+    @test pb(x -> (2x, x .^ 2), (o, o)) ≈ 2 .+ 2X
+    @test pb(x -> (x[1]^2, x[2:3]), (1.0, [1.0, 2.0])) ≈ [2X[1], 1, 2]
+    @test pb(x -> (a = x .^ 2, b = x[1]), (a = o, b = 1.0)) ≈ 2X + [1, 0, 0]
+    @test pb(x -> OneArray(2x), OneArray(o)) ≈ 2o
+    @test pb(x -> ((x .^ 2,), x), ((o,), o)) ≈ 2X .+ 1
+    f!(y, x) = (y.a .= 2 .* x; y.s = x[1]^2; nothing)
+    dx = DI.pullback(f!, ArrayAndNumber(zeros(3), 0.0, 7), REV, X,
+        (ArrayAndNumber(o, 1.0, 0),))
+    @test only(dx) ≈ [2 + 2X[1], 2, 2]
+end
+
+@testset "Hessians at zeros and of unit triangular matrices" begin
+    for b in (REV, DI.SecondOrder(FWD, REV))
+        @test DI.hessian(prod, b, [0.0, 2.0, 3.0]) ≈ [0 3 2; 3 0 0; 2 0 0]
+        @test DI.hessian(prod, b, [0.0, 0.0, 3.0]) ≈ [0 3 0; 3 0 0; 0 0 0]
+        # Only the entry (2, 1) counts
+        H = DI.hessian(
+            x -> sum(abs2, UnitLowerTriangular(reshape(x, 2, 2)) * [1.0, 2.0]), b, ones(4))
+        @test H ≈ Diagonal([0, 2, 0, 0])
+    end
+end
+
+# The rules of a function must be followed in a broadcast and in a reduction as in a plain call
+triple(x) = x^2
+function ChainRulesCore.rrule(::typeof(triple), x::Float64)
+    (triple(x),
+        dy -> (ChainRulesCore.NoTangent(), 100dy))
+end
+ChainRulesCore.frule((_, dx), ::typeof(triple), x::Float64) = (triple(x), 100dx)
+stopped(x) = 3x
+EnzymeRules.inactive(::typeof(stopped), args...) = nothing
+@testset "Rules of broadcast functions" begin
+    c = fill(100.0, 3)
+    for b in (REV, FWD)
+        for f in (
+            x -> sum(triple.(x)), x -> sum((t -> triple(t)).(x)), x -> sum(triple, x),
+            x -> (y = zeros(3); y .= triple.(x); sum(y)), x -> sum(map(triple, x)),
+            x -> sum(triple.(Diagonal(x))), x -> mapreduce(triple, +, x),
+            x -> (y = zeros(3); map!(triple, y, x); sum(y)),
+            x -> sum(sum(triple, reshape(x, 1, 3); dims = 2)))
+            @test DI.gradient(f, b, X) ≈ c
+        end
+        @test DI.gradient(x -> maximum(triple, x), b, X) ≈ [0, 100, 0]
+        @test DI.gradient(x -> sum(stopped.(x) .* x), b, X) ≈ 3X
+        @test DI.gradient(
+            x -> sum(ChainRulesCore.ignore_derivatives.(x) .* x), b, X) ≈ X
+    end
+end
+
+# Rules that differ from the derivative of the code, and between the two modes
+of_mode(x) = x^2
+function ChainRulesCore.rrule(::typeof(of_mode), x::Number)
+    (of_mode(x), d -> (ChainRulesCore.NoTangent(), 10d))
+end
+ChainRulesCore.frule((_, d), ::typeof(of_mode), x::Number) = (of_mode(x), 20d)
+by_code(x) = x^3
+function ChainRulesCore.rrule(::typeof(by_code), x::Number)
+    (by_code(x), d -> (ChainRulesCore.NoTangent(), 3x^2 * d))
+end
+only_reverse(x) = x^2
+function ChainRulesCore.rrule(::typeof(only_reverse), x::Number)
+    return (only_reverse(x), d -> (ChainRulesCore.NoTangent(), 3x * d))
+end
+by_enzyme(x) = x^2
+function EnzymeRules.forward(
+        c::EnzymeRules.FwdConfig, ::Const{typeof(by_enzyme)}, ::Type, x::Duplicated)
+    d = 100x.dval
+    return EnzymeRules.needs_primal(c) ? Duplicated(by_enzyme(x.val), d) : d
+end
+function EnzymeRules.augmented_primal(
+        ::EnzymeRules.RevConfig, ::Const{typeof(by_enzyme)}, ::Type, x::Active)
+    return EnzymeRules.AugmentedReturn(by_enzyme(x.val), nothing, nothing)
+end
+function EnzymeRules.reverse(
+        ::EnzymeRules.RevConfig, ::Const{typeof(by_enzyme)}, d::Active, _, x::Active)
+    return (100d.val,)
+end
+product(x, y) = x * y
+function ChainRulesCore.rrule(::typeof(product), x::Number, y::Number)
+    return (product(x, y), d -> (ChainRulesCore.NoTangent(), 7d, 5d))
+end
+function ChainRulesCore.frule((_, a, b), ::typeof(product), x::Number, y::Number)
+    (
+        product(x, y), 7a + 5b)
+end
+@testset "Functions of a broadcast on a GPU" begin
+    x = Float32[0.6, 1.5, 2.0]
+    c, k = JLArray(Float32[1, 2, 3]), JLArray(Int32[1, 2, 3])
+    gradient(f, b) = Array(DI.gradient(f, b, JLArray(x)))
+    a = 2.0f0
+    square(t) = t^2
+    @testset "$(typeof(b))" for b in (REV, FWD)
+        slope = b === REV ? 10 : 20
+        for f in (x -> sum(of_mode.(x)), x -> sum(of_mode, x), x -> sum(map(of_mode, x)),
+            x -> (y = similar(x); y .= of_mode.(x); sum(y)),
+            x -> (y = similar(x); map!(of_mode, y, x); sum(y)),
+            x -> sum(sum(of_mode, x; dims = 1)), x -> mapreduce(of_mode, +, x))
+            @test gradient(f, b) ≈ fill(slope, 3)
+        end
+        @test gradient(x -> maximum(of_mode, x), b) ≈ [0, 0, slope]
+        @test gradient(x -> sum(only_reverse.(x)), b) ≈ (b === REV ? 3x : 2x)
+        @test gradient(x -> sum(by_enzyme.(x)), b) ≈ fill(100, 3)
+        @test gradient(x -> sum(stopped.(x) .* x), b) ≈ 3x
+        @test gradient(x -> sum((t -> ChainRulesCore.ignore_derivatives(t) * t).(x)), b) ≈ x
+        @test gradient(x -> sum((t -> t > 1 ? of_mode(t) : t).(x)), b) ≈ [1, slope, slope]
+        @test gradient(x -> sum(sin.(x) .* of_mode.(2 .* x)), b) ≈
+              @. cos(x) * 4x^2 + sin(x) * 2slope
+        # A number that is active inside of the tree
+        v = JLArray(x)
+        for (f, expected) in ((t -> sum(of_mode.(v .* t)), slope * sum(x)),
+            (t -> sum((z -> t * of_mode(z)).(v .* t)), 2slope * sum(x) + 4sum(abs2, x)),
+            (t -> (y = v .* t; y .+= of_mode.(y .* t); sum(y)), (1 + 4slope) * sum(x)))
+            @test DI.derivative(f, b, 2.0f0) ≈ expected
+        end
+        # Several arguments
+        for (f, expected) in (
+            (x -> sum(product.(x, c)), 7), (x -> sum(product.(x, x)), 12),
+            (x -> sum(product.(x, 3.0f0)), 7), (x -> sum(product.(x, k)), 7),
+            (x -> sum(map(product, x, x)), 12), (x -> sum(product.(x, sum(x))), 22))
+            @test gradient(f, b) ≈ fill(expected, 3)
+        end
+        # Functions that capture a number, constant or not, with a rule or without
+        for (g, dg) in ((of_mode, fill(slope, 3)), (square, 2x))
+            for f in (x -> sum((t -> a * g(t)).(x)), x -> sum(t -> a * g(t), x),
+                x -> (y = similar(x); y .= (t -> a * g(t)).(x); sum(y)),
+                x -> mapreduce(t -> a * g(t), +, x))
+                @test gradient(f, b) ≈ 2dg
+            end
+            @test gradient(x -> (s = sum(x); sum((t -> s * g(t)).(x))), b) ≈
+                  sum(x) .* dg .+ sum(abs2, x)
+            @test gradient(x -> (s = sum(x); sum(t -> s * g(t), x)), b) ≈
+                  sum(x) .* dg .+ sum(abs2, x)
+        end
+        @test gradient(x -> maximum(square, x), b) ≈ [0, 0, 4]
+        z = ComplexF32[1 + 2im, 3 - im]
+        @test Array(DI.gradient(z -> sum(abs2, of_mode.(z)), REV, JLArray(z))) ≈
+              20 .* z .^ 2
+    end
+    hvp(f, b) = Array(only(DI.hvp(
+        f, DI.SecondOrder(FWD, b), JLArray(x), (JLArray(ones(Float32, 3)),))))
+    @test hvp(x -> sum(of_mode.(x) .^ 2), REV) ≈ fill(2 * 10 * 20, 3)
+    @test hvp(x -> sum(of_mode.(x) .^ 2), FWD) ≈ fill(2 * 20 * 20, 3)
+    @test hvp(x -> sum(only_reverse.(x) .^ 2), REV) ≈ 18 .* x .^ 2
+    # A third derivative
+    cubic(b) = t -> DI.derivative(t -> sum((z -> a * by_code(z)).(JLArray(x) .* t)), b, t)
+    second(b) = t -> DI.derivative(cubic(b), FWD, t)
+    @test DI.derivative(second(REV), FWD, 1.0f0) ≈ 12sum(x .^ 3)
+    @test Array(DI.hessian(
+        x -> sum(of_mode.(x) .^ 2), DI.SecondOrder(FWD, REV), JLArray(x))) ≈
+          400I(3)
+end
+
+@noinline copy_first!(r) = (r[1] = r[2]; nothing)
+@testset "Writes through pointers and bits" begin
+    # A constant buffer that the reverse of an earlier statement reads
+    function written_buffer(write!, x)
+        b, s = [1.0, 2.0, 3.0], 0.0
+        for t in 1:3
+            write!(b, t)
+            s += dot(x, b)
+        end
+        return s
+    end
+    by_store!(b, t) = GC.@preserve b unsafe_store!(pointer(b), Float64(t))
+    by_copy!(b, t) = unsafe_copyto!(b, 1, [t, 2.0t, 3.0], 1, 3)
+    by_read!(b, t) = read!(IOBuffer(collect(reinterpret(UInt8, [t, 2.0t, 3.0]))), b)
+    for write! in (by_store!, by_copy!, by_read!), b in (REV, FWD)
+        @test check(x -> written_buffer(write!, x), b)
+    end
+    for f in (x -> (y = copy(x); r = reinterpret(Int64, y); r[1] = r[2]; sum(y)),
+            x -> (y = copy(x); copy_first!(reinterpret(Int64, y)); sum(y))),
+        b in (REV, FWD)
+
+        @test_throws "through their bits" DI.gradient(f, b, X)
+    end
+    @test check(x -> sum(x) * (sum(reinterpret(UInt64, x)) > 0), REV)
+    for b in (REV, FWD)
+        @test_throws ArgumentError DI.gradient(
+            x -> sum(fetch.([Threads.@spawn x[i]^2 for i in 1:3])), b, X)
+    end
+end
+
+# The eigenvectors of a symmetric matrix have no derivative when eigenvalues are equal, but its functions have one
+@testset "Functions of a symmetric matrix" begin
+    x, W = [0.6, 1.5, 2.0], [1.0 2 0; 0 3 1; 4 0 5]
+    equal(x) = x * x' + 3I
+    close(x) = x * x' + Diagonal([3, 3 + 1e-9, 3 + 1e-7])
+    apart(x) = x * x' + Diagonal([1.0, 3.0, 6.0])
+    scaled(f) = A -> f(A / 20)
+    functions = (A -> A^2.5, A -> A^-0.5, A -> A^2.0, cbrt, scaled(exp), scaled(cos),
+        scaled(tan), scaled(atan), scaled(tanh))
+    # Julia 1.13 has no `abs` of a matrix
+    hasmethod(abs, Tuple{Symmetric{Float64,Matrix{Float64}}}) &&
+        (functions = (functions..., abs))
+    for f in functions, matrix in (equal, close, apart), b in (REV, FWD)
+        @test check(x -> sum(W .* f(Symmetric(matrix(x)))), b, x)
+    end
+    for b in (REV, FWD)
+        @test check(x -> sum(W .* Symmetric(equal(x), :L)^2.5), b, x)
+        @test check(x -> sum(W .* Hermitian(equal(x))^2.5), b, x)
+        # The power too, also when it is an integer
+        for p in (1.3, 2.0)
+            @test check(x -> sum(W .* Symmetric(equal(x[1:3]))^x[4]), b, [x; p])
+        end
+    end
+    # A complex result
+    complex_functions = (x -> sum(abs2, Symmetric(x * x' - I)^2.5),
+        x -> sum(W .* imag(Symmetric(x * x' - I)^2.5)),
+        x -> sum(W .* imag(Hermitian(x * x' - I)^x[1])),
+        x -> sum(W .* real(cis(Symmetric(equal(x) / 20)))),
+        x -> abs2(sum((W .+ im) .* cis(Symmetric(equal(x) / 20)))))
+    for f in complex_functions, b in (REV, FWD)
+        @test check(f, b, x)
+    end
+    for f in (A -> A^2.5, cbrt, scaled(exp), scaled(cos)), matrix in (equal, apart)
+        g = x -> sum(W .* f(Symmetric(matrix(x))))
+        H = DI.hessian(g, DI.SecondOrder(FWD, REV), x)
+        @test H ≈ DI.hessian(g, DI.SecondOrder(FWD, FWD), x)
+        reference = map(1:3) do i
+            h = 1e-5 .* (1:3 .== i)
+            (DI.gradient(g, REV, x + h) - DI.gradient(g, REV, x - h)) / 2e-5
+        end
+        @test H≈reduce(hcat, reference) rtol=1e-5
     end
 end
 

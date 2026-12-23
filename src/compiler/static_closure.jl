@@ -9,10 +9,12 @@
 # trimmed executable, only the compiled methods of `_StaticClosure` are called.
 
 const _STATIC_LOCK = ReentrantLock()
-const _STATIC_SRCS = Core.CodeInfo[]
+# The key of a source is never used again, even in another session: the code compiled for a closure may be kept in the image of
+# a package, and must not serve for another one
+const _STATIC_SRCS = Dict{UInt,Core.CodeInfo}()
 const _STATIC_MEMO = IdDict{Any,Any}()
 const _STATIC_MAX_ARGS = 64
-# The sources stay: the closures already made refer to them by their position
+# The sources stay: the closures already made refer to them by their key
 _clear_static_closures!() = (@lock _STATIC_LOCK empty!(_STATIC_MEMO); nothing)
 
 struct _StaticClosure{ID,A<:Tuple,R} end
@@ -350,8 +352,9 @@ function _to_static_closure(@nospecialize(oc::Core.OpaqueClosure{A,R})) where {A
                 "static_prep cannot convert an `OpaqueClosure` with captured variables."))
         end
         src.code = Any[_static_conv(a) for a in src.code]
-        push!(_STATIC_SRCS, src)
-        sc = _StaticClosure{length(_STATIC_SRCS),A,R}()
+        id = hash((getpid(), time_ns(), length(_STATIC_SRCS)))
+        _STATIC_SRCS[id] = src
+        sc = _StaticClosure{id,A,R}()
         _STATIC_MEMO[oc] = sc
         return sc
     end

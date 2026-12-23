@@ -38,6 +38,8 @@ DI.hvp_mode(b::IRDiff.AutoIRDiff) = DI.hvp_mode(DI.SecondOrder(DI.outer(b), b))
 @inline _copy_tangent(dx) = deepcopy(dx)
 
 @inline function _write_tangent!(dst::AbstractArray, src::AbstractArray)
+    length(dst) == length(src) || throw(DimensionMismatch(
+        "a tangent of size $(size(src)) for a value of size $(size(dst))"))
     copyto!(dst, src)
     return dst
 end
@@ -66,3 +68,21 @@ end
     return dst
 end
 @inline _write_tangent!(dst, src) = src
+# A struct: each of its fields. The numbers of an immutable one cannot be replaced.
+@inline @generated function _write_tangent!(dst::T, src::T) where {T}
+    (isbitstype(T) || !isstructtype(T) || fieldcount(T) == 0) && return :src
+    stmts = map(1:fieldcount(T)) do i
+        value = :(_write_tangent!(getfield(dst, $i), getfield(src, $i)))
+        ismutabletype(T) && !isconst(T, i) && (value = :(setfield!(dst, $i, $value)))
+        :(isdefined(src, $i) && $value)
+    end
+    return Expr(:block, stmts..., :(return dst))
+end
+# The cotangent of the output of `f!`, into its shadow
+@inline _write_seed!(dst::Union{AbstractArray,Base.RefValue,Tuple,NamedTuple}, src) = _write_tangent!(
+    dst, src)
+@inline function _write_seed!(dst, src)
+    IRDiff.zero_shadow!(dst)
+    IRDiff.accumulate_tangent!(dst, src)
+    return nothing
+end

@@ -231,10 +231,15 @@ Call `ChainRulesCore.frule` for `f(xs...)` and convert its tangent to IRDiff's r
 """
 @inline function chainrule_forward(
         rcfg::IRDiffForwardRuleConfig, f::F, df, xs::Tuple, dxs::Tuple) where {F}
+    y, dy = _call_frule(rcfg, f, df, xs, dxs)
+    return (y, to_tangent(y, dy))
+end
+@inline function _call_frule(
+        rcfg::IRDiffForwardRuleConfig, f::F, df, xs::Tuple, dxs::Tuple) where {F}
     ds = (_to_frule_tangent(f, df), map(_to_frule_tangent, xs, _entry_tangents(f, dxs))...)
     res = ChainRulesCore.frule(rcfg, ds, f, xs...)
     res === nothing && _throw_unsupported_forward("`$f` (its `frule` returned `nothing`)")
-    return (res[1], to_tangent(res[1], res[2]))
+    return (res[1], res[2])
 end
 
 function ChainRulesCore.frule_via_ad(rcfg::IRDiffForwardRuleConfig, ds, f, args...)

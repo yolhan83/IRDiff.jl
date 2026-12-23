@@ -10,13 +10,19 @@
  Tangent types
 =============================================================================#
 
+const _PlainFloat = Union{Base.IEEEFloat,Complex{<:Base.IEEEFloat}}
 # `:foldable`: otherwise inference gives up on the recursion over the fields of nested types
 Base.@assume_effects :foldable function _is_fwd_inactive(@nospecialize(T))::Bool
     T isa TypeVar && return _is_fwd_inactive(T.ub)
     T isa Type || return false
     T === Union{} && return true
     T <: Type && return true
+    # The usual numbers, and below a function without captured variable: known without `_inactive`, which cannot run on
+    # a GPU
+    T <: Union{_PlainFloat,Tuple{_PlainFloat,Vararg{_PlainFloat}}} && return false
+    T <: Union{Bool,Base.BitInteger} && return true
     Base.has_free_typevars(T) && return false
+    Base.issingletontype(T) && return true
     return _inactive(T)
 end
 
@@ -289,11 +295,13 @@ end
 # Seen as a matrix, the tangent of a unit triangular matrix would have ones on its diagonal: the rules must not read it
 @inline _entry_tangent(d) = d
 _entry_tangent(d::_UnitTriangular) = _natural(d)
-# The argument that `f` modifies keeps its own tangent
+# The argument that `f` modifies keeps its own tangent, and so does what is recorded on a tape: the shadows recorded are
+# modified later
 @inline _entry_tangents(f, dxs::Tuple) = _entry_tangents(dxs)
 @inline _entry_tangents(
 ::Union{typeof(copyto!),typeof(LinearAlgebra.lmul!),typeof(LinearAlgebra.rmul!),
-typeof(LinearAlgebra.ldiv!),typeof(LinearAlgebra.rdiv!)},
+typeof(LinearAlgebra.ldiv!),typeof(LinearAlgebra.rdiv!),typeof(push_tape!),
+typeof(_store_entry!)},
 dxs::Tuple) = dxs
 @inline _entry_tangents(dxs::Tuple) = map(_entry_tangent, dxs)
 

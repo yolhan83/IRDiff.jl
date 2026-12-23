@@ -1,26 +1,50 @@
 # A `return` inside an `if` that other code follows. The reverse pass reverses the code that follows the `if` in all
 # cases, even when the forward pass has returned before it, and reads the tape out of step; the forward mode lost the
 # derivatives of such code too. Before the code is differentiated, each such `return` becomes a `yield` of a flag and of
-# the returned value, and the code that follows the `if` goes into an `if` on that flag. Loops are not entered.
+# the returned value, and the code that follows the `if` goes into an `if` on that flag.
+#
+# In reverse mode, a `break` or a `continue` inside an `if` of a loop has the same problem, with the code that ends the
+# iteration, and the same remedy: the iteration then ends by a single `if`, which leaves the loop or goes on. The forward
+# mode runs these loops as they are.
 
+# What leaves the code: the returns of a function (`loop` false), or the `break`s and `continue`s of a loop. `types` are
+# those of the values that go with it: the one returned, or whether the loop ends, the values of `break`, and those of
+# `continue`.
+struct _Exits
+    loop::Bool
+    types::TypeList
+    n_break::Int
+end
+_undefs(types::TypeList)::Vector{Operand} = Operand[Operand(Undef(T.type)) for T in types]
 _val_return(@nospecialize(t)) = t isa ReturnNode && isdefined(t, :val)
+_is_exit(@nospecialize(t), loop::Bool)::Bool = loop ? t isa Union{BreakOp,ContinueOp} :
+                                               _val_return(t)
+function _exit_values(e::_Exits, @nospecialize(t))::Vector{Operand}
+    e.loop || return Operand[Operand((t::ReturnNode).val)]
+    breaks = _undefs(e.types[2:(1 + e.n_break)])
+    continues = _undefs(e.types[(2 + e.n_break):end])
+    return t isa BreakOp ? Operand[Operand(true); _operands(t.values); continues] :
+           Operand[Operand(false); breaks; _operands((t::ContinueOp).values)]
+end
 
-# Whether an `if` of `block` returns from one of its regions
-function _nested_return(block::Block)::Bool
+# Whether an `if` of `block` exits from one of its regions. Those of another loop inside of it are its own.
+function _nested_exit(block::Block, loop::Bool)::Bool
     for st in block.body.stmts
         st isa IfOp || continue
-        (_region_returns(st.then_region) || _region_returns(st.else_region)) && return true
+        (_region_exits(st.then_region, loop) || _region_exits(st.else_region, loop)) &&
+            return true
     end
     return false
 end
-_region_returns(b::Block)::Bool = _val_return(b.terminator) || _nested_return(b)
+_region_exits(b::Block, loop::Bool)::Bool = _is_exit(b.terminator, loop) ||
+                                            _nested_exit(b, loop)
 
-# The code is left as it is when its only returns end it: the last `if` of the body, and in each of its regions the last
-# `if` again when nothing but an empty `yield` follows it, may return
+# The code is left as it is when its only exits end it: the last `if` of the body, and in each of its regions the last
+# `if` again when nothing but an empty `yield` follows it, may exit
 function _needs_return_lift(sci::StructuredIRCode)::Bool
-    return _tail_needs_lift(sci.entry)
+    return _tail_needs_lift(sci.entry, false)
 end
-function _tail_needs_lift(block::Block)::Bool
+function _tail_needs_lift(block::Block, loop::Bool)::Bool
     ids = block.body.ssa_idxes
     t = block.terminator
     tail = t === nothing || t isa YieldOp && isempty(t.values)
@@ -28,10 +52,11 @@ function _tail_needs_lift(block::Block)::Bool
         st = block.body.stmts[k]
         st isa IfOp || continue
         if k == length(ids) && tail
-            (_tail_needs_lift(st.then_region) || _tail_needs_lift(st.else_region)) &&
+            (_tail_needs_lift(st.then_region, loop) ||
+             _tail_needs_lift(st.else_region, loop)) &&
                 return true
         else
-            (_region_returns(st.then_region) || _region_returns(st.else_region)) &&
+            (_region_exits(st.then_region, loop) || _region_exits(st.else_region, loop)) &&
                 return true
         end
     end
@@ -43,15 +68,15 @@ function _if_slots(@nospecialize(T))::Vector{Any}
     return Any[fieldtype(T, i) for i in 1:fieldcount(T)]
 end
 
-# The terminator of `r`, which yields without returning, also yields `false` and no returned value. A region that never
-# ends there (it returns or throws before) may yield fewer values than `slots`: the others are undefined too.
+# The terminator of `r`, which yields without exiting, also yields `false` and none of the values of an exit. A region
+# that never ends there (it exits or throws before) may yield fewer values than `slots`: the others are undefined too.
 function _prefix_yield!(
-        r::Block, slots::Vector{Any}, @nospecialize(RT), pre::Base.IdSet{YieldOp})
+        r::Block, slots::Vector{Any}, e::_Exits, pre::Base.IdSet{YieldOp})
     t = r.terminator
     t isa YieldOp || return nothing
     vals = Any[
         t.values..., (Undef(slots[i]) for i in (length(t.values) + 1):length(slots))...]
-    r.terminator = YieldOp(Any[false, Undef(RT), vals...])
+    r.terminator = YieldOp(Any[false, _raws(_undefs(e.types))..., vals...])
     push!(pre, r.terminator)
     return nothing
 end
@@ -99,34 +124,38 @@ function _take_after!(block::Block, idx::Int)
     return tail
 end
 
-# `block` yields values of the types `slots`. Returns whether its terminator now starts with the flag and the returned
-# value (the yields in `pre` do).
+# `block` yields values of the types `slots`. Returns whether its terminator now starts with the flag and the values of
+# the exit (the yields in `pre` do).
 function _lift_block!(
-        block::Block, slots::Vector{Any}, @nospecialize(RT), pre::Base.IdSet{YieldOp})::Bool
+        block::Block, slots::Vector{Any}, e::_Exits, pre::Base.IdSet{YieldOp})::Bool
     t = block.terminator
-    if _val_return(t)
-        block.terminator = YieldOp(Any[true, t.val, (Undef(T) for T in slots)...])
+    n = 1 + length(e.types)
+    if _is_exit(t, e.loop)
+        block.terminator = YieldOp(Any[
+            true, _raws(_exit_values(e, t))..., (Undef(T) for T in slots)...])
         push!(pre, block.terminator)
     end
     for idx in copy(block.body.ssa_idxes)
         st = block.body[idx].stmt
         st isa IfOp || continue
         inner = _if_slots(block.body[idx].type)
-        e1 = _lift_block!(st.then_region, inner, RT, pre)
-        e2 = _lift_block!(st.else_region, inner, RT, pre)
+        e1 = _lift_block!(st.then_region, inner, e, pre)
+        e2 = _lift_block!(st.else_region, inner, e, pre)
         (e1 || e2) || continue
-        e1 || _prefix_yield!(st.then_region, inner, RT, pre)
-        e2 || _prefix_yield!(st.else_region, inner, RT, pre)
+        e1 || _prefix_yield!(st.then_region, inner, e, pre)
+        e2 || _prefix_yield!(st.else_region, inner, e, pre)
         # A continuation is still detached from the root while we lift it.
-        _shift_getfields!(block, idx, 2)
-        block.body[idx] = (type = Tuple{Bool,RT,inner...},)
-        # The code that follows runs when the `if` has not returned
+        _shift_getfields!(block, idx, n)
+        block.body[idx] = (type = Tuple{Bool,_raw_types(e.types)...,inner...},)
+        # The code that follows runs when the `if` has not exited
         tail = _take_after!(block, idx)
         f = push!(block, Expr(:call, Core.getfield, SSAValue(idx), 1), Bool).ssa_idx
-        r = push!(block, Expr(:call, Core.getfield, SSAValue(idx), 2), RT).ssa_idx
-        returned = Block(BlockArgument[], IRStructurizer.SSAMap(),
-            YieldOp(Any[true, SSAValue(r), (Undef(T) for T in slots)...]), block)
-        push!(pre, returned.terminator)
+        values = Operand[Operand(SSAValue(push!(block,
+                             Expr(:call, Core.getfield, SSAValue(idx), 1 + k), T.type).ssa_idx))
+                         for (k, T) in enumerate(e.types)]
+        exited = Block(BlockArgument[], IRStructurizer.SSAMap(),
+            YieldOp(Any[true, _raws(values)..., (Undef(T) for T in slots)...]), block)
+        push!(pre, exited.terminator)
         rest = Block(BlockArgument[], IRStructurizer.SSAMap(), block.terminator, block)
         m = rest.body
         for (i, s, T, fl) in tail
@@ -137,9 +166,11 @@ function _lift_block!(
             m.pos_by_idx[i] = length(m.ssa_idxes)
             s isa ControlFlowOp && _set_parents!(s, rest)
         end
-        _lift_block!(rest, slots, RT, pre) || _prefix_yield!(rest, slots, RT, pre)
-        G = Tuple{Bool,RT,slots...}
-        g = push!(block, IfOp(SSAValue(f), returned, rest), G).ssa_idx
+        # Without a terminator, both regions of the last `if` exit: nothing goes further
+        rest.terminator === nothing && (rest.terminator = ReturnNode())
+        _lift_block!(rest, slots, e, pre) || _prefix_yield!(rest, slots, e, pre)
+        G = Tuple{Bool,_raw_types(e.types)...,slots...}
+        g = push!(block, IfOp(SSAValue(f), exited, rest), G).ssa_idx
         block.terminator = YieldOp(Any[SSAValue(push!(block,
                                            Expr(:call, Core.getfield, SSAValue(g), i), fieldtype(
                                                G, i)).ssa_idx)
@@ -189,7 +220,7 @@ function _lift_nested_returns!(
     end
     # Otherwise the body ends without returning (it throws): the code that follows a lifted `if` keeps that end
     pre = Base.IdSet{YieldOp}()
-    _lift_block!(entry, Any[RT], RT, pre)
+    _lift_block!(entry, Any[RT], _Exits(false, TypeList((RT,)), 0), pre)
     t = entry.terminator
     if t isa YieldOp
         entry.terminator = if t in pre
@@ -201,4 +232,41 @@ function _lift_nested_returns!(
     end
     verify && _verify_structured_ir(sci)
     return sci
+end
+
+"""
+    _lift_loop_exits!(sci) -> sci
+
+Rewrite the `break`s and the `continue`s of the loops of `sci` from inside an `if` that other code follows (see the top of
+`early_returns.jl`).
+"""
+function _lift_loop_exits!(sci::StructuredIRCode, verify::Bool = true)::StructuredIRCode
+    loops = Tuple{LoopOp,TypeList}[]
+    IRStructurizer.walk(sci) do inst, _
+        op = _statement(inst)
+        op isa LoopOp && _tail_needs_lift(op.body, true) &&
+            push!(loops, (op, _output_types(_result_type(inst))))
+        return nothing
+    end
+    isempty(loops) && return sci
+    for (op, results) in loops
+        _lift_loop!(op.body, results)
+    end
+    verify && _verify_structured_ir(sci)
+    return sci
+end
+function _lift_loop!(body::Block, results::TypeList)
+    variables = _map_types(a -> widen_type(a.type), body.args)
+    e = _Exits(true, vcat(TypeList((Bool,)), results, variables), length(results))
+    _lift_block!(body, Any[], e, Base.IdSet{YieldOp}())
+    # The flag is always true here: an iteration ends by one of its exits
+    values = _operands((body.terminator::YieldOp).values)
+    m = length(results)
+    leave = Block(BlockArgument[], IRStructurizer.SSAMap(),
+        BreakOp(_raws(values[3:(2 + m)])), body)
+    next = Block(BlockArgument[], IRStructurizer.SSAMap(),
+        ContinueOp(_raws(values[(3 + m):end])), body)
+    push!(body, IfOp(_raw(values[2]), leave, next), Nothing)
+    body.terminator = nothing
+    return nothing
 end

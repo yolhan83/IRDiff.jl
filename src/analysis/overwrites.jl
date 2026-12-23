@@ -139,12 +139,56 @@ function _visit_regions!(t::_MemoryTrace, @nospecialize(op::ControlFlowOp),
     return nothing
 end
 
+# The objects whose memory the pointer `v` gives access to, or `v` itself when it is not a pointer. A pointer that a loop
+# or a branch chooses is not followed.
+function _pointed_objects(acts::_Activities, v::Operand)::Vector{Operand}
+    found = Operand[]
+    work = Operand[v]
+    while !isempty(work)
+        a = pop!(work)
+        _raw(a) isa PiNode && (push!(work, _pi_val(a)); continue)
+        _raw(a) isa IRRef || continue
+        is_pointer = _value_type(acts, a).type <: Ptr
+        is_pointer || push!(found, a)
+        _raw(a) isa SSAValue || continue
+        inst = IRStructurizer.def(acts.work.index.defs, SSAValue(_id(a)))
+        inst === nothing && continue
+        stmt = _statement(inst)
+        stmt isa Operand && (push!(work, stmt); continue)
+        stmt isa PiNode && (push!(work, Operand(stmt.val)); continue)
+        stmt isa Expr || continue
+        # An object is its own memory, except the array that `unsafe_wrap` puts at an address
+        is_pointer || stmt.head === :foreigncall || continue
+        (; fn, args) = _extract_call(stmt)
+        if stmt.head === :foreigncall
+            _foreigncall_name(stmt) in _SAME_MEMORY &&
+                append!(work, _operands(stmt.args[6:end]))
+        elseif _among(fn.f, (Core.Intrinsics.bitcast, Base.unsafe_convert)) &&
+               length(args) == 2
+            push!(work, args[2])
+        elseif _among(fn.f,
+            (Core.getfield, Core.Intrinsics.add_ptr, Core.Intrinsics.sub_ptr,
+                Base.pointer)) && !isempty(args)
+            push!(work, args[1])
+        end
+    end
+    return found
+end
+
 const _ALLOCATIONS = (Base.copy, Base.ones, Base.zeros, Base.similar, Base.fill)
 
 function _trace_statement!(
         t::_MemoryTrace, inst::Instruction, excluded::Union{Nothing,_ExcludedReads})
     idx, stmt, T = inst.ssa_idx, _statement(inst), _result_type(inst)
     callee, args = extract_call_target(stmt)
+    raw = _raw_writes(stmt, callee, args)
+    for target in raw, x in _pointed_objects(t.acts, target)
+        # A write into differentiated memory by a pointer or by foreign code is refused (`_lost_derivatives`)
+        _known_or_memory(t.acts, x) == ACT_CONST || continue
+        union!(t.constants.written, _roots(t, x))
+        _trace_target!(t, idx, x, excluded)
+    end
+    isempty(raw) || return nothing
     # Preserve restoration of caller-visible arguments and unknown
     # origins. A lowered array allocation has both a :new wrapper and
     # a memory root. Mark the wrapper only for known local storage.
@@ -159,6 +203,9 @@ function _trace_statement!(
     is_inactive_call(stmt) && return nothing
     is_mut, kind, targets, sources = _mutation(callee, args, idx, t.acts.mutated_args)
     if is_mut
+        targets = reduce(
+            vcat, Vector{Operand}[_pointed_objects(t.acts, a) for a in targets];
+            init = Operand[])
         for target in targets
             union!(t.constants.written, _roots(t, target))
         end

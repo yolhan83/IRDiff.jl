@@ -53,7 +53,7 @@ end
         IRDiff._fits(y_buf, y) || (y_buf = _copy_tangent(y))
         _write_tangent!(y_buf, y)
     end
-    _write_tangent!(shadows[2], dy)
+    _write_seed!(shadows[2], dy)
     rgrads = IRDiff._call_ad(
         plan.rev_mc, adprep.tape, IRDiff._fit_dret(plan.rev_mc, nothing),
         f!, y, x, ctx_vals..., shadows...)
@@ -102,7 +102,7 @@ function DI.value_and_pullback(
         tx = ntuple(Val(B)) do b
             b > 1 && IRDiff.restore_ptrs!(adprep.tape, ptrs)
             IRDiff.zero_shadow!(shadows)
-            _write_tangent!(shadows[2], ty[b])
+            _write_seed!(shadows[2], ty[b])
             rgrads = IRDiff._call_ad(
                 plan.rev_mc, adprep.tape, IRDiff._fit_dret(plan.rev_mc, nothing),
                 f!, y, x, ctx_vals..., shadows...)
@@ -177,7 +177,7 @@ function DI.value_and_pullback!(
         ntuple(Val(B)) do b
             b > 1 && IRDiff.restore_ptrs!(adprep.tape, ptrs)
             IRDiff.zero_shadow!(shadows)
-            _write_tangent!(shadows[2], ty[b])
+            _write_seed!(shadows[2], ty[b])
             rgrads = IRDiff._call_ad(
                 plan.rev_mc, adprep.tape, IRDiff._fit_dret(plan.rev_mc, nothing),
                 f!, y, x, ctx_vals..., shadows...)

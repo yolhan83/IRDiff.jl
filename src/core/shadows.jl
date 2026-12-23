@@ -339,9 +339,9 @@ end
 @inline make_shadow_for_view(::Nothing, v) = nothing
 # The view of a view is a view of the original array, with indices into this one
 @inline function make_shadow_for_view(parent_shadow, v::SubArray)
-    _undoes_transpose(parent_shadow, v) && return parent(parent_shadow)
-    return view(
-        parent(v) isa SubArray ? parent_shadow : _root_array(parent_shadow), parentindices(v)...)
+    # A view of a transpose may be one of the original array, with its indices
+    from = _undoes_transpose(parent_shadow, v) ? parent(parent_shadow) : parent_shadow
+    return view(parent(v) isa SubArray ? from : _root_array(from), parentindices(v)...)
 end
 # Transposing twice gives back the original array, which is not a view of its transpose
 const _Transposed = Union{Adjoint,Transpose}

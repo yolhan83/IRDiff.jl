@@ -210,7 +210,17 @@ end
 =#
 const _SymmetricMatrix = Union{Symmetric,Hermitian,SymTridiagonal}
 const _UnitTriangular = Union{UnitUpperTriangular,UnitLowerTriangular}
-const PartialMatrix = Union{StructuredMatrix,SymTridiagonal,Tridiagonal,Bidiagonal}
+# A write to an entry that a sparse array does not store inserts it: the shadow would not have the form of its array any
+# more. This holds through an adjoint and through a view.
+const _SparseMatrix = SparseArrays.AbstractSparseMatrixCSC
+const _SparseVector = SparseArrays.AbstractCompressedVector
+const _SparseWrapper = Union{
+    Adjoint{<:Any,<:_SparseMatrix},Transpose{<:Any,<:_SparseMatrix},
+    SubArray{<:Any,<:Any,<:_SparseMatrix},SubArray{<:Any,<:Any,<:_SparseVector}}
+const _SparseArray = Union{_SparseMatrix,_SparseVector,_SparseWrapper}
+const PartialMatrix = Union{
+    StructuredMatrix,SymTridiagonal,Tridiagonal,Bidiagonal,_SparseArray}
+accumulate_tangent!(dst::_SparseArray, src::AbstractArray) = _add_stored!(dst, src)
 
 """
     accumulate_natural!(dst, G)
@@ -224,6 +234,7 @@ Like `accumulate_tangent!`, for a cotangent `G` given by a rule, where each entr
     dst, unthunk(src))
 @inline accumulate_natural!(dst::PartialMatrix, src::AbstractMatrix) = _add_stored!(
     dst, src)
+@inline accumulate_natural!(dst::_SparseArray, src::AbstractVector) = _add_stored!(dst, src)
 
 _reflect(::Union{Symmetric,SymTridiagonal}, A) = transpose(A)
 _reflect(::Hermitian, A) = adjoint(A)
@@ -231,13 +242,13 @@ _stored_part(S::Union{Symmetric,Hermitian}, A) = S.uplo == 'U' ? triu(A) : tril(
 function _add_stored!(dst::Union{Symmetric,Hermitian}, src::AbstractMatrix)
     d = diag(src)
     full = src .+ _reflect(dst, src) .- Diagonal(dst isa Hermitian ? real.(d) : d)
-    parent(dst) .+= _stored_part(dst, full)
+    accumulate_tangent!(parent(dst), _stored_part(dst, full))
     return dst
 end
 for (T, part) in ((:UpperTriangular, :triu), (:LowerTriangular, :tril),
     (:UnitUpperTriangular, :(A -> triu(A, 1))), (:UnitLowerTriangular, :(A -> tril(A, -1))))
     @eval function _add_stored!(dst::$T, src::AbstractMatrix)
-        parent(dst) .+= $part(src)
+        accumulate_tangent!(parent(dst), $part(src))
         return dst
     end
 end
@@ -259,6 +270,52 @@ function _add_stored!(dst::Bidiagonal, src::AbstractMatrix)
     dst.ev .+= diag(src, dst.uplo == 'U' ? 1 : -1)
     return dst
 end
+# The position of an entry among those that are stored, 0 for another one
+function _stored_position(d::_SparseMatrix, i::Int, j::Int)::Int
+    range = SparseArrays.nzrange(d, j)
+    k = searchsorted(view(SparseArrays.rowvals(d), range), i)
+    return isempty(k) ? 0 : range[first(k)]
+end
+function _stored_position(d::_SparseVector, i::Int)::Int
+    k = searchsorted(SparseArrays.nonzeroinds(d), i)
+    return isempty(k) ? 0 : first(k)
+end
+# Adds `entry(i, j)`, or `entry(i)` for a vector, to each stored entry
+function _add_to_stored!(entry::F, dst::_SparseMatrix) where {F}
+    rows, values = SparseArrays.rowvals(dst), SparseArrays.nonzeros(dst)
+    for j in axes(dst, 2), k in SparseArrays.nzrange(dst, j)
+        values[k] += entry(rows[k], j)
+    end
+    return dst
+end
+function _add_to_stored!(entry::F, dst::_SparseVector) where {F}
+    values = SparseArrays.nonzeros(dst)
+    for (k, i) in enumerate(SparseArrays.nonzeroinds(dst))
+        values[k] += entry(i)
+    end
+    return dst
+end
+function _add_to_stored!(entry::F, dst::Adjoint{<:Any,<:_SparseMatrix}) where {F}
+    _add_to_stored!((i, j) -> conj(entry(j, i)), parent(dst))
+    return dst
+end
+function _add_to_stored!(entry::F, dst::Transpose{<:Any,<:_SparseMatrix}) where {F}
+    _add_to_stored!((i, j) -> entry(j, i), parent(dst))
+    return dst
+end
+function _add_to_stored!(entry::F, dst::SubArray) where {F}
+    A = parent(dst)
+    for I in CartesianIndices(dst)
+        k = _stored_position(A, map(Int, Base.reindex(parentindices(dst), Tuple(I)))...)
+        k == 0 || (SparseArrays.nonzeros(A)[k] += entry(Tuple(I)...))
+    end
+    return dst
+end
+function _add_stored!(dst::_SparseArray, src::AbstractArray)
+    size(dst) == size(src) || throw(DimensionMismatch(
+        "cotangent of size $(size(src)) for an array of size $(size(dst))"))
+    return _add_to_stored!((I...) -> (@inbounds src[I...]), dst)
+end
 
 # The natural cotangent that a structural shadow stands for
 @inline _natural(d) = d
@@ -278,18 +335,38 @@ _structural(d::_SymmetricMatrix) = accumulate_natural!(zero_shadow!(copy(d)), d)
     stored = d.uplo == 'U' ? i <= j : i >= j
     c = d isa Symmetric ? dy : (i == j ? real(dy) : (stored ? dy : conj(dy)))
     p, q = stored ? (i, j) : (j, i)
-    @inbounds parent(d)[p, q] += c
+    _add_entry!(parent(d), c, p, q)
     return nothing
 end
 for (T, cond) in ((:UpperTriangular, :(i <= j)), (:LowerTriangular, :(i >= j)),
     (:UnitUpperTriangular, :(i < j)), (:UnitLowerTriangular, :(i > j)))
     @eval @inline function _add_entry!(d::$T, dy, i::Int, j::Int)
-        $cond && (@inbounds parent(d)[i, j] += dy)
+        $cond && _add_entry!(parent(d), dy, i, j)
         return nothing
     end
 end
 @inline _add_entry!(d::Diagonal, dy, i::Int, j::Int) = (i == j &&
     (@inbounds d.diag[i] += dy);
+nothing)
+function _add_entry!(d::Union{_SparseMatrix,_SparseVector}, dy, I::Vararg{Int})
+    k = _stored_position(d, I...)
+    k == 0 || (SparseArrays.nonzeros(d)[k] += dy)
+    return nothing
+end
+function _add_entry!(d::Adjoint{<:Any,<:_SparseMatrix}, dy, i::Int, j::Int)
+    _add_entry!(
+        parent(d), conj(dy), j, i)
+end
+function _add_entry!(d::Transpose{<:Any,<:_SparseMatrix}, dy, i::Int, j::Int)
+    _add_entry!(
+        parent(d), dy, j, i)
+end
+function _add_entry!(d::SubArray{<:Any,<:Any,<:Union{_SparseMatrix,_SparseVector}}, dy,
+        I::Vararg{Int})
+    return _add_entry!(parent(d), dy, map(Int, Base.reindex(parentindices(d), I))...)
+end
+# To the matrix behind a triangular or symmetric one
+@inline _add_entry!(d::AbstractMatrix, dy, i::Int, j::Int) = (@inbounds d[i, j] += dy;
 nothing)
 @inline function _add_entry!(d::SymTridiagonal, dy, i::Int, j::Int)
     i == j ? (@inbounds d.dv[i] += dy) :

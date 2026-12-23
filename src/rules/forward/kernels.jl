@@ -121,6 +121,12 @@ end
     return Val(Tuple(fieldtype(D, i) !== Nothing for i in 1:fieldcount(D)))
 end
 
+# A function whose rules the reductions of the forward mode must follow
+struct _WithRules{F}
+    f::F
+end
+@inline (w::_WithRules)(xs::Vararg{Any,N}) where {N} = w.f(xs...)
+
 """
     elementwise_kernel(f, df, args::Tuple, dargs::Tuple)
 
@@ -136,6 +142,8 @@ proves that `f` accepts them, the forward plan of `f` otherwise.
         k, map(_bc_eltype, args)..., map(_bc_eltype, _drop_nothing(dargs))...)
     return _select_kernel(T, k, f, df, mask, args, dargs)
 end
+@inline elementwise_kernel(f::_WithRules, df, args::Tuple, dargs::Tuple) = _plan_kernel(
+    f.f, nothing, _tangent_mask(dargs), args, dargs)
 @inline _has_host_array() = false
 @inline _has_host_array(d, rest...) = _is_host_array(_bc_eltype(d)) ||
                                       _has_host_array(rest...)

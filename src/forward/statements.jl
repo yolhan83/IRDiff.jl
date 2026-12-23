@@ -234,10 +234,27 @@ function _check_foreigncall(e::FwdEnv, stmt::Expr, typ::TypeRef)
                     Define an `EnzymeRules.forward` or `ChainRulesCore.frule` rule for the function that contains it."))
     return nothing
 end
-# A raw memory copy applies unchanged to the tangent memory, provided both sides have one
+@inline function _zero_bytes!(p::Ptr, n::Integer)
+    ccall(:memset, Ptr{Cvoid}, (Ptr{Cvoid}, Cint, Csize_t), p, 0, n)
+    return nothing
+end
+# A raw memory copy applies unchanged to the tangent memory, provided both sides have one. The bytes of a constant source,
+# such as those of a file, have a derivative of zero.
 function _forward_memory_copy!(
         b::FwdBuilder, e::FwdEnv, idx::Int, stmt::Expr, typ::TypeRef, block::Block)
     operands = _operands(stmt.args)
+    if _foreigncall_name(stmt) in (:memmove, :memcpy) && length(operands) >= 8 &&
+       !_is_nothing(_tangent(e, operands[6])) && _is_nothing(_tangent(e, operands[7]))
+        d, n = _tangent(e, operands[6]), _val(e, operands[8])
+        for j in 1:(b.config.width)
+            p = _is_batched(b) ?
+                _emit_batch_lane!(b, block, d, _orig_type(b, operands[6]), j) : d
+            _emit!(b, block, Expr(:call, _zero_bytes!, _raw(p), _raw(n)), TypeRef(Nothing))
+        end
+        forward_tangent_type(typ.type) === Nothing ||
+            _set_tangent!(b, e, Operand(SSAValue(idx)), d)
+        return nothing
+    end
     n_ptr = count(a -> !_is_nothing(_tangent(e, a)), operands)
     needed = count(
         a -> forward_tangent_type(_orig_type(b, a).type) !== Nothing, operands[6:end])

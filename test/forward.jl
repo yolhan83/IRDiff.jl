@@ -430,24 +430,19 @@ end
 @testset "Forward: integer inputs and tuple results" begin
     B1F = AutoIRDiffForward(chainrules_fallback = false)
 
-    # A tuple result with an Int input: the right value at the branch point, a clear error otherwise
+    # Integers have no derivative: a clear error, whatever the result
     f_crash(x::Int) = x == 0 ? 0 : (x,)
-    @test DI.derivative(f_crash, B1F, 0) == 0
     @test_throws ArgumentError DI.derivative(f_crash, B1F, 1)
     f_crash_nb(x::Int) = (x,)
     @test_throws ArgumentError DI.derivative(f_crash_nb, B1F, 0)
     # Same with Int32, Bool, a tuple of two numbers and a NamedTuple
     f_i32(x::Int32) = x == 0 ? 0 : (x,)
-    @test DI.derivative(f_i32, B1F, Int32(0)) == 0
     @test_throws ArgumentError DI.derivative(f_i32, B1F, Int32(1))
     f_bool(x::Bool) = x == false ? 0 : (x,)
-    @test DI.derivative(f_bool, B1F, false) == 0
     @test_throws ArgumentError DI.derivative(f_bool, B1F, true)
     f_t2(x::Int) = x == 0 ? 0 : (x, x)
-    @test DI.derivative(f_t2, B1F, 0) == 0
     @test_throws ArgumentError DI.derivative(f_t2, B1F, 1)
     f_nt(x::Int) = x == 0 ? 0 : (a = x,)
-    @test DI.derivative(f_nt, B1F, 0) == 0
     @test_throws ArgumentError DI.derivative(f_nt, B1F, 1)
 
     # Active tuple (Float64): forward mode gives the tuple of the derivatives
@@ -457,9 +452,10 @@ end
     f_tout2(x::Float64) = (x, 2.0 * x)
     @test DI.derivative(f_tout2, B1F, 1.0) === (1.0, 2.0)
 
-    # Int input, at the branch point: 0
     f_int(x::Int) = x == 1 ? 0 : 2 * (x - 1)
-    @test DI.derivative(f_int, B1F, 1) == 0
+    @test_throws "integers have no derivative" DI.derivative(f_int, B1F, 1)
+    @test_throws "integers have no derivative" DI.gradient(sum, B1F, [1, 2])
+    @test DI.gradient((x, n) -> n * sum(x), B1F, [1.0, 2.0], DI.Constant(3)) == [3.0, 3.0]
     # Integer literals
     f_lit(x) = x == 1 ? 0 : 2 * (x - 1)
     @test DI.derivative(f_lit, B1F, 1.0) == 0

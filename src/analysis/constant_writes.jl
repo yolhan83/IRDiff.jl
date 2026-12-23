@@ -384,7 +384,7 @@ const _GLOBAL_WRITES = _functions([getfield(Core, name)
 const _PLAIN_WRITES = _functions(Any[
     Base.setindex!, Core.setfield!, Base.setfield!, Core.memoryrefset!,
     Base.copyto!, Base.fill!, Base.Broadcast.materialize!, _push!, _assign!, _dict_set!, _dict_delete!,
-    _dict_empty!, Core.setglobal!])
+    _dict_empty!, _set_entry!, _set_region!, Core.setglobal!])
 
 function _known_write!(s::_MemoryFlow, out::_Value, f::FuncRef, args::Vector{Operand})
     isempty(args) && return nothing

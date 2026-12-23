@@ -28,6 +28,8 @@ using Adapt
 using ConstructionBase
 using PrecompileTools: @compile_workload, @setup_workload
 using LinearAlgebra
+import Random
+import SparseArrays
 
 # What the whole package shares: types, configuration, shadows, tape, plans already compiled
 include("core/types.jl")
@@ -123,11 +125,14 @@ include("rules/batch/linear_algebra.jl")
 include("rules/batch/bridges.jl")
 
 # Functions replaced by loops, and rules shared by both modes
+include("rules/rule_functions.jl")
 include("rules/broadcast_once.jl")
 include("rules/vector_changes.jl")
+include("rules/sparse_writes.jl")
 include("rules/loops.jl")
 include("rules/factorization_rules.jl")
 include("rules/spectral_rules.jl")
+include("rules/spectral_functions.jl")
 include("rules/solve_rules.jl")
 include("rules/qr_rules.jl")
 include("rules/dict_rules.jl")
@@ -135,7 +140,9 @@ include("rules/float_parts.jl")
 include("rules/batch/reverse_code.jl")
 
 # Passes that name the functions above
+include("compiler/own_rules.jl")
 include("compiler/call_rewrites.jl")
+include("compiler/gpu_rules.jl")
 include("compiler/thread_loops.jl")
 include("analysis/effects.jl")
 include("analysis/foreign_calls.jl")

@@ -140,6 +140,13 @@ function _broadcast_loop(bc::Base.Broadcast.Broadcasted{Base.Broadcast.Style{Tup
         i -> Base.Broadcast._broadcast_getindex(bc, i), Val(length(Base.Broadcast.combine_axes(bc.args...)[1])))
 end
 
+function _map_loop!(f::F, y::AbstractArray, xs::Vararg{AbstractArray,N}) where {F,N}
+    for i in 1:min(length(y), map(length, xs)...)
+        y[i] = f(map(x -> x[i], xs)...)
+    end
+    return y
+end
+
 # As Base does for these matrices, with an element type that is known
 const _StructuredBroadcast = Base.Broadcast.Broadcasted{<:LinearAlgebra.StructuredMatrixStyle}
 function _structured_broadcast(::Type{T}, bc::_StructuredBroadcast) where {T}
@@ -189,6 +196,21 @@ function _map_loop(f::F, x1::AbstractArray, x2::AbstractArray) where {F}
     return y
 end
 
+# `map` over GPU arrays starts a kernel too
+function _map_broadcast(f::F, xs::Vararg{AbstractArray,N}) where {F,N}
+    all(x -> size(x) == size(xs[1]), xs) ||
+        throw(DimensionMismatch("`map` over GPU arrays needs arrays of the same size"))
+    return f.(xs...)
+end
+# A reduction of GPU arrays in two steps
+function _reduced_values(reduction::R, f::F, xs::Vararg{AbstractArray,N}) where {R,F,N}
+    reduction(_map_broadcast(
+        f, xs...))
+end
+function _reduced_values_along(
+        kw::NamedTuple, reduction::R, f::F, xs::Vararg{AbstractArray,N}) where {R,F,N}
+    return reduction(_map_broadcast(f, xs...); kw...)
+end
 # `map!` over GPU arrays starts a kernel, which cannot be read. `map!` stops at the end of the shortest array, which a broadcast
 # cannot do.
 function _map_broadcast!(f::F, y::AbstractArray, xs::Vararg{AbstractArray,N}) where {F,N}

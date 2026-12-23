@@ -728,7 +728,8 @@ function _rewritten(::typeof(Base.Broadcast.materialize!), c::_CallSite)
         return _call(_indexed_broadcast!, c)
     !_is_plain_array(D) && _runs_once_with_boxes(B, TypeRef(_eltype(D.type)), c) &&
         return _rewritten_store(c, _broadcast_once)
-    if !_has_active_function(B) && !_has_struct_elements(B, c.numbers)
+    active = _has_active_function(B) || _broadcast_follows_rule(B, c.config)
+    if !active && !_has_struct_elements(B, c.numbers)
         # An immutable array has no shadow, where the rule would accumulate its derivative
         of_values = _has_value_array(B) && !_type_contains_gpu(B)
         !of_values && _runs_once(B) && return _rewritten_store(c, _broadcast_once)
@@ -736,7 +737,7 @@ function _rewritten(::typeof(Base.Broadcast.materialize!), c::_CallSite)
                _rewritten_store(c, _broadcast_loop) :
                nothing
     end
-    _has_active_function(B) && !_is_plain_array(D) && B.type isa DataType &&
+    active && !_is_plain_array(D) && B.type isa DataType &&
         B.type <: Base.Broadcast.Broadcasted &&
         _has_own_loop(FuncRef(copyto!), c.types, B) &&
         _refuse_own_loop(B, D, c.config)
@@ -754,7 +755,7 @@ function _rewritten(::typeof(Base.mapreduce), c::_CallSite)
     _nargs(c) == 3 && _is_array_broadcast(c.types[3]) || return nothing
     B = c.types[3]
     in_loop = _has_struct_elements(B, c.numbers) || _has_active_function(B) ||
-              _changes_when_repeated(B)
+              _changes_when_repeated(B) || _broadcast_follows_rule(B, c.config)
     values = _broadcast_values!(
         c, 3, FuncRef(in_loop ? _broadcast_loop : Base.Broadcast.materialize))
     return Expr(
@@ -793,7 +794,12 @@ end
 =#
 
 const _LOOPED = (Base.Broadcast.materialize, Core.kwcall, Base.map, Base.map!, Base.sum, *,
-    LinearAlgebra.dot, Base.mapreduce)
+    LinearAlgebra.dot, Base.mapreduce, Base.prod)
+
+function _looped(::typeof(Base.prod), c::_CallSite)
+    _is_plain_prod(c.types) ? _call(_prod, c) :
+    nothing
+end
 
 function _looped(::typeof(Base.Broadcast.materialize), c::_CallSite)
     _nargs(c) == 1 || return nothing
@@ -805,17 +811,22 @@ function _looped(::typeof(Base.Broadcast.materialize), c::_CallSite)
     R = _result_type(c)
     R.type <: AbstractArray && _runs_once_with_boxes(B, TypeRef(_eltype(R.type)), c) &&
         return Expr(:call, _broadcast_once, nothing, _raw(c.args[1]))
-    if _has_active_function(B) && !_is_array_broadcast(B) && !_computes_all(B)
+    follows_rule = _broadcast_follows_rule(B, c.config)
+    follows_rule && B.type <: _StructuredBroadcast && R.type <: AbstractArray &&
+        Base.isconcretetype(_eltype(R.type)) &&
+        return Expr(:call, _structured_broadcast, _eltype(R.type), _raw(c.args[1]))
+    active = follows_rule || _has_active_function(B)
+    if active && !_is_array_broadcast(B) && !_computes_all(B)
         own = B.type <: _StructuredBroadcast ||
               R.type <: AbstractArray &&
               _has_own_loop(FuncRef(copy), TypeList((B.type,)), B)
         own && _refuse_own_loop(B, R, c.config)
     end
-    in_loop = _has_active_function(B) || _has_struct_elements(B, c.numbers) ||
+    in_loop = active || _has_struct_elements(B, c.numbers) ||
               B.type <: Base.Broadcast.Broadcasted{Base.Broadcast.Style{Tuple}} &&
               !(_has_only_numbers(B, c.numbers) &&
                 _has_only_numbers(_result_type(c), c.numbers))
-    _has_active_function(B) && _computes_all(B) && return _full_broadcast(c)
+    active && _computes_all(B) && return _full_broadcast(c)
     in_loop && return _call(_broadcast_loop, c)
     # The code of immutable arrays is differentiated, and calls the functions once
     _runs_once(B) && !_is_immutable_array_call(c.fn, TypeRef(_tuple_type(c.types))) &&
@@ -876,6 +887,10 @@ function _looped(::typeof(Base.map), c::_CallSite)
            all(T -> _is_plain_array(T) || _is_struct_array(T, c.numbers), c.types[2:n]) ?
            _call(_map_loop, c) : nothing
 end
+function _is_gpu_map(c::_CallSite)::Bool
+    return _nargs(c) >= 2 && any(_type_contains_gpu, c.types[2:end]) &&
+           all(T -> T.type isa DataType && T.type <: AbstractArray, c.types[2:end])
+end
 function _looped(::typeof(Base.map!), c::_CallSite)
     return _nargs(c) >= 3 && is_gpu_array_type(c.types[2]) ? _call(_map_broadcast!, c) :
            nothing
@@ -921,13 +936,82 @@ function _looped(::typeof(Base.mapreduce), c::_CallSite)
            _call(_irc_mapreduce, c) : nothing
 end
 
+# The rule of a broadcast gives the cotangent of a number of its tree, as `k` in `k .* x`, to the shadow that is made with the
+# tree. A tree that comes from elsewhere, as the argument of a function, has none for its numbers: it is made again here,
+# from its fields.
+const _BROADCAST_USERS = (
+    Base.Broadcast.materialize, Base.Broadcast.materialize!, copy, copyto!,
+    sum, Base.mapreduce)
+function _rebuild_broadcasts!(c::_CallSite)::Bool
+    _among(c.fn.f, _BROADCAST_USERS) || return false
+    rebuilt = false
+    for (k, T) in enumerate(c.types)
+        _holds_active_number(T) && !_is_made_here(c.block, c.args[k], T) || continue
+        c.args[k] = _rebuild!(c, c.args[k], T)
+        rebuilt = true
+    end
+    return rebuilt
+end
+_is_broadcasted(T::TypeRef)::Bool = T.type isa DataType && Base.isconcretetype(T.type) &&
+                                    T.type <: Base.Broadcast.Broadcasted
+function _holds_active_number(B::TypeRef)::Bool
+    _is_broadcasted(B) || return false
+    A = TypeRef(fieldtype(B.type, :args))
+    A.type isa DataType && A.type <: Tuple || return false
+    return any(_params_from(A.type, 1)) do T
+        T.type <: Number ? !_inactive(T.type) : _holds_active_number(T)
+    end
+end
+# Whether the tree is made by statements of this block, down to its numbers
+function _is_made_here(block::Block, v::Operand, B::TypeRef)::Bool
+    fields = _made_from(block, v)
+    length(fields) == 4 || return false
+    args = _made_from(block, fields[3])
+    types = _params_from(fieldtype(B.type, :args), 1)
+    length(args) == length(types) || return false
+    return all(
+        k -> !_holds_active_number(types[k]) || _is_made_here(block, args[k], types[k]),
+        eachindex(args))
+end
+function _made_from(block::Block, v::Operand)::Vector{Operand}
+    _raw(v) isa SSAValue && haskey(block.body, _id(v)) || return Operand[]
+    stmt = _statement(block.body[_id(v)].stmt)
+    stmt isa Expr || return Operand[]
+    stmt.head === :new && return _operands(stmt.args[2:end])
+    call = _extract_call(stmt)
+    return call.fn.f === Core.tuple ? call.args : Operand[]
+end
+function _rebuild!(c::_CallSite, v::Operand, B::TypeRef)::Operand
+    field!(x, k, T) = _insert_before!(c, Expr(:call, Core.getfield, _raw(x), k), T)
+    types = _raw_field_types(B.type)
+    fields = Operand[field!(v, k, types[k]) for k in 1:length(types)]
+    elements = _params_from(types[3].type, 1)
+    args = Operand[field!(fields[3], k, elements[k]) for k in 1:length(elements)]
+    for (k, T) in enumerate(elements)
+        _holds_active_number(T) && (args[k] = _rebuild!(c, args[k], T))
+    end
+    fields[3] = _insert_before!(c, Expr(:call, Core.tuple, _raws(args)...), types[3])
+    return _insert_before!(c, Expr(:new, B.type, _raws(fields)...), B)
+end
+
 function _rewritten_call(c::_CallSite)::Union{Nothing,Expr,Operand}
     fn, args = c.fn, c.args
+    if fn.f === copy && _nargs(c) == 1 && _is_array_broadcast(c.types[1])
+        # What `materialize` does
+        fn = FuncRef(Base.Broadcast.materialize)
+        new = _rewritten_call(_CallSite(c.block, c.inst, fn, args, c.types, c.numbers,
+            c.config, c.arg_types, c.ssa_types))
+        return new === nothing ? _call(Base.Broadcast.materialize, c) : new
+    end
+    reduced = _rewritten_gpu_reduction(c)
+    reduced === nothing || return reduced
     # Families of functions, with a condition of their own
     types = _map_types(widen_type, c.types)
     new = _rewritten_dict_call(fn, args, types, _result_type(c))
     new === nothing && (new = _rewritten_qr_call(fn, args, types))
     new === nothing && (new = _rewritten_float_part(fn, args, types))
+    new === nothing && (new = _rewritten_sparse_write(fn, args, types))
+    new === nothing && (new = _rewritten_spectral_call(fn, args, types))
     new === nothing || return new
     _check_counted_calls(c, true)
     counted = _counted_reduction_of_parent(c)
@@ -935,6 +1019,8 @@ function _rewritten_call(c::_CallSite)::Union{Nothing,Expr,Operand}
     replaced = _with_function(_rewritten, fn, _REWRITTEN, nothing, c)
     replaced === nothing || return replaced
     if !isempty(args)
+        new = _rewritten_random_fill(fn, args, c.types)
+        new === nothing || return new
         new = _rewritten_vector_change(fn, args, c.types)
         new === nothing && (new = _rewritten_object_call(fn, args, c.types))
         new === nothing || return new
@@ -943,6 +1029,7 @@ function _rewritten_call(c::_CallSite)::Union{Nothing,Expr,Operand}
     _is_new_gpu_array(fn, c.types) &&
         return Expr(:call, _new_gpu_array, fn.f, _raws(args)...)
     _is_sort_call(fn, c.types) && return _call(_sort_loop, c)
+    _is_sort_algorithm(fn, c.types) && return _call(_sort_by_places!, c)
     return _with_function(_looped, fn, _LOOPED, nothing, c)
 end
 
@@ -971,8 +1058,12 @@ function _rewrite_calls!(
             continue
         end
         types = _map_types(a -> _orig_type(a, arg_types, ssa_types).type, args)
-        new = _rewritten_call(
-            _CallSite(block, inst, fn, args, types, numbers, config, arg_types, ssa_types))
+        site = _CallSite(
+            block, inst, fn, args, types, numbers, config, arg_types, ssa_types)
+        rebuilt = _rebuild_broadcasts!(site)
+        rebuilt = _keep_gpu_rules!(site) || rebuilt
+        new = _rewritten_call(site)
+        rebuilt && new === nothing && (new = Expr(:call, fn.f, _raws(args)...))
         # An argument whose type is the one of a function
         new === nothing && _resolve_fn_obj(_raw(callee)).f === nothing &&
             (new = Expr(:call, fn.f, _raws(args)...))

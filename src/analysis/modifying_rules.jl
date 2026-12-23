@@ -24,7 +24,8 @@ function _modified_arguments(
     return sort!(unique!(found))
 end
 
-# Same for a call that takes a rule of ChainRules in reverse mode. ChainRules.jl itself has none of these rules.
+# Same for a call that takes a rule of ChainRules in reverse mode. ChainRules.jl itself only has such rules for `rand!`,
+# `randn!` and `randexp!`, which IRDiff replaces before (`_random_fill!`), and for arrays without derivative.
 function _modified_by_rule(
         f::FuncRef, argtypes::TypeRef, config::IRDiffConfig, world::UInt)::Vector{Int}
     is_imported_chainrule(f, argtypes) ||

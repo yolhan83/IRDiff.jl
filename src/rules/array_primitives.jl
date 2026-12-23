@@ -44,10 +44,12 @@ Accumulate cotangent `dy` into shadow array `dA` at indices `idx...`.
 @inline function prim_getindex_rev!(dA::PartialMatrix, dy, idx...)
     dy === nothing && return nothing
     if _all_scalar_indices(idx...)
-        I = length(idx) == 2 ? idx : Tuple(CartesianIndices(dA)[idx...])
-        _add_entry!(dA, dy, Int(I[1]), Int(I[2]))
+        I = length(idx) == ndims(dA) && all(i -> i isa Integer, idx) ? idx :
+            Tuple(CartesianIndices(dA)[idx...])
+        _add_entry!(dA, dy, map(Int, I)...)
     else
-        G = fill!(similar(parent(dA), eltype(dA), size(dA)), zero(eltype(dA)))
+        G = dA isa _SparseArray ? zeros(eltype(dA), size(dA)) :
+            fill!(similar(parent(dA), eltype(dA), size(dA)), zero(eltype(dA)))
         v = view(G, idx...)
         v .+= dy
         accumulate_natural!(dA, G)
@@ -328,6 +330,16 @@ end
 end
 @inline _add_product!(dst::PartialMatrix, A, B, α) = accumulate_natural!(
     dst, α * (A * B))
+# The whole product would be a full matrix: only the entries that are stored are computed
+@inline function _add_product!(dst::_SparseArray, A, B, α)
+    return _add_to_stored!(dst) do i, J...
+        s = zero(promote_type(eltype(A), eltype(B)))
+        for r in axes(B, 1)
+            s += A[i, r] * B[r, J...]
+        end
+        α * s
+    end
+end
 
 @inline function _scale_shadow!(dst, β)
     if iszero(β)

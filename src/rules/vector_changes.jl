@@ -195,6 +195,71 @@ function _sort_loop(kw::NamedTuple, ::typeof(sort!), x::Vector)
     _assign!(x, _sort_loop(kw, sort, x))
     return x
 end
+# The algorithms of Base sort floating point numbers as integers with the same bits, and those of packages may do the same:
+# the derivatives do not follow. The algorithm runs on a copy, then the numbers are moved to the places that it gave them.
+# Every method of `sort!`, `partialsort!`, `median!`... goes through `Base.Sort._sort!`, which only sorts `lo:hi`.
+function _sorted_range(v::AbstractVector, kw::NamedTuple)
+    return get(kw, :lo, firstindex(v)):get(kw, :hi, lastindex(v))
+end
+function _sorted_places(v::AbstractVector, algorithm, order, kw::NamedTuple)
+    w = copyto!(similar(v), v)
+    Base.Sort._sort!(w, algorithm, order, kw)
+    range = _sorted_range(v, kw)
+    places = Vector{Int}(undef, length(range))
+    # Equal numbers keep their order, as with a stable algorithm
+    places[sortperm(view(w, range))] = sortperm(view(v, range))
+    return places
+end
+_ER.inactive(::typeof(_sorted_places), args...) = nothing
+function _sort_by_places!(v::AbstractVector, algorithm, order, kw::NamedTuple)
+    part = view(v, _sorted_range(v, kw))
+    _copyto_loop!(part, _copy_loop(view(part, _sorted_places(v, algorithm, order, kw))))
+    return get(kw, :scratch, nothing)
+end
+# The older form `sort!(v, lo, hi, algorithm, order)`, which `quantile` calls
+function _sort_by_places!(
+        v::AbstractVector, lo::Integer, hi::Integer, algorithm, order)
+    _sort_by_places!(v, algorithm, order, (; lo, hi))
+    return v
+end
+# The insertion sort moves the numbers themselves
+function _is_sort_algorithm(f::FuncRef, types::TypeList)::Bool
+    n = length(types)
+    k = f.f === Base.Sort._sort! && n == 4 ? 2 :
+        f.f === sort! && n == 5 && types[2].type isa Type &&
+        types[2].type <: Integer ? 4 : 0
+    k != 0 && all(T -> T.type isa Type, types) || return false
+    return _is_cpu_array(types[1]) && !_inactive(types[1].type) &&
+           _eltype(types[1].type) <: Union{Missing,AbstractFloat} &&
+           !(types[k].type <: Base.Sort.InsertionSortAlg)
+end
+
+# `rand!`, `randn!` and `randexp!` replace the numbers of an array by others that have no derivative. Their own code goes
+# through pointers and vector instructions, which cannot be differentiated.
+function _random_fill!(fill_random!::F, A::AbstractArray, args...) where {F}
+    # A write that keeps the values: reverse mode records them and clears their cotangent, as before any other write
+    copyto!(A, _without_derivative(A))
+    _fill_random!(fill_random!, args...)
+    return A
+end
+_without_derivative(x) = x
+_ER.inactive(::typeof(_without_derivative), args...) = nothing
+@noinline _fill_random!(fill_random!::F, args...) where {F} = (fill_random!(args...); nothing)
+_ER.inactive(::typeof(_fill_random!), args...) = nothing
+const _RANDOM_FILLS = _functions([Random.rand!, Random.randn!, Random.randexp!])
+# The position of the array, 0 for another call: it comes first, or after the generator
+function _random_fill_target(f::FuncRef, types::TypeList)::Int
+    f in _RANDOM_FILLS && !isempty(types) && all(T -> T.type isa Type, types) || return 0
+    k = types[1].type <: Random.AbstractRNG ? 2 : 1
+    k <= length(types) && types[k].type <: AbstractArray{<:Number} || return 0
+    return k
+end
+function _rewritten_random_fill(f::FuncRef, args::Vector{Operand}, types::TypeList)
+    k = _random_fill_target(f, types)
+    k == 0 && return nothing
+    return Expr(:call, _random_fill!, f.f, _raw(args[k]), _raws(args)...)
+end
+
 function _is_sort_call(f::FuncRef, types::TypeList)::Bool
     return f.f === Core.kwcall && length(types) == 3 &&
            (types[2].type === typeof(sort) ||

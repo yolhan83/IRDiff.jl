@@ -45,8 +45,11 @@ function _rewrite_forward_block!(
         end
         fn.f === nothing && continue
         types = _map_types(a -> widen_type(_orig_type(a, arg_types, ssa_types).type), args)
-        new = _rewritten_forward_call(_CallSite(
-            block, inst, fn, args, types, TypeRef(Number), config, arg_types, ssa_types))
+        site = _CallSite(
+            block, inst, fn, args, types, TypeRef(Number), config, arg_types, ssa_types)
+        with_rules = _keep_gpu_rules!(site)
+        new = _rewritten_forward_call(site)
+        with_rules && new === nothing && (new = Expr(:call, fn.f, _raws(args)...))
         new === nothing || _replace_statement!(block, inst.ssa_idx, new)
     end
     return nothing
@@ -58,6 +61,8 @@ const _FORWARD_REWRITTEN = (
 
 function _rewritten_forward_call(c::_CallSite)::Union{Nothing,Expr,Operand}
     fn, args, types = c.fn, c.args, c.types
+    reduced = _rewritten_gpu_reduction(c)
+    reduced === nothing || return reduced
     # Families of functions, with a condition of their own
     _is_fwd_rewritable_dict(fn, types, _result_type(c)) &&
         return _rewritten_dict_call(fn, args, types, _result_type(c))
@@ -65,6 +70,15 @@ function _rewritten_forward_call(c::_CallSite)::Union{Nothing,Expr,Operand}
     new === nothing || return new
     _is_sort_call(fn, types) && types[2].type === typeof(sort) &&
         return _call(_sort_loop, c)
+    new = _rewritten_spectral_call(fn, args, types)
+    new === nothing || return new
+    new = _rewritten_sparse_write(fn, args, types)
+    new === nothing || return new
+    new = _rewritten_random_fill(fn, args, types)
+    new === nothing || return new
+    _is_sort_algorithm(fn, types) && return _call(_sort_by_places!, c)
+    follows = _with_rules!(c)
+    follows === nothing || return follows
     _is_precision_call(fn, types) &&
         return Expr(:call, _with_precision, _raw(args[end]), _raw(args[1]))
     counted = _counted_reduction_of_parent(c)
@@ -72,6 +86,36 @@ function _rewritten_forward_call(c::_CallSite)::Union{Nothing,Expr,Operand}
     new = _with_function(_forward_rewritten, fn, _FORWARD_REWRITTEN, nothing, c)
     _check_counted_calls(c, new !== nothing)
     return new
+end
+
+# `sum(f, x)`, `maximum(f, x; dims = 1)`, `map!(f, y, x)`... where `f` follows a rule of its own (see `own_rules.jl`)
+const _MAPPED_REDUCTIONS = (Base.sum, Base.prod, Base.maximum, Base.minimum, Base.extrema)
+function _with_rules!(c::_CallSite)::Union{Nothing,Expr}
+    n, types = _nargs(c), c.types
+    fn, at = c.fn, 1
+    if fn.f === Core.kwcall && n >= 4
+        K = types[2]
+        K.type isa DataType && isdefined(K.type, :instance) || return nothing
+        fn, at = FuncRef(K.type.instance), 3
+    end
+    from = _among(fn.f, _MAPPED_REDUCTIONS) ? at + 1 :
+           fn.f === Base.mapreduce || fn.f === Base.map! ? at + 2 : 0
+    0 < from <= n || return nothing
+    F, arrays = types[at], types[from:n]
+    all(_is_plain_array, arrays) && !_is_active_function(F) || return nothing
+    elements = _map_types(A -> _eltype(A.type), arrays)
+    _follows_own_rule(
+        TypeRef(Tuple{F.type,_raw_types(elements)...}), c.config, get_world_counter()) ||
+        return nothing
+    if fn.f === Base.map!
+        return at == 1 && _is_plain_array(types[2]) ? _call(_map_loop!, c) : nothing
+    end
+    # The loop that replaces the others already does
+    fn.f === Base.mapreduce && at == 1 && n == 3 && return nothing
+    args = copy(c.args)
+    args[at] = _insert_before!(
+        c, Expr(:call, _WithRules, _raw(args[at])), TypeRef(_WithRules{F.type}))
+    return Expr(:call, c.fn.f, _raws(args)...)
 end
 
 _forward_rewritten(::typeof(_mapslices_body), c::_CallSite) = _rewritten(_mapslices_body, c)
@@ -95,6 +139,13 @@ function _forward_rewritten(::typeof(Base.Broadcast.materialize), c::_CallSite)
     _is_array_broadcast(B) && _has_struct_elements(B, c.numbers) &&
         return _call(_broadcast_loop, c)
     R = _result_type(c)
+    if _broadcast_follows_rule(B, c.config)
+        _is_array_broadcast(B) && return _call(_broadcast_loop, c)
+        B.type <: _StructuredBroadcast && Base.isconcretetype(_eltype(R.type)) &&
+            return Expr(:call, _structured_broadcast, _eltype(R.type), _raw(c.args[1]))
+        B.type <: Base.Broadcast.Broadcasted{Base.Broadcast.Style{Tuple}} &&
+            return _call(_broadcast_loop, c)
+    end
     R.type <: AbstractArray && _runs_once_with_boxes(B, TypeRef(_eltype(R.type)), c) &&
         return Expr(:call, _broadcast_once, nothing, _raw(c.args[1]))
     # The rule runs one broadcast per direction, the code of LinearAlgebra a single one
@@ -116,6 +167,10 @@ function _forward_rewritten(::typeof(Base.Broadcast.materialize), c::_CallSite)
            Expr(:call, _broadcast_once, nothing, _raw(c.args[1])) : nothing
 end
 function _forward_rewritten(::typeof(Base.Broadcast.materialize!), c::_CallSite)
+    if _nargs(c) == 2 && _broadcast_follows_rule(c.types[2], c.config)
+        _is_plain_array(c.types[1]) && return _rewritten_store(c, _broadcast_loop)
+        c.types[2].type <: _StructuredBroadcast && return _call(_structured_store!, c)
+    end
     _nargs(c) == 2 && !_is_plain_array(c.types[1]) &&
         _runs_once_with_boxes(c.types[2], TypeRef(_eltype(c.types[1].type)), c) &&
         return _rewritten_store(c, _broadcast_once)
@@ -132,6 +187,7 @@ function _forward_rewritten(::typeof(Base.Broadcast.materialize!), c::_CallSite)
 end
 # A loop calls the plan directly. The generic map rule looks it up per lane.
 function _forward_rewritten(::typeof(Base.map), c::_CallSite)
+    _is_gpu_map(c) && return _call(_map_broadcast, c)
     n = _nargs(c)
     n in (2, 3) || return nothing
     F, T = c.types[1], c.types[2]

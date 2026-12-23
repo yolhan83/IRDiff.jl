@@ -46,18 +46,22 @@ const _LAST_RULE_MAX_WORLD = Ref{UInt}(UInt(0))
 # The last world in which a rule was defined: a plan compiled before it may miss the rule. `methods` is public; the
 # tables of methods that it reads change with each version of Julia
 function _scan_rule_world(world::UInt)::UInt
+    return maximum(map(fn -> _last_method_world(fn, world),
+        (ChainRulesCore.rrule, ChainRulesCore.frule,
+            EnzymeCore.EnzymeRules.augmented_primal, EnzymeCore.EnzymeRules.reverse,
+            EnzymeCore.EnzymeRules.forward, EnzymeCore.EnzymeRules.inactive,
+            EnzymeCore.EnzymeRules.inactive_noinl,
+            EnzymeCore.EnzymeRules.inactive_type, EnzymeCore.EnzymeRules.inactive_kwarg,
+            _is_imported_chainrule, _is_ignored_rule,
+            jvp)))
+end
+# One call per function, whose type is then known. `methods` of one function among several made the compiler of
+# Julia 1.13 crash once a package had added a method to `methods`, as ObjectiveC does
+function _last_method_world(fn::F, world::UInt)::UInt where {F<:Function}
     mx = UInt(0)
-    for fn in (ChainRulesCore.rrule, ChainRulesCore.frule,
-        EnzymeCore.EnzymeRules.augmented_primal, EnzymeCore.EnzymeRules.reverse,
-        EnzymeCore.EnzymeRules.forward, EnzymeCore.EnzymeRules.inactive,
-        EnzymeCore.EnzymeRules.inactive_noinl,
-        EnzymeCore.EnzymeRules.inactive_type, EnzymeCore.EnzymeRules.inactive_kwarg,
-        _is_imported_chainrule, _is_ignored_rule,
-        jvp)
-        for m in methods(fn)
-            w = m.primary_world
-            w <= world && w > mx && (mx = w)
-        end
+    for m in methods(fn)
+        w = m.primary_world
+        w <= world && w > mx && (mx = w)
     end
     return mx
 end

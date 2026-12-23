@@ -20,30 +20,60 @@ and zero scalar indexing.
 """
 function gpu_prod_rev!(dx, x::AbstractArray{T}, y, dy; dims = Colon()) where {T}
     dx === nothing && return nothing
-    zero_mask = iszero.(x)
-    if dims === Colon()
-        nzeros = Int(sum(zero_mask))
-        if nzeros == 0
-            dx .+= dy .* (y ./ x)
-        elseif nzeros == 1
-            safe_x = ifelse.(zero_mask, one(T), x)
-            prod_nz = prod(safe_x)
-            dx .+= ifelse.(zero_mask, dy .* prod_nz, zero(eltype(dx)))
-        end
-        return dx
+    if !any(iszero, x)
+        dx .+= dy .* (y ./ x)
+    elseif is_gpu_array(x)
+        g = zeros(T, size(x))
+        _add_other_products!(g, Array(x), dy isa AbstractArray ? Array(dy) : dy, dims)
+        dx .+= copyto!(similar(x), g)
     else
-        nzeros = sum(zero_mask; dims = dims)
-        safe_x = ifelse.(zero_mask, one(T), x)
-        prod_nz = prod(safe_x; dims = dims)
-        deriv_nz = y ./ safe_x
-        dx .+= dy .*
-               ifelse.(
-            nzeros .== 0,
-            deriv_nz,
-            ifelse.(nzeros .== 1, ifelse.(zero_mask, prod_nz, zero(T)), zero(T))
-        )
-        return dx
+        _add_other_products!(dx, x, dy, dims)
     end
+    return dx
+end
+# With zeros in `x`: the derivative for an element is the product of the others. It is computed as such, even where it is
+# zero, because its own derivative, for a hessian, may not be.
+function _add_other_products!(dx, x, dy, dims)
+    dims isa Colon && return _add_other_products!(vec(dx), vec(x), dy)
+    for J in CartesianIndices(dy)
+        slice = ntuple(d -> d in dims ? Colon() : J[d], Val(ndims(x)))
+        _add_other_products!(vec(view(dx, slice...)), vec(view(x, slice...)), dy[J])
+    end
+    return nothing
+end
+function _add_other_products!(dx::AbstractVector, x::AbstractVector{T}, dy) where {T}
+    before = Vector{T}(undef, length(x))
+    p = one(T)
+    for i in 1:length(x)
+        before[i] = p
+        p *= x[i]
+    end
+    after = one(T)
+    for i in length(x):-1:1
+        dx[i] += dy * (before[i] * after)
+        after *= x[i]
+    end
+    return nothing
+end
+
+# `prod(x)` on the CPU: the rule of ChainRules loses second derivatives where `x` has zeros
+@noinline _prod(x::StridedArray{<:Base.IEEEFloat}) = prod(x)
+_is_plain_prod(types::TypeList)::Bool = length(types) == 1 &&
+                                        !is_gpu_array_type(types[1]) &&
+                                        types[1].type <: StridedArray{<:Base.IEEEFloat} &&
+                                        Base.isconcretetype(types[1].type)
+function EnzymeRules.augmented_primal(
+        ::EnzymeRules.RevConfig, ::EnzymeCore.Const{typeof(_prod)}, ::Type,
+        x::EnzymeCore.Annotation{<:StridedArray})
+    y = _prod(x.val)
+    return EnzymeRules.AugmentedReturn(y, nothing, y)
+end
+function EnzymeRules.reverse(
+        ::EnzymeRules.RevConfig, ::EnzymeCore.Const{typeof(_prod)}, dy, y,
+        x::EnzymeCore.Annotation{<:StridedArray})
+    x isa EnzymeCore.Duplicated && dy isa EnzymeCore.Active &&
+        gpu_prod_rev!(x.dval, x.val, y, dy.val)
+    return (nothing,)
 end
 
 """

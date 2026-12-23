@@ -113,6 +113,7 @@ function prepare_pushforward(
         backend::AutoIRDiffForward = AutoIRDiffForward(),
         width::Int = 1)
     width >= 1 || throw(ArgumentError("IRDiff forward mode width must be >= 1, got $width"))
+    _check_input(x)
     return _prepare_forward(
         Val(false), f, (x,), contexts, _with_width(IRDiffConfig(backend), width))
 end
@@ -127,6 +128,7 @@ function prepare_pushforward_inplace(
         backend::AutoIRDiffForward = AutoIRDiffForward(),
         width::Int = 1)
     width >= 1 || throw(ArgumentError("IRDiff forward mode width must be >= 1, got $width"))
+    _check_input(x)
     return _prepare_forward(
         Val(true), f!, (y, x), contexts, _with_width(IRDiffConfig(backend), width))
 end
