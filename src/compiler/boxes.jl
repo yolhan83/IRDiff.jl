@@ -224,3 +224,48 @@ function _box_types(search::_BoxSearch)::TypeRef
     isempty(names) && return TypeRef(Union{})
     return TypeRef(NamedTuple{(names...,),Tuple{_raw_types(types)...}})
 end
+
+#=
+ Warning
+
+ Only for the code of the user, who can change it: the boxes of the package where the differentiated function is defined.
+ Those that Julia removes, because it inlines the closure, cost nothing and are not in the optimized code.
+=#
+
+# The modules of the functions that the user differentiates, the last one for the current preparation
+function _user_modules()::Vector{Module}
+    return get!(() -> Module[], task_local_storage(), :IRDiff_user_modules)::Vector{Module}
+end
+function _module_of_function(F::TypeRef)::Module
+    T = TypeRef(Base.unwrap_unionall(F.type))
+    return T.type isa DataType ? _module_of(T) : Core
+end
+
+function _warn_boxes(
+        ir::IRCode, mi::MethodInstance, config::IRDiffConfig, world::UInt)::Nothing
+    config.boxes_warn || return nothing
+    modules = _user_modules()
+    isempty(modules) && return nothing
+    root = Base.moduleroot(last(modules))
+    for i in 1:length(ir.stmts)
+        inst = ir[SSAValue(i)]
+        stmt = _statement(inst[:stmt])
+        stmt isa Expr && stmt.head in (:new, :invoke) || continue
+        F = TypeRef(widen_type(inst[:type]))
+        F.type isa DataType && F.type <: Function && Base.isconcretetype(F.type) || continue
+        Base.moduleroot(_module_of_function(F)) === root || continue
+        types, names = _raw_field_types(F.type), _field_symbols(F)
+        for k in eachindex(names)
+            types[k].type === Core.Box || continue
+            _warn(_BoxWarning(String(names[k]), _place_of_closure(F, mi, world)))
+        end
+    end
+    return nothing
+end
+function _place_of_closure(F::TypeRef, mi::MethodInstance, world::UInt)::String
+    found = CC.findall(
+        Tuple{F.type,Vararg{Any}}, CC.InternalMethodTable(world); limit = -1)
+    m = found === nothing || isempty(found) ? mi.def::Method :
+        (found[1]::Core.MethodMatch).method
+    return string(m.file::Symbol, ":", Int(m.line))
+end

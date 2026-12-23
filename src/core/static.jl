@@ -315,9 +315,26 @@ function _warn_chainrule(config::IRDiffConfig, F::FuncRef, tt::TypeRef)
     return _warn_rule(F, tt, config.forward, true)
 end
 function _warn_rule(F::FuncRef, tt::TypeRef, forward::Bool, is_used::Bool)::Nothing
-    emit = is_used ? _emit_chainrule_warning : _emit_ignored_rule_warning
-    Base.invokelatest(emit, F.f, tt.type, forward)
+    return _warn(_RuleWarning(F, tt, forward, is_used))
+end
+# Every warning goes through `_warn`: the logger is chosen by the user, and its type is not known
+struct _RuleWarning
+    F::FuncRef
+    argtypes::TypeRef
+    forward::Bool
+    is_used::Bool
+end
+struct _BoxWarning
+    name::String
+    place::String
+end
+function _warn(w::Union{_RuleWarning,_BoxWarning})::Nothing
+    Base.invokelatest(_emit_warning, w)
     return nothing
+end
+function _emit_warning(w::_RuleWarning)
+    emit = w.is_used ? _emit_chainrule_warning : _emit_ignored_rule_warning
+    return emit(w.F.f, w.argtypes.type, w.forward)
 end
 function _emit_ignored_rule_warning(f, argtypes, forward::Bool)
     sig, rule = _warning_signature(f, argtypes), forward ? "frule" : "rrule"
@@ -349,6 +366,13 @@ function _emit_chainrule_warning(f, argtypes, forward::Bool)
           "often faster: try `IRDiff.@ignore_rules $(sig)`. To keep the rule without this warning, name it with "*
           "`IRDiff.@import_chainrule $(sig)`, or pass `chainrules_warn = false` to the backend." maxlog=1 _id=hash(
         (f, argtypes, forward))
+    return nothing
+end
+function _emit_warning(w::_BoxWarning)
+    @warn "The variable `$(w.name)`, captured by the closure at $(w.place), is assigned more than once: Julia keeps it in a box, "*
+          "without its type. This can slow down your code and its derivative. Give another name to the new value, or use a `Ref`, or a loop instead of the "*
+          "closure. To remove this warning: `boxes_warn = false` in the backend." maxlog=1 _id=hash((
+        w.name, w.place, :box))
     return nothing
 end
 _error_string(@nospecialize(e))::String = Base.invokelatest(sprint, showerror, e)::String

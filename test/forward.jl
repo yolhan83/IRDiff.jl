@@ -666,4 +666,39 @@ const GLOBAL_BUFFER = zeros(2)
     @test gradient_of(
         (x, c) -> total_of(Branch(c, [Branch(c, Branch[])]), x), DI.Constant(c)) ≈ 2c
 end
+
+# Each test has its own function: a variable gives a single warning in a session
+module OtherPackage
+own_box(x) = (z = 0.0; foreach(v -> (z += v), x); z)
+end
+@testset "warning for the variables kept in a box" begin
+    x = [0.3, 0.7]
+    forward, reverse = AutoIRDiffForward(), AutoIRDiff()
+    in_forward(x) = (s = 0.0; foreach(v -> (s += v^2), x); s)
+    in_reverse(x) = (s = 0.0; foreach(v -> (s += v^2), x); s)
+    @test_logs (:warn, r"`s`.*forward\.jl:\d+.*box.*boxes_warn = false") DI.gradient(
+        in_forward, forward, x)
+    @test_logs (:warn, r"`s`.*forward\.jl:\d+.*box.*boxes_warn = false") DI.gradient(
+        in_reverse, reverse, x)
+    # In a function that is called
+    inner(x) = (t = 0.0; foreach(v -> (t += v), x); t)
+    @test_logs (:warn, r"`t`") DI.gradient(x -> 2 * inner(x), reverse, x)
+    # Nothing without a box, nor when the user asks for it
+    with_ref(x) = (s = Ref(0.0); foreach(v -> (s[] += v^2), x); s[])
+    quiet(x) = (s = 0.0; foreach(v -> (s += v^3), x); s)
+    @test_logs DI.gradient(with_ref, reverse, x)
+    @test_logs DI.gradient(with_ref, forward, x)
+    @test_logs DI.gradient(quiet, AutoIRDiff(boxes_warn = false), x)
+    @test_logs DI.gradient(quiet, AutoIRDiffForward(boxes_warn = false), x)
+    # The user cannot change the code of a package
+    modules = IRDiff._user_modules()
+    code(f) = IRDiff.capture_structured_ir_by_type(Tuple{typeof(f),Vector{Float64}})
+    push!(modules, IRDiff)
+    @test_logs code(OtherPackage.own_box)
+    pop!(modules)
+    push!(modules, OtherPackage)
+    @test_logs (:warn, r"`z`") code(OtherPackage.own_box)
+    pop!(modules)
+    @test isempty(modules)
+end
 end # module

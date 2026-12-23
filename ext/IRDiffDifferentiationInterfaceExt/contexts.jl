@@ -9,7 +9,7 @@ DI.pullback_performance(::IRDiff.AutoIRDiff) = DI.PullbackFast()
 # Second derivatives with a single backend: forward over reverse
 function DI.outer(b::IRDiff.AutoIRDiff)
     IRDiff.AutoIRDiffForward(
-        b.chainrules_fallback, nothing, b.enzyme_rules, b.chainrules_warn)
+        b.chainrules_fallback, nothing, b.enzyme_rules, b.chainrules_warn, b.boxes_warn)
 end
 DI.hvp_mode(b::IRDiff.AutoIRDiff) = DI.hvp_mode(DI.SecondOrder(DI.outer(b), b))
 

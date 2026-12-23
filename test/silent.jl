@@ -8,8 +8,8 @@ using IRDiff.EnzymeCore: EnzymeRules
 import DifferentiationInterface as DI
 
 # These tests check rules of ChainRules on purpose: no warning for them
-const REV = AutoIRDiff(chainrules_warn = false)
-const FWD = AutoIRDiffForward(chainrules_warn = false)
+const REV = AutoIRDiff(chainrules_warn = false, boxes_warn = false)
+const FWD = AutoIRDiffForward(chainrules_warn = false, boxes_warn = false)
 const X = [0.3, 1.2, 0.7]
 const M = [2.0 1.0 0.0; 1.0 3.0 0.0; 0.0 0.0 1.0]
 const SPD = [4.0 1 0; 1 5 1; 0 1 6]

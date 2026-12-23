@@ -172,7 +172,9 @@ end
 DI.gradient(boxed, AutoIRDiff(), [1.0, 2.0])
 ```
 
-The function itself is slow, and so is its derivative. A `Ref` keeps the type, and is much faster:
+The function itself is slow, and so is its derivative. IRDiff warns once for each such variable of your code, with its name
+and the line of the closure; `boxes_warn = false` in the backend removes this warning. A `Ref` keeps the type, and is
+much faster:
 
 ```@example limits
 function with_ref(x)

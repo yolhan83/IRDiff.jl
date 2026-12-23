@@ -219,8 +219,14 @@ function get_or_compile_plan(
     if numbers !== Union{}
         config = _with_numbers(config, TypeRef(numbers))
     end
-    return get_or_compile_plan_by_type(
-        tt, full_acts, config; world, f = FuncRef(f), argtypes)
+    modules = _user_modules()
+    push!(modules, _module_of_function(TypeRef(Core.Typeof(f))))
+    try
+        return get_or_compile_plan_by_type(
+            tt, full_acts, config; world, f = FuncRef(f), argtypes)
+    finally
+        pop!(modules)
+    end
 end
 
 function get_or_compile_plan_by_type(

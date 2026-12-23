@@ -70,7 +70,7 @@ end
 Revolve() = Revolve(0)
 
 """
-    AutoIRDiff{C, CR, ER, W} <: ADTypes.AbstractADType
+    AutoIRDiff{C, CR, ER, W, BW} <: ADTypes.AbstractADType
 
 Reverse-mode AD backend powered by `IRStructurizer.jl` and `MistyClosures.jl`.
 
@@ -81,12 +81,15 @@ Fields:
   `EnzymeRules.inactive` is always respected.
 - `chainrules_warn::W`: `Val(true)` (default) or `Val(false)`, whether IRDiff warns when it takes an `rrule` of another
   package that was not named with [`@import_chainrule`](@ref).
+- `boxes_warn::BW`: `Val(true)` (default) or `Val(false)`, whether IRDiff warns when a closure of your code captures a variable
+  that is assigned more than once. Julia keeps it in a `Core.Box`, which slows down the function and its derivative.
 """
-struct AutoIRDiff{C,CR,ER,W} <: ADTypes.AbstractADType
+struct AutoIRDiff{C,CR,ER,W,BW} <: ADTypes.AbstractADType
     checkpointing::C
     chainrules_fallback::CR
     enzyme_rules::ER
     chainrules_warn::W
+    boxes_warn::BW
 end
 function AutoIRDiff(checkpointing, chainrules_fallback::Val)
     AutoIRDiff(
@@ -96,12 +99,19 @@ function AutoIRDiff(checkpointing, chainrules_fallback::Val, enzyme_rules::Val)
     AutoIRDiff(
         checkpointing, chainrules_fallback, enzyme_rules, Val(true))
 end
+function AutoIRDiff(
+        checkpointing, chainrules_fallback::Val, enzyme_rules::Val, chainrules_warn::Val)
+    AutoIRDiff(
+        checkpointing, chainrules_fallback, enzyme_rules, chainrules_warn, Val(true))
+end
 
 function AutoIRDiff(;
         checkpointing = nothing, chainrules_fallback::Union{Bool,Val} = Val(true),
-        enzyme_rules::Union{Bool,Val} = Val(true), chainrules_warn::Union{Bool,Val} = Val(true))
+        enzyme_rules::Union{Bool,Val} = Val(true), chainrules_warn::Union{Bool,Val} = Val(true),
+        boxes_warn::Union{Bool,Val} = Val(true))
     AutoIRDiff(
-        checkpointing, _val(chainrules_fallback), _val(enzyme_rules), _val(chainrules_warn))
+        checkpointing, _val(chainrules_fallback), _val(enzyme_rules),
+        _val(chainrules_warn), _val(boxes_warn))
 end
 _val(x::Val) = x
 _val(x::Bool) = Val(x)
@@ -109,7 +119,7 @@ _val(x::Bool) = Val(x)
 ADTypes.mode(::AutoIRDiff) = ADTypes.ReverseMode()
 
 """
-    AutoIRDiffForward{CR, CS, ER, W} <: ADTypes.AbstractADType
+    AutoIRDiffForward{CR, CS, ER, W, BW} <: ADTypes.AbstractADType
 
 Forward-mode AD backend: a single tape-free pass over the same structured IR as [`AutoIRDiff`](@ref).
 
@@ -120,25 +130,32 @@ Fields:
   packages are used.
 - `chainrules_warn::W`: `Val(true)` (default) or `Val(false)`, whether IRDiff warns when it takes an `frule` of another
   package that was not named with [`@import_chainrule`](@ref).
+- `boxes_warn::BW`: `Val(true)` (default) or `Val(false)`, whether IRDiff warns when a closure of your code captures a variable
+  that is assigned more than once. Julia keeps it in a `Core.Box`, which slows down the function and its derivative.
 """
-struct AutoIRDiffForward{CR,CS,ER,W} <: ADTypes.AbstractADType
+struct AutoIRDiffForward{CR,CS,ER,W,BW} <: ADTypes.AbstractADType
     chainrules_fallback::CR
     chunksize::CS
     enzyme_rules::ER
     chainrules_warn::W
+    boxes_warn::BW
 end
 AutoIRDiffForward(cr::Val, chunksize) = AutoIRDiffForward(cr, chunksize, Val(true))
 function AutoIRDiffForward(cr::Val, chunksize, er::Val)
     AutoIRDiffForward(cr, chunksize, er, Val(true))
+end
+function AutoIRDiffForward(cr::Val, chunksize, er::Val, chainrules_warn::Val)
+    AutoIRDiffForward(cr, chunksize, er, chainrules_warn, Val(true))
 end
 
 function AutoIRDiffForward(;
         chainrules_fallback::Union{Bool,Val} = Val(true),
         chunksize::Union{Nothing,Int} = nothing,
         enzyme_rules::Union{Bool,Val} = Val(true),
-        chainrules_warn::Union{Bool,Val} = Val(true))
+        chainrules_warn::Union{Bool,Val} = Val(true),
+        boxes_warn::Union{Bool,Val} = Val(true))
     AutoIRDiffForward(
-        _val(chainrules_fallback), chunksize, _val(enzyme_rules), _val(chainrules_warn))
+        _val(chainrules_fallback), chunksize, _val(enzyme_rules), _val(chainrules_warn), _val(boxes_warn))
 end
 AutoIRDiffForward(cr::Val) = AutoIRDiffForward(cr, nothing)
 
@@ -194,6 +211,8 @@ struct IRDiffConfig
     enzyme_rules::Bool
     # Whether IRDiff warns when it takes a rule of ChainRules of another package that was not imported
     chainrules_warn::Bool
+    # Whether IRDiff warns when the code of the user has a variable in a `Core.Box`
+    boxes_warn::Bool
     # A caller reads the previous contents of an array modified by this plan.
     restore_inputs::Bool
     # `Union` of the signatures of the calls whose rule of ChainRules is not used (`modifying_rules.jl`)
@@ -208,7 +227,7 @@ function _derived_config(c::IRDiffConfig; numbers::TypeRef = c.numbers,
         width::Int = c.width, restore_inputs::Bool = c.restore_inputs,
         ignored_rules::TypeRef = c.ignored_rules, boxes::TypeRef = c.boxes)
     return IRDiffConfig(c.checkpointing, c.chainrules_fallback, c.verify_ir, c.forward,
-        numbers, aliased, discard_result, width, c.enzyme_rules, c.chainrules_warn,
+        numbers, aliased, discard_result, width, c.enzyme_rules, c.chainrules_warn, c.boxes_warn,
         restore_inputs, ignored_rules, boxes)
 end
 _with_numbers(c::IRDiffConfig, numbers::TypeRef) = _derived_config(c; numbers)
@@ -231,10 +250,11 @@ function IRDiffConfig(;
         forward::Bool = false,
         width::Int = 1,
         enzyme_rules::Bool = true,
-        chainrules_warn::Bool = true
+        chainrules_warn::Bool = true,
+        boxes_warn::Bool = true
 )
     IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, forward,
-        TypeRef(Union{}), false, false, width, enzyme_rules, chainrules_warn, false,
+        TypeRef(Union{}), false, false, width, enzyme_rules, chainrules_warn, boxes_warn, false,
         TypeRef(Union{}), TypeRef(Union{}))
 end
 
@@ -243,7 +263,8 @@ function IRDiffConfig(backend::AutoIRDiff)
         checkpointing = backend.checkpointing,
         chainrules_fallback = (backend.chainrules_fallback isa Val{true}),
         enzyme_rules = (backend.enzyme_rules isa Val{true}),
-        chainrules_warn = (backend.chainrules_warn isa Val{true})
+        chainrules_warn = (backend.chainrules_warn isa Val{true}),
+        boxes_warn = (backend.boxes_warn isa Val{true})
     )
 end
 
@@ -252,7 +273,8 @@ function IRDiffConfig(backend::AutoIRDiffForward)
         chainrules_fallback = (backend.chainrules_fallback isa Val{true}),
         forward = true,
         enzyme_rules = (backend.enzyme_rules isa Val{true}),
-        chainrules_warn = (backend.chainrules_warn isa Val{true})
+        chainrules_warn = (backend.chainrules_warn isa Val{true}),
+        boxes_warn = (backend.boxes_warn isa Val{true})
     )
 end
 

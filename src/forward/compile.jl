@@ -199,7 +199,13 @@ end
 function _checked_forward_plan(
         @nospecialize(tt::Type{<:Tuple}), @nospecialize(mask::_Mask),
         config::IRDiffConfig; world::UInt = get_world_counter())
-    plan = get_or_compile_forward_plan(tt, mask, config; world)
+    modules = _user_modules()
+    push!(modules, _module_of_function(TypeRef(_params(tt)[1])))
+    plan = try
+        get_or_compile_forward_plan(tt, mask, config; world)
+    finally
+        pop!(modules)
+    end
     key = _Key((tt, mask, config, plan.world_age, world))
     lock(() -> key in _CHECKED_FORWARD_PLANS, _PLAN_CACHE_LOCK) && return plan
     sci, _, _, config = _capture_forward(TypeRef(tt), config, world)

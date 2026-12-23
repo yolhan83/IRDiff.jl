@@ -22,7 +22,7 @@ function DI.threshold_batchsize(backend::IRDiff.AutoIRDiffForward, B::Integer)
     backend.chunksize === nothing && return backend
     return IRDiff.AutoIRDiffForward(
         backend.chainrules_fallback, max(1, min(Int(backend.chunksize), Int(B))),
-        backend.enzyme_rules, backend.chainrules_warn)
+        backend.enzyme_rules, backend.chainrules_warn, backend.boxes_warn)
 end
 
 # DI's generic gradient uses a pullback with one pushforward per coordinate.

@@ -701,6 +701,7 @@ function _capture_with_boxes(@nospecialize(tt::Type{<:Tuple}), config::IRDiffCon
     _warm_compiler()
     ir, inferred = _infer_ir(interp, mi)
     if ir !== nothing && _makes_box(ir)
+        _warn_boxes(ir, mi, config, world)
         boxes = _find_boxes(mi, config, world)
         if boxes !== config.boxes
             config = _derived_config(config; boxes)
