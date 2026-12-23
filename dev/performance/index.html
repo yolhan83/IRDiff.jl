@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><meta name="referrer" content="no-referrer"/><title>Performance · IRDiff.jl</title><meta name="title" content="Performance · IRDiff.jl"/><meta property="og:title" content="Performance · IRDiff.jl"/><meta property="twitter:title" content="Performance · IRDiff.jl"/><meta name="description" content="Documentation for IRDiff.jl."/><meta property="og:description" content="Documentation for IRDiff.jl."/><meta property="twitter:description" content="Documentation for IRDiff.jl."/><meta property="og:url" content="https://yolhan83.github.io/IRDiff.jl/performance/"/><meta property="twitter:url" content="https://yolhan83.github.io/IRDiff.jl/performance/"/><link rel="canonical" href="https://yolhan83.github.io/IRDiff.jl/performance/"/><script data-outdated-warner src="../assets/warner.js"></script><link href="https://cdnjs.cloudflare.com/ajax/libs/lato-font/3.0.0/css/lato-font.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/juliamono/0.63.2/juliamono.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/fontawesome.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/solid.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/brands.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.8/katex.min.css" rel="stylesheet" type="text/css"/><script>documenterBaseURL=".."</script><script src="https://cdnjs.cloudflare.com/ajax/libs/require.js/2.3.6/require.min.js" data-main="../assets/documenter.js"></script><script src="../search_index.js"></script><script src="../siteinfo.js"></script><script src="../../versions.js"></script><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/catppuccin-mocha.css" data-theme-name="catppuccin-mocha"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/catppuccin-macchiato.css" data-theme-name="catppuccin-macchiato"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/catppuccin-frappe.css" data-theme-name="catppuccin-frappe"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/catppuccin-latte.css" data-theme-name="catppuccin-latte"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/documenter-dark.css" data-theme-name="documenter-dark" data-theme-primary-dark/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/documenter-light.css" data-theme-name="documenter-light" data-theme-primary/><script src="../assets/themeswap.js"></script><link href="../assets/performance.css" rel="stylesheet" type="text/css"/><script src="../assets/performance.js"></script></head><body><div id="documenter"><nav class="docs-sidebar"><div class="docs-package-name"><span class="docs-autofit"><a href="../">IRDiff.jl</a></span></div><button class="docs-search-query input is-rounded is-small is-clickable my-2 mx-auto py-1 px-2" id="documenter-search-query">Search docs (Ctrl + /)</button><ul class="docs-menu"><li><a class="tocitem" href="../">Home</a></li><li class="is-active"><a class="tocitem" href>Performance</a><ul class="internal"><li><a class="tocitem" href="#Reading-the-numbers"><span>Reading the numbers</span></a></li><li><a class="tocitem" href="#Coverage"><span>Coverage</span></a></li><li><a class="tocitem" href="#What-is-timed"><span>What is timed</span></a></li><li><a class="tocitem" href="#Workloads"><span>Workloads</span></a></li><li><a class="tocitem" href="#Measurement-protocol"><span>Measurement protocol</span></a></li></ul></li><li><span class="tocitem">Tutorials</span><ul><li><a class="tocitem" href="../tutorials/getting_started/">Getting started</a></li><li><a class="tocitem" href="../tutorials/second_order_sparse/">Second order and sparsity</a></li><li><a class="tocitem" href="../tutorials/rules/">Rules</a></li><li><a class="tocitem" href="../tutorials/juliac/">Standalone binaries (juliac)</a></li></ul></li><li><span class="tocitem">Explanation</span><ul><li><a class="tocitem" href="../explanation/architecture/">Architecture</a></li><li><a class="tocitem" href="../explanation/limitations/">Limitations</a></li></ul></li><li><a class="tocitem" href="../reference/api/">API reference</a></li></ul><div class="docs-version-selector field has-addons"><div class="control"><span class="docs-label button is-static is-size-7">Version</span></div><div class="docs-selector control is-expanded"><div class="select is-fullwidth is-size-7"><select id="documenter-version-selector"></select></div></div></div></nav><div class="docs-main"><header class="docs-navbar"><a class="docs-sidebar-button docs-navbar-link fa-solid fa-bars is-hidden-desktop" id="documenter-sidebar-button" href="#"></a><nav class="breadcrumb"><ul class="is-hidden-mobile"><li class="is-active"><a href>Performance</a></li></ul><ul class="is-hidden-tablet"><li class="is-active"><a href>Performance</a></li></ul></nav><div class="docs-right"><a class="docs-navbar-link" href="https://github.com/yolhan83/IRDiff.jl" title="View the repository on GitHub"><span class="docs-icon fa-brands"></span><span class="docs-label is-hidden-touch">GitHub</span></a><a class="docs-navbar-link" href="https://github.com/yolhan83/IRDiff.jl/blob/main/docs/src/performance.md#" title="Edit source on GitHub"><span class="docs-icon fa-solid"></span></a><a class="docs-settings-button docs-navbar-link fa-solid fa-gear" id="documenter-settings-button" href="#" title="Settings"></a><a class="docs-article-toggle-button fa-solid fa-chevron-up" id="documenter-article-toggle-button" href="javascript:;" title="Collapse all docstrings"></a></div></header><article class="content" id="documenter-page"><h1 id="Performance"><a class="docs-heading-anchor" href="#Performance">Performance</a><a id="Performance-1"></a><a class="docs-heading-anchor-permalink" href="#Performance" title="Permalink"></a></h1><p>Compare prepared derivatives on the same inputs. <strong>Lower is better</strong> for every metric. Choose a mode or an operation, or search for a workload. Select a column heading to sort.</p><p><strong>The label of each row gives the mode, which is the same for IRDiff, Enzyme and Mooncake</strong>: <em>reverse</em>, <em>forward</em>, or <em>forward over reverse</em> for second derivatives. ForwardDiff only has a forward mode: its second derivatives are <em>forward over forward</em>, written in the cell.</p><p>The highlight marks the lowest measured value in the row, including ties.</p><p><a href="../assets/performance.csv">Download the measurements as CSV</a> · <a href="https://github.com/yolhan83/IRDiff.jl/tree/main/benchmark">Benchmark source</a></p><div id="perf-grid" class="perf" data-perf><div class="perf-scroll" tabindex="0">
+<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><meta name="referrer" content="no-referrer"/><title>Performance · IRDiff.jl</title><meta name="title" content="Performance · IRDiff.jl"/><meta property="og:title" content="Performance · IRDiff.jl"/><meta property="twitter:title" content="Performance · IRDiff.jl"/><meta name="description" content="Documentation for IRDiff.jl."/><meta property="og:description" content="Documentation for IRDiff.jl."/><meta property="twitter:description" content="Documentation for IRDiff.jl."/><meta property="og:url" content="https://yolhan83.github.io/IRDiff.jl/performance/"/><meta property="twitter:url" content="https://yolhan83.github.io/IRDiff.jl/performance/"/><link rel="canonical" href="https://yolhan83.github.io/IRDiff.jl/performance/"/><script data-outdated-warner src="../assets/warner.js"></script><link href="https://cdnjs.cloudflare.com/ajax/libs/lato-font/3.0.0/css/lato-font.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/juliamono/0.63.2/juliamono.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/fontawesome.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/solid.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/brands.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.8/katex.min.css" rel="stylesheet" type="text/css"/><script>documenterBaseURL=".."</script><script src="https://cdnjs.cloudflare.com/ajax/libs/require.js/2.3.6/require.min.js" data-main="../assets/documenter.js"></script><script src="../search_index.js"></script><script src="../siteinfo.js"></script><script src="../../versions.js"></script><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/catppuccin-mocha.css" data-theme-name="catppuccin-mocha"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/catppuccin-macchiato.css" data-theme-name="catppuccin-macchiato"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/catppuccin-frappe.css" data-theme-name="catppuccin-frappe"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/catppuccin-latte.css" data-theme-name="catppuccin-latte"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/documenter-dark.css" data-theme-name="documenter-dark" data-theme-primary-dark/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../assets/themes/documenter-light.css" data-theme-name="documenter-light" data-theme-primary/><script src="../assets/themeswap.js"></script><link href="../assets/performance.css" rel="stylesheet" type="text/css"/><script src="../assets/performance.js"></script></head><body><div id="documenter"><nav class="docs-sidebar"><div class="docs-package-name"><span class="docs-autofit"><a href="../">IRDiff.jl</a></span></div><button class="docs-search-query input is-rounded is-small is-clickable my-2 mx-auto py-1 px-2" id="documenter-search-query">Search docs (Ctrl + /)</button><ul class="docs-menu"><li><a class="tocitem" href="../">Home</a></li><li class="is-active"><a class="tocitem" href>Performance</a><ul class="internal"><li><a class="tocitem" href="#Reading-the-numbers"><span>Reading the numbers</span></a></li><li><a class="tocitem" href="#Coverage"><span>Coverage</span></a></li><li><a class="tocitem" href="#What-is-timed"><span>What is timed</span></a></li><li><a class="tocitem" href="#Workloads"><span>Workloads</span></a></li><li><a class="tocitem" href="#Measurement-protocol"><span>Measurement protocol</span></a></li></ul></li><li><span class="tocitem">Tutorials</span><ul><li><a class="tocitem" href="../tutorials/getting_started/">Getting started</a></li><li><a class="tocitem" href="../tutorials/second_order_sparse/">Second order and sparsity</a></li><li><a class="tocitem" href="../tutorials/multithreading/">Multithreading</a></li><li><a class="tocitem" href="../tutorials/rules/">Rules</a></li><li><a class="tocitem" href="../tutorials/juliac/">Standalone binaries (juliac)</a></li></ul></li><li><span class="tocitem">Explanation</span><ul><li><a class="tocitem" href="../explanation/architecture/">Architecture</a></li><li><a class="tocitem" href="../explanation/limitations/">Limitations</a></li></ul></li><li><a class="tocitem" href="../reference/api/">API reference</a></li></ul><div class="docs-version-selector field has-addons"><div class="control"><span class="docs-label button is-static is-size-7">Version</span></div><div class="docs-selector control is-expanded"><div class="select is-fullwidth is-size-7"><select id="documenter-version-selector"></select></div></div></div></nav><div class="docs-main"><header class="docs-navbar"><a class="docs-sidebar-button docs-navbar-link fa-solid fa-bars is-hidden-desktop" id="documenter-sidebar-button" href="#"></a><nav class="breadcrumb"><ul class="is-hidden-mobile"><li class="is-active"><a href>Performance</a></li></ul><ul class="is-hidden-tablet"><li class="is-active"><a href>Performance</a></li></ul></nav><div class="docs-right"><a class="docs-navbar-link" href="https://github.com/yolhan83/IRDiff.jl" title="View the repository on GitHub"><span class="docs-icon fa-brands"></span><span class="docs-label is-hidden-touch">GitHub</span></a><a class="docs-navbar-link" href="https://github.com/yolhan83/IRDiff.jl/blob/main/docs/src/performance.md#" title="Edit source on GitHub"><span class="docs-icon fa-solid"></span></a><a class="docs-settings-button docs-navbar-link fa-solid fa-gear" id="documenter-settings-button" href="#" title="Settings"></a><a class="docs-article-toggle-button fa-solid fa-chevron-up" id="documenter-article-toggle-button" href="javascript:;" title="Collapse all docstrings"></a></div></header><article class="content" id="documenter-page"><h1 id="Performance"><a class="docs-heading-anchor" href="#Performance">Performance</a><a id="Performance-1"></a><a class="docs-heading-anchor-permalink" href="#Performance" title="Permalink"></a></h1><p>Compare prepared derivatives on the same inputs. <strong>Lower is better</strong> for every metric. Choose a mode or an operation, or search for a workload. Select a column heading to sort.</p><p><strong>The label of each row gives the mode, which is the same for IRDiff, Enzyme and Mooncake</strong>: <em>reverse</em>, <em>forward</em>, or <em>forward over reverse</em> for second derivatives. ForwardDiff only has a forward mode: its second derivatives are <em>forward over forward</em>, written in the cell.</p><p>The highlight marks the lowest measured value in the row, including ties.</p><p><a href="../assets/performance.csv">Download the measurements as CSV</a> · <a href="https://github.com/yolhan83/IRDiff.jl/tree/main/benchmark">Benchmark source</a></p><div id="perf-grid" class="perf" data-perf><div class="perf-scroll" tabindex="0">
 <table aria-label="Prepared derivative benchmarks"><thead><tr><th scope='col'>Workload</th><th scope='col'>N</th><th scope='col'>Primal</th><th scope='col'>IRDiff</th><th scope='col'>Enzyme</th><th scope='col'>Mooncake</th><th scope='col'>ForwardDiff</th><th scope='col'>ForwardDiff over IRDiff</th></tr></thead><tbody><tr data-op="Gradient" data-name="Loop" data-n="8" data-type="Float64"
 data-mode="Reverse">
 <th scope="row">Loop<small>Gradient <span class="perf-mode">Reverse</span></small></th><td>8</td>
@@ -1419,4 +1419,328 @@ data-allocs="0" title="0 B · 0 allocations · 10000 samples">
 data-allocs="4" title="80 B · 4 allocations · 5770 samples">
 60.4 ns</td><td data-time="5.125" data-min="4.708" data-bytes="0"
 data-allocs="0" title="0 B · 0 allocations · 10000 samples">
-5.1 ns</td><td class='perf-na'>—</td></tr></tbody></table></div></div><h2 id="Reading-the-numbers"><a class="docs-heading-anchor" href="#Reading-the-numbers">Reading the numbers</a><a id="Reading-the-numbers-1"></a><a class="docs-heading-anchor-permalink" href="#Reading-the-numbers" title="Permalink"></a></h2><ul><li><strong>N</strong> counts input values. Rows use Float64 unless marked F32. For a batched JVP or VJP the time covers all indicated directions or cotangents together.</li><li><strong>Primal</strong> is the median time for the original function. <strong>Time / primal</strong> compares a derivative with that function. <strong>Time / IRDiff</strong> divides each backend&#39;s median by IRDiff&#39;s median. A value of 2× means the backend took twice as long as IRDiff on that row.</li><li><strong>Allocated memory</strong> and <strong>allocations</strong> describe Julia heap traffic per evaluation. They exclude preparation and preallocated output buffers. The CSV includes raw nanoseconds, bytes, allocation counts, sample counts and evaluations per sample.</li><li><strong>—</strong> means a combination was outside the comparison. <strong>Error</strong> means the call raised an exception. <strong>Mismatch</strong> means it failed a numerical check. The CSV records each status. Neither failure contributes a timing or a highlight.</li></ul><p>Small differences can change between runs. Compare rows with the same operation, input size, precision and direction count. In particular, a full Hessian produces an N × N matrix while an HVP produces a single vector.</p><h2 id="Coverage"><a class="docs-heading-anchor" href="#Coverage">Coverage</a><a id="Coverage-1"></a><a class="docs-heading-anchor-permalink" href="#Coverage" title="Permalink"></a></h2><p>The published CSV covers every operation and workload below: 135 cases and 514 comparisons. 507 have a timing and 7 raised an exception: Enzyme on the JVP of the dense solve and on the second order of the tanh network, Mooncake on the second order of the logistic regression and of the tanh network.</p><p><a href="https://github.com/yolhan83/IRDiff.jl/blob/5734e13/docs/src/index.md#benchmarks">Earlier JLArray results</a> use a different protocol.</p><h2 id="What-is-timed"><a class="docs-heading-anchor" href="#What-is-timed">What is timed</a><a id="What-is-timed-1"></a><a class="docs-heading-anchor-permalink" href="#What-is-timed" title="Permalink"></a></h2><table><tr><th style="text-align: left">Operation</th><th style="text-align: left">Mode</th><th style="text-align: left">DifferentiationInterface call</th><th style="text-align: left">Output</th></tr><tr><td style="text-align: left">Derivative</td><td style="text-align: left">Forward</td><td style="text-align: left"><code>derivative</code></td><td style="text-align: left">One scalar derivative</td></tr><tr><td style="text-align: left">Gradient</td><td style="text-align: left">Reverse</td><td style="text-align: left"><code>gradient!</code></td><td style="text-align: left">Reverse gradient in a reusable buffer</td></tr><tr><td style="text-align: left">VJP and batched VJP</td><td style="text-align: left">Reverse</td><td style="text-align: left"><code>pullback!</code></td><td style="text-align: left">One vector-Jacobian product per cotangent</td></tr><tr><td style="text-align: left">JVP and batched JVP</td><td style="text-align: left">Forward</td><td style="text-align: left"><code>pushforward</code></td><td style="text-align: left">One directional derivative per seed</td></tr><tr><td style="text-align: left">In-place VJP</td><td style="text-align: left">Reverse</td><td style="text-align: left"><code>pullback!</code></td><td style="text-align: left">One vector-Jacobian product through a mutating map</td></tr><tr><td style="text-align: left">In-place JVP</td><td style="text-align: left">Forward</td><td style="text-align: left"><code>pushforward!</code></td><td style="text-align: left">One Jacobian-vector product through that map</td></tr><tr><td style="text-align: left">Jacobian</td><td style="text-align: left">Forward</td><td style="text-align: left"><code>jacobian!</code></td><td style="text-align: left">Dense matrix with a reusable output</td></tr><tr><td style="text-align: left">HVP</td><td style="text-align: left">Forward over reverse</td><td style="text-align: left"><code>hvp!</code></td><td style="text-align: left">Hessian times one direction</td></tr><tr><td style="text-align: left">Hessian</td><td style="text-align: left">Forward over reverse</td><td style="text-align: left"><code>hessian!</code></td><td style="text-align: left">Full dense matrix</td></tr></table><p>For second order, IRDiff, Enzyme and Mooncake each use their own forward mode over reverse mode. ForwardDiff uses forward over forward. <strong>ForwardDiff over IRDiff</strong> differentiates an IRDiff reverse gradient with ForwardDiff.</p><h2 id="Workloads"><a class="docs-heading-anchor" href="#Workloads">Workloads</a><a id="Workloads-1"></a><a class="docs-heading-anchor-permalink" href="#Workloads" title="Permalink"></a></h2><table><tr><th style="text-align: left">Family</th><th style="text-align: left">Computation</th></tr><tr><td style="text-align: left">Scalar</td><td style="text-align: left">A product with sine and an exponential, and a Newton iteration for the square root</td></tr><tr><td style="text-align: left">Reductions</td><td style="text-align: left">A sum of squares and sines, fused exponential broadcast, piecewise Huber loss and adjacent Rosenbrock terms</td></tr><tr><td style="text-align: left">Mutation and indexing</td><td style="text-align: left">A buffer written twice, a strided view and an in-place map of each input to its product with its sine</td></tr><tr><td style="text-align: left">Time and space</td><td style="text-align: left">A recurrent state driven by a sequence, a three-point diffusion stencil with fixed endpoints and its squared norm</td></tr><tr><td style="text-align: left">Linear algebra</td><td style="text-align: left">A 64 × 64 linear solve with an active right-hand side and the squared Frobenius norm of a 64 × 64 Gram matrix</td></tr><tr><td style="text-align: left">Statistical models</td><td style="text-align: left">Logistic loss with 256 observations and 64 weights, softmax, a dense 64 → 128 layer and a dense 64 → 128 → 16 network with tanh activation</td></tr></table><h2 id="Measurement-protocol"><a class="docs-heading-anchor" href="#Measurement-protocol">Measurement protocol</a><a id="Measurement-protocol-1"></a><a class="docs-heading-anchor-permalink" href="#Measurement-protocol" title="Permalink"></a></h2><p>Measurements from 22 December 2026 use IRDiff at <code>2e89780</code>, DifferentiationInterface 0.7.22, Enzyme 0.13.224, Mooncake 0.5.75, ForwardDiff 1.5.1 and BenchmarkTools 1.8.0 with Julia 1.13.5 on Apple M1 (aarch64), with one Julia thread and one OpenBLAS thread. The Jacobian rows were measured again for every backend on 23 December 2026 with IRDiff at <code>622a63e</code>, in the same environment. Inputs and directions come from fixed seeds. Each implementation uses a separate copy. Preparation, compilation, two numerical checks and BenchmarkTools tuning happen outside the timed samples. The measurement budget is 0.35 seconds per trial with up to 10,000 samples.</p><p>First-order checks use analytic derivatives. Second-order checks use centered differences of an analytic gradient with step 10⁻⁵. Both absolute and relative tolerances are 10⁻⁶ for Float64 and 3 × 10⁻⁴ for Float32. The benchmarks run on the CPU. The standalone scripts also cover JLArrays for testing array compatibility.</p><p>See <a href="../#First-call">First call</a> for compilation latency. The <a href="https://github.com/yolhan83/IRDiff.jl/blob/main/benchmark/README.md">benchmark guide</a> explains how to reproduce the measurements and how pull requests are compared with <code>main</code>.</p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../">« Home</a><a class="docs-footer-nextpage" href="../tutorials/getting_started/">Getting started »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Wednesday 23 December 2026 07:27">Wednesday 23 December 2026</span>. Using Julia version 1.13.5.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
+5.1 ns</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Threads map" data-n="16384" data-type="Float64"
+data-mode="Reverse">
+<th scope="row">Threads map<small>Gradient <span class="perf-mode">Reverse</span></small></th><td>16384</td>
+<td data-time="38667.0">38.67 μs</td><td data-time="137833.0" data-min="121292.0" data-bytes="134704"
+data-allocs="56" title="134704 B · 56 allocations · 2439 samples">
+137.83 μs</td><td data-time="213520.5" data-min="173083.0" data-bytes="792160"
+data-allocs="74" title="792160 B · 74 allocations · 1560 samples">
+213.52 μs</td><td class='perf-error' title='MooncakeRuleCompilationError'>Error</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Threads map" data-n="262144" data-type="Float64"
+data-mode="Reverse">
+<th scope="row">Threads map<small>Gradient <span class="perf-mode">Reverse</span></small></th><td>262144</td>
+<td data-time="448875.0">448.88 μs</td><td data-time="1.4170835e6" data-min="1.356125e6" data-bytes="2100784"
+data-allocs="56" title="2100784 B · 56 allocations · 242 samples">
+1.42 ms</td><td data-time="2.472208e6" data-min="2.442292e6" data-bytes="12588640"
+data-allocs="74" title="12588640 B · 74 allocations · 134 samples">
+2.47 ms</td><td class='perf-error' title='MooncakeRuleCompilationError'>Error</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Threads in place" data-n="16384" data-type="Float64"
+data-mode="Reverse">
+<th scope="row">Threads in place<small>Gradient <span class="perf-mode">Reverse</span></small></th><td>16384</td>
+<td data-time="41458.0">41.46 μs</td><td data-time="140167.0" data-min="124417.0" data-bytes="138272"
+data-allocs="109" title="138272 B · 109 allocations · 2423 samples">
+140.17 μs</td><td data-time="292542.0" data-min="271833.0" data-bytes="1322112"
+data-allocs="142" title="1322112 B · 142 allocations · 1122 samples">
+292.54 μs</td><td class='perf-error' title='MooncakeRuleCompilationError'>Error</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Threads in place" data-n="262144" data-type="Float64"
+data-mode="Reverse">
+<th scope="row">Threads in place<small>Gradient <span class="perf-mode">Reverse</span></small></th><td>262144</td>
+<td data-time="387312.0">387.31 μs</td><td data-time="1.25275e6" data-min="1.129666e6" data-bytes="2104352"
+data-allocs="109" title="2104352 B · 109 allocations · 268 samples">
+1.25 ms</td><td data-time="4.012041e6" data-min="3.791625e6" data-bytes="20982912"
+data-allocs="142" title="20982912 B · 142 allocations · 85 samples">
+4.01 ms</td><td class='perf-error' title='MooncakeRuleCompilationError'>Error</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Threads shared read" data-n="16384" data-type="Float64"
+data-mode="Reverse">
+<th scope="row">Threads shared read<small>Gradient <span class="perf-mode">Reverse</span></small></th><td>16384</td>
+<td data-time="28375.0">28.38 μs</td><td data-time="112042.0" data-min="103875.0" data-bytes="529648"
+data-allocs="88" title="529648 B · 88 allocations · 2884 samples">
+112.04 μs</td><td data-time="651167.0" data-min="619125.0" data-bytes="792192"
+data-allocs="74" title="792192 B · 74 allocations · 530 samples">
+651.17 μs</td><td class='perf-error' title='MooncakeRuleCompilationError'>Error</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Threads shared read" data-n="262144" data-type="Float64"
+data-mode="Reverse">
+<th scope="row">Threads shared read<small>Gradient <span class="perf-mode">Reverse</span></small></th><td>262144</td>
+<td data-time="290729.0">290.73 μs</td><td data-time="950875.0" data-min="918916.0" data-bytes="8393968"
+data-allocs="88" title="8393968 B · 88 allocations · 337 samples">
+950.88 μs</td><td data-time="1.0216041e7" data-min="1.0002334e7" data-bytes="12588672"
+data-allocs="74" title="12588672 B · 74 allocations · 35 samples">
+10.22 ms</td><td class='perf-error' title='MooncakeRuleCompilationError'>Error</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Threads diffusion" data-n="16384" data-type="Float64"
+data-mode="Reverse">
+<th scope="row">Threads diffusion<small>Gradient <span class="perf-mode">Reverse</span></small></th><td>16384</td>
+<td data-time="14542.0">14.54 μs</td><td data-time="73167.0" data-min="55209.0" data-bytes="529664"
+data-allocs="88" title="529664 B · 88 allocations · 4412 samples">
+73.17 μs</td><td data-time="109250.0" data-min="96792.0" data-bytes="792096"
+data-allocs="74" title="792096 B · 74 allocations · 2925 samples">
+109.25 μs</td><td class='perf-error' title='MooncakeRuleCompilationError'>Error</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Threads diffusion" data-n="262144" data-type="Float64"
+data-mode="Reverse">
+<th scope="row">Threads diffusion<small>Gradient <span class="perf-mode">Reverse</span></small></th><td>262144</td>
+<td data-time="90625.0">90.62 μs</td><td data-time="421270.5" data-min="374917.0" data-bytes="8393984"
+data-allocs="88" title="8393984 B · 88 allocations · 708 samples">
+421.27 μs</td><td data-time="1.189875e6" data-min="1.17875e6" data-bytes="12588576"
+data-allocs="74" title="12588576 B · 74 allocations · 267 samples">
+1.19 ms</td><td class='perf-error' title='MooncakeRuleCompilationError'>Error</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Threads time steps" data-n="16384" data-type="Float64"
+data-mode="Reverse">
+<th scope="row">Threads time steps<small>Gradient <span class="perf-mode">Reverse</span></small></th><td>16384</td>
+<td data-time="246750.0">246.75 μs</td><td data-time="1.058208e6" data-min="986375.0" data-bytes="8232832"
+data-allocs="1706" title="8232832 B · 1706 allocations · 305 samples">
+1.06 ms</td><td data-time="2.0137915e6" data-min="1.91075e6" data-bytes="11122944"
+data-allocs="1412" title="11122944 B · 1412 allocations · 164 samples">
+2.01 ms</td><td class='perf-error' title='MooncakeRuleCompilationError'>Error</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Threads time steps" data-n="262144" data-type="Float64"
+data-mode="Reverse">
+<th scope="row">Threads time steps<small>Gradient <span class="perf-mode">Reverse</span></small></th><td>262144</td>
+<td data-time="1.420688e6">1.42 ms</td><td data-time="8.110271e6" data-min="7.215834e6" data-bytes="130129792"
+data-allocs="1706" title="130129792 B · 1706 allocations · 40 samples">
+8.11 ms</td><td data-time="2.2630167e7" data-min="2.0359916e7" data-bytes="176273664"
+data-allocs="1412" title="176273664 B · 1412 allocations · 15 samples">
+22.63 ms</td><td class='perf-error' title='MooncakeRuleCompilationError'>Error</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Threads reduction" data-n="16384" data-type="Float64"
+data-mode="Reverse">
+<th scope="row">Threads reduction<small>Gradient <span class="perf-mode">Reverse</span></small></th><td>16384</td>
+<td data-time="35959.0">35.96 μs</td><td data-time="135625.0" data-min="118416.0" data-bytes="398784"
+data-allocs="90" title="398784 B · 90 allocations · 2439 samples">
+135.62 μs</td><td data-time="171000.0" data-min="158208.0" data-bytes="398912"
+data-allocs="78" title="398912 B · 78 allocations · 1813 samples">
+171.00 μs</td><td class='perf-error' title='MooncakeRuleCompilationError'>Error</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Threads reduction" data-n="262144" data-type="Float64"
+data-mode="Reverse">
+<th scope="row">Threads reduction<small>Gradient <span class="perf-mode">Reverse</span></small></th><td>262144</td>
+<td data-time="414729.0">414.73 μs</td><td data-time="1.2745835e6" data-min="1.127208e6" data-bytes="6297024"
+data-allocs="90" title="6297024 B · 90 allocations · 266 samples">
+1.27 ms</td><td data-time="2.472709e6" data-min="2.197708e6" data-bytes="6297152"
+data-allocs="78" title="6297152 B · 78 allocations · 137 samples">
+2.47 ms</td><td class='perf-error' title='MooncakeRuleCompilationError'>Error</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Threads views" data-n="16384" data-type="Float64"
+data-mode="Reverse">
+<th scope="row">Threads views<small>Gradient <span class="perf-mode">Reverse</span></small></th><td>16384</td>
+<td data-time="6650.0">6.65 μs</td><td data-time="13208.0" data-min="11125.0" data-bytes="2016"
+data-allocs="31" title="2016 B · 31 allocations · 10000 samples">
+13.21 μs</td><td data-time="26583.0" data-min="24750.0" data-bytes="8080"
+data-allocs="102" title="8080 B · 102 allocations · 10000 samples">
+26.58 μs</td><td class='perf-error' title='MooncakeRuleCompilationError'>Error</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Threads views" data-n="262144" data-type="Float64"
+data-mode="Reverse">
+<th scope="row">Threads views<small>Gradient <span class="perf-mode">Reverse</span></small></th><td>262144</td>
+<td data-time="27375.0">27.38 μs</td><td data-time="127458.0" data-min="118625.0" data-bytes="2016"
+data-allocs="31" title="2016 B · 31 allocations · 2732 samples">
+127.46 μs</td><td data-time="149083.0" data-min="135459.0" data-bytes="61840"
+data-allocs="582" title="61840 B · 582 allocations · 2283 samples">
+149.08 μs</td><td class='perf-error' title='MooncakeRuleCompilationError'>Error</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Threads dense layer" data-n="512" data-type="Float64"
+data-mode="Reverse">
+<th scope="row">Threads dense layer<small>Gradient <span class="perf-mode">Reverse</span></small></th><td>512</td>
+<td data-time="57292.0">57.29 μs</td><td data-time="87625.0" data-min="78875.0" data-bytes="20240"
+data-allocs="66" title="20240 B · 66 allocations · 3984 samples">
+87.62 μs</td><td data-time="890250.0" data-min="621666.0" data-bytes="29440"
+data-allocs="74" title="29440 B · 74 allocations · 394 samples">
+890.25 μs</td><td class='perf-error' title='MooncakeRuleCompilationError'>Error</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Threads pairs" data-n="512" data-type="Float64"
+data-mode="Reverse">
+<th scope="row">Threads pairs<small>Gradient <span class="perf-mode">Reverse</span></small></th><td>512</td>
+<td data-time="174083.5">174.08 μs</td><td data-time="436937.5" data-min="401667.0" data-bytes="20208"
+data-allocs="65" title="20208 B · 65 allocations · 792 samples">
+436.94 μs</td><td data-time="1.1961455e6" data-min="629334.0" data-bytes="29408"
+data-allocs="74" title="29408 B · 74 allocations · 300 samples">
+1.20 ms</td><td class='perf-error' title='MooncakeRuleCompilationError'>Error</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Threads Newton sqrt" data-n="16384" data-type="Float64"
+data-mode="Reverse">
+<th scope="row">Threads Newton sqrt<small>Gradient <span class="perf-mode">Reverse</span></small></th><td>16384</td>
+<td data-time="37250.0">37.25 μs</td><td data-time="173167.0" data-min="155208.0" data-bytes="134704"
+data-allocs="56" title="134704 B · 56 allocations · 1984 samples">
+173.17 μs</td><td data-time="363875.0" data-min="348583.0" data-bytes="792192"
+data-allocs="74" title="792192 B · 74 allocations · 907 samples">
+363.88 μs</td><td class='perf-error' title='MooncakeRuleCompilationError'>Error</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="Gradient" data-name="Threads Newton sqrt" data-n="262144" data-type="Float64"
+data-mode="Reverse">
+<th scope="row">Threads Newton sqrt<small>Gradient <span class="perf-mode">Reverse</span></small></th><td>262144</td>
+<td data-time="779334.0">779.33 μs</td><td data-time="2.050208e6" data-min="1.94425e6" data-bytes="2100784"
+data-allocs="56" title="2100784 B · 56 allocations · 167 samples">
+2.05 ms</td><td data-time="5.86e6" data-min="5.483375e6" data-bytes="12588672"
+data-allocs="74" title="12588672 B · 74 allocations · 56 samples">
+5.86 ms</td><td class='perf-error' title='MooncakeRuleCompilationError'>Error</td><td class='perf-na'>—</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Threads map" data-n="16384" data-type="Float64"
+data-mode="Forward">
+<th scope="row">Threads map<small>JVP <span class="perf-mode">Forward</span></small></th><td>16384</td>
+<td data-time="39667.0">39.67 μs</td><td data-time="54458.0" data-min="42583.0" data-bytes="263872"
+data-allocs="29" title="263872 B · 29 allocations · 5993 samples">
+54.46 μs</td><td data-time="65792.0" data-min="44625.0" data-bytes="263840"
+data-allocs="29" title="263840 B · 29 allocations · 4911 samples">
+65.79 μs</td><td data-time="54583.0" data-min="45792.0" data-bytes="265424"
+data-allocs="63" title="265424 B · 63 allocations · 5818 samples">
+54.58 μs</td><td data-time="54792.0" data-min="46709.0" data-bytes="263744"
+data-allocs="26" title="263744 B · 26 allocations · 5843 samples">
+54.79 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Threads map" data-n="262144" data-type="Float64"
+data-mode="Forward">
+<th scope="row">Threads map<small>JVP <span class="perf-mode">Forward</span></small></th><td>262144</td>
+<td data-time="457375.0">457.38 μs</td><td data-time="627583.0" data-min="597333.0" data-bytes="4196032"
+data-allocs="29" title="4196032 B · 29 allocations · 513 samples">
+627.58 μs</td><td data-time="970479.0" data-min="617500.0" data-bytes="4196000"
+data-allocs="29" title="4196000 B · 29 allocations · 366 samples">
+970.48 μs</td><td data-time="711500.0" data-min="588792.0" data-bytes="4197584"
+data-allocs="63" title="4197584 B · 63 allocations · 471 samples">
+711.50 μs</td><td data-time="684375.0" data-min="644458.0" data-bytes="4195904"
+data-allocs="26" title="4195904 B · 26 allocations · 467 samples">
+684.38 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Threads in place" data-n="16384" data-type="Float64"
+data-mode="Forward">
+<th scope="row">Threads in place<small>JVP <span class="perf-mode">Forward</span></small></th><td>16384</td>
+<td data-time="41500.0">41.50 μs</td><td data-time="57083.0" data-min="54167.0" data-bytes="265472"
+data-allocs="52" title="265472 B · 52 allocations · 5677 samples">
+57.08 μs</td><td data-time="61333.0" data-min="55833.0" data-bytes="265408"
+data-allocs="52" title="265408 B · 52 allocations · 5090 samples">
+61.33 μs</td><td data-time="59959.0" data-min="49000.0" data-bytes="268496"
+data-allocs="116" title="268496 B · 116 allocations · 5413 samples">
+59.96 μs</td><td data-time="67750.0" data-min="57041.0" data-bytes="265280"
+data-allocs="49" title="265280 B · 49 allocations · 4844 samples">
+67.75 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Threads in place" data-n="262144" data-type="Float64"
+data-mode="Forward">
+<th scope="row">Threads in place<small>JVP <span class="perf-mode">Forward</span></small></th><td>262144</td>
+<td data-time="396167.0">396.17 μs</td><td data-time="622958.0" data-min="573750.0" data-bytes="4197632"
+data-allocs="52" title="4197632 B · 52 allocations · 516 samples">
+622.96 μs</td><td data-time="724729.5" data-min="589459.0" data-bytes="4197568"
+data-allocs="52" title="4197568 B · 52 allocations · 436 samples">
+724.73 μs</td><td data-time="720833.0" data-min="579666.0" data-bytes="4200656"
+data-allocs="116" title="4200656 B · 116 allocations · 453 samples">
+720.83 μs</td><td data-time="651417.0" data-min="596375.0" data-bytes="4197440"
+data-allocs="49" title="4197440 B · 49 allocations · 481 samples">
+651.42 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Threads shared read" data-n="16384" data-type="Float64"
+data-mode="Forward">
+<th scope="row">Threads shared read<small>JVP <span class="perf-mode">Forward</span></small></th><td>16384</td>
+<td data-time="29542.0">29.54 μs</td><td data-time="41458.0" data-min="33583.0" data-bytes="263872"
+data-allocs="29" title="263872 B · 29 allocations · 7071 samples">
+41.46 μs</td><td data-time="52416.0" data-min="40375.0" data-bytes="263840"
+data-allocs="29" title="263840 B · 29 allocations · 5770 samples">
+52.42 μs</td><td data-time="42542.0" data-min="34667.0" data-bytes="265424"
+data-allocs="63" title="265424 B · 63 allocations · 7376 samples">
+42.54 μs</td><td data-time="43958.0" data-min="35709.0" data-bytes="263744"
+data-allocs="26" title="263744 B · 26 allocations · 6636 samples">
+43.96 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Threads shared read" data-n="262144" data-type="Float64"
+data-mode="Forward">
+<th scope="row">Threads shared read<small>JVP <span class="perf-mode">Forward</span></small></th><td>262144</td>
+<td data-time="304666.0">304.67 μs</td><td data-time="478000.0" data-min="440083.0" data-bytes="4196032"
+data-allocs="29" title="4196032 B · 29 allocations · 637 samples">
+478.00 μs</td><td data-time="487895.5" data-min="445667.0" data-bytes="4196000"
+data-allocs="29" title="4196000 B · 29 allocations · 624 samples">
+487.90 μs</td><td data-time="467583.0" data-min="439250.0" data-bytes="4197584"
+data-allocs="63" title="4197584 B · 63 allocations · 663 samples">
+467.58 μs</td><td data-time="533292.0" data-min="494584.0" data-bytes="4195904"
+data-allocs="26" title="4195904 B · 26 allocations · 576 samples">
+533.29 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Threads diffusion" data-n="16384" data-type="Float64"
+data-mode="Forward">
+<th scope="row">Threads diffusion<small>JVP <span class="perf-mode">Forward</span></small></th><td>16384</td>
+<td data-time="14625.0">14.62 μs</td><td data-time="22792.0" data-min="17959.0" data-bytes="263888"
+data-allocs="29" title="263888 B · 29 allocations · 10000 samples">
+22.79 μs</td><td data-time="21083.0" data-min="14334.0" data-bytes="263856"
+data-allocs="29" title="263856 B · 29 allocations · 10000 samples">
+21.08 μs</td><td data-time="25916.0" data-min="19833.0" data-bytes="265440"
+data-allocs="63" title="265440 B · 63 allocations · 10000 samples">
+25.92 μs</td><td data-time="19833.0" data-min="18125.0" data-bytes="263760"
+data-allocs="26" title="263760 B · 26 allocations · 10000 samples">
+19.83 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Threads diffusion" data-n="262144" data-type="Float64"
+data-mode="Forward">
+<th scope="row">Threads diffusion<small>JVP <span class="perf-mode">Forward</span></small></th><td>262144</td>
+<td data-time="90750.0">90.75 μs</td><td data-time="165833.0" data-min="150292.0" data-bytes="4196048"
+data-allocs="29" title="4196048 B · 29 allocations · 1555 samples">
+165.83 μs</td><td data-time="140958.0" data-min="125333.0" data-bytes="4196016"
+data-allocs="29" title="4196016 B · 29 allocations · 1884 samples">
+140.96 μs</td><td data-time="182209.0" data-min="164833.0" data-bytes="4197600"
+data-allocs="63" title="4197600 B · 63 allocations · 1508 samples">
+182.21 μs</td><td data-time="187000.0" data-min="174208.0" data-bytes="4195920"
+data-allocs="26" title="4195920 B · 26 allocations · 1536 samples">
+187.00 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Threads time steps" data-n="16384" data-type="Float64"
+data-mode="Forward">
+<th scope="row">Threads time steps<small>JVP <span class="perf-mode">Forward</span></small></th><td>16384</td>
+<td data-time="256000.0">256.00 μs</td><td data-time="395917.0" data-min="327416.0" data-bytes="556864"
+data-allocs="472" title="556864 B · 472 allocations · 840 samples">
+395.92 μs</td><td data-time="306000.0" data-min="293250.0" data-bytes="556224"
+data-allocs="472" title="556224 B · 472 allocations · 1046 samples">
+306.00 μs</td><td data-time="487792.0" data-min="397333.0" data-bytes="586384"
+data-allocs="1076" title="586384 B · 1076 allocations · 688 samples">
+487.79 μs</td><td data-time="272416.0" data-min="250833.0" data-bytes="555456"
+data-allocs="466" title="555456 B · 466 allocations · 1157 samples">
+272.42 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Threads time steps" data-n="262144" data-type="Float64"
+data-mode="Forward">
+<th scope="row">Threads time steps<small>JVP <span class="perf-mode">Forward</span></small></th><td>262144</td>
+<td data-time="1.478229e6">1.48 ms</td><td data-time="2.439166e6" data-min="2.227416e6" data-bytes="8421184"
+data-allocs="472" title="8421184 B · 472 allocations · 135 samples">
+2.44 ms</td><td data-time="2.1815205e6" data-min="1.978459e6" data-bytes="8420544"
+data-allocs="472" title="8420544 B · 472 allocations · 146 samples">
+2.18 ms</td><td data-time="2.518875e6" data-min="2.3085e6" data-bytes="8450704"
+data-allocs="1076" title="8450704 B · 1076 allocations · 133 samples">
+2.52 ms</td><td data-time="1.6263125e6" data-min="1.54475e6" data-bytes="8419776"
+data-allocs="466" title="8419776 B · 466 allocations · 200 samples">
+1.63 ms</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Threads reduction" data-n="16384" data-type="Float64"
+data-mode="Forward">
+<th scope="row">Threads reduction<small>JVP <span class="perf-mode">Forward</span></small></th><td>16384</td>
+<td data-time="37167.0">37.17 μs</td><td data-time="52625.0" data-min="35833.0" data-bytes="1936"
+data-allocs="29" title="1936 B · 29 allocations · 6429 samples">
+52.62 μs</td><td data-time="68500.0" data-min="40000.0" data-bytes="1904"
+data-allocs="29" title="1904 B · 29 allocations · 4936 samples">
+68.50 μs</td><td data-time="50542.0" data-min="38375.0" data-bytes="3568"
+data-allocs="65" title="3568 B · 65 allocations · 6334 samples">
+50.54 μs</td><td data-time="51625.0" data-min="39083.0" data-bytes="1808"
+data-allocs="27" title="1808 B · 27 allocations · 6242 samples">
+51.62 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Threads reduction" data-n="262144" data-type="Float64"
+data-mode="Forward">
+<th scope="row">Threads reduction<small>JVP <span class="perf-mode">Forward</span></small></th><td>262144</td>
+<td data-time="434292.0">434.29 μs</td><td data-time="675124.5" data-min="528125.0" data-bytes="1936"
+data-allocs="29" title="1936 B · 29 allocations · 534 samples">
+675.12 μs</td><td data-time="845333.5" data-min="576917.0" data-bytes="1904"
+data-allocs="29" title="1904 B · 29 allocations · 412 samples">
+845.33 μs</td><td data-time="571229.0" data-min="529125.0" data-bytes="3568"
+data-allocs="65" title="3568 B · 65 allocations · 570 samples">
+571.23 μs</td><td data-time="722167.0" data-min="585458.0" data-bytes="1808"
+data-allocs="27" title="1808 B · 27 allocations · 499 samples">
+722.17 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Threads views" data-n="16384" data-type="Float64"
+data-mode="Forward">
+<th scope="row">Threads views<small>JVP <span class="perf-mode">Forward</span></small></th><td>16384</td>
+<td data-time="6658.4">6.66 μs</td><td data-time="6691.8" data-min="6341.8" data-bytes="1936"
+data-allocs="29" title="1936 B · 29 allocations · 9674 samples">
+6.69 μs</td><td data-time="6908.4" data-min="6100.0" data-bytes="1904"
+data-allocs="29" title="1904 B · 29 allocations · 8838 samples">
+6.91 μs</td><td data-time="29084.0" data-min="15291.0" data-bytes="13296"
+data-allocs="261" title="13296 B · 261 allocations · 10000 samples">
+29.08 μs</td><td data-time="10583.0" data-min="8750.0" data-bytes="1808"
+data-allocs="27" title="1808 B · 27 allocations · 10000 samples">
+10.58 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Threads views" data-n="262144" data-type="Float64"
+data-mode="Forward">
+<th scope="row">Threads views<small>JVP <span class="perf-mode">Forward</span></small></th><td>262144</td>
+<td data-time="19500.0">19.50 μs</td><td data-time="26791.0" data-min="15583.0" data-bytes="1936"
+data-allocs="29" title="1936 B · 29 allocations · 10000 samples">
+26.79 μs</td><td data-time="26667.0" data-min="16250.0" data-bytes="1904"
+data-allocs="29" title="1904 B · 29 allocations · 10000 samples">
+26.67 μs</td><td data-time="212917.0" data-min="182083.0" data-bytes="159216"
+data-allocs="3141" title="159216 B · 3141 allocations · 1564 samples">
+212.92 μs</td><td data-time="93375.0" data-min="76959.0" data-bytes="1808"
+data-allocs="27" title="1808 B · 27 allocations · 3688 samples">
+93.38 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Threads dense layer" data-n="512" data-type="Float64"
+data-mode="Forward">
+<th scope="row">Threads dense layer<small>JVP <span class="perf-mode">Forward</span></small></th><td>512</td>
+<td data-time="57375.0">57.38 μs</td><td data-time="61209.0" data-min="49292.0" data-bytes="9920"
+data-allocs="29" title="9920 B · 29 allocations · 5586 samples">
+61.21 μs</td><td data-time="50375.0" data-min="39000.0" data-bytes="9888"
+data-allocs="29" title="9888 B · 29 allocations · 6992 samples">
+50.38 μs</td><td data-time="56333.0" data-min="43667.0" data-bytes="11472"
+data-allocs="63" title="11472 B · 63 allocations · 6081 samples">
+56.33 μs</td><td data-time="60958.0" data-min="52125.0" data-bytes="9792"
+data-allocs="26" title="9792 B · 26 allocations · 5695 samples">
+60.96 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Threads pairs" data-n="512" data-type="Float64"
+data-mode="Forward">
+<th scope="row">Threads pairs<small>JVP <span class="perf-mode">Forward</span></small></th><td>512</td>
+<td data-time="176917.0">176.92 μs</td><td data-time="195209.0" data-min="170667.0" data-bytes="9920"
+data-allocs="29" title="9920 B · 29 allocations · 1726 samples">
+195.21 μs</td><td data-time="338520.5" data-min="204792.0" data-bytes="9888"
+data-allocs="29" title="9888 B · 29 allocations · 1096 samples">
+338.52 μs</td><td data-time="197895.5" data-min="173625.0" data-bytes="11472"
+data-allocs="63" title="11472 B · 63 allocations · 1696 samples">
+197.90 μs</td><td data-time="199584.0" data-min="168458.0" data-bytes="9792"
+data-allocs="26" title="9792 B · 26 allocations · 1413 samples">
+199.58 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Threads Newton sqrt" data-n="16384" data-type="Float64"
+data-mode="Forward">
+<th scope="row">Threads Newton sqrt<small>JVP <span class="perf-mode">Forward</span></small></th><td>16384</td>
+<td data-time="38542.0">38.54 μs</td><td data-time="42542.0" data-min="28792.0" data-bytes="263872"
+data-allocs="29" title="263872 B · 29 allocations · 7198 samples">
+42.54 μs</td><td data-time="39875.0" data-min="29541.0" data-bytes="263840"
+data-allocs="29" title="263840 B · 29 allocations · 7776 samples">
+39.88 μs</td><td data-time="78459.0" data-min="67709.0" data-bytes="265424"
+data-allocs="63" title="265424 B · 63 allocations · 4071 samples">
+78.46 μs</td><td data-time="46833.0" data-min="35167.0" data-bytes="263744"
+data-allocs="26" title="263744 B · 26 allocations · 6425 samples">
+46.83 μs</td><td class='perf-na'>—</td></tr><tr data-op="JVP" data-name="Threads Newton sqrt" data-n="262144" data-type="Float64"
+data-mode="Forward">
+<th scope="row">Threads Newton sqrt<small>JVP <span class="perf-mode">Forward</span></small></th><td>262144</td>
+<td data-time="781583.0">781.58 μs</td><td data-time="866542.0" data-min="795792.0" data-bytes="4196032"
+data-allocs="29" title="4196032 B · 29 allocations · 369 samples">
+866.54 μs</td><td data-time="833521.0" data-min="751666.0" data-bytes="4196000"
+data-allocs="29" title="4196000 B · 29 allocations · 386 samples">
+833.52 μs</td><td data-time="978875.0" data-min="933000.0" data-bytes="4197584"
+data-allocs="63" title="4197584 B · 63 allocations · 332 samples">
+978.88 μs</td><td data-time="934667.0" data-min="897625.0" data-bytes="4195904"
+data-allocs="26" title="4195904 B · 26 allocations · 347 samples">
+934.67 μs</td><td class='perf-na'>—</td></tr></tbody></table></div></div><h2 id="Reading-the-numbers"><a class="docs-heading-anchor" href="#Reading-the-numbers">Reading the numbers</a><a id="Reading-the-numbers-1"></a><a class="docs-heading-anchor-permalink" href="#Reading-the-numbers" title="Permalink"></a></h2><ul><li><strong>N</strong> counts input values. Rows use Float64 unless marked F32. For a batched JVP or VJP the time covers all indicated directions or cotangents together.</li><li><strong>Primal</strong> is the median time for the original function. <strong>Time / primal</strong> compares a derivative with that function. <strong>Time / IRDiff</strong> divides each backend&#39;s median by IRDiff&#39;s median. A value of 2× means the backend took twice as long as IRDiff on that row.</li><li><strong>Allocated memory</strong> and <strong>allocations</strong> describe Julia heap traffic per evaluation. They exclude preparation and preallocated output buffers. The CSV includes raw nanoseconds, bytes, allocation counts, sample counts and evaluations per sample.</li><li><strong>—</strong> means a combination was outside the comparison. <strong>Error</strong> means the call raised an exception. <strong>Mismatch</strong> means it failed a numerical check. The CSV records each status. Neither failure contributes a timing or a highlight.</li></ul><p>Small differences can change between runs. Compare rows with the same operation, input size, precision and direction count. In particular, a full Hessian produces an N × N matrix while an HVP produces a single vector.</p><h2 id="Coverage"><a class="docs-heading-anchor" href="#Coverage">Coverage</a><a id="Coverage-1"></a><a class="docs-heading-anchor-permalink" href="#Coverage" title="Permalink"></a></h2><p>The published CSV covers every operation and workload below: 171 cases and 640 comparisons. 615 have a timing and 25 raised an exception: Enzyme on the JVP of the dense solve and on the second order of the tanh network, Mooncake on the second order of the logistic regression and of the tanh network, and on the gradient of the 18 cases with <code>Threads.@threads</code>.</p><p><a href="https://github.com/yolhan83/IRDiff.jl/blob/5734e13/docs/src/index.md#benchmarks">Earlier JLArray results</a> use a different protocol.</p><h2 id="What-is-timed"><a class="docs-heading-anchor" href="#What-is-timed">What is timed</a><a id="What-is-timed-1"></a><a class="docs-heading-anchor-permalink" href="#What-is-timed" title="Permalink"></a></h2><table><tr><th style="text-align: left">Operation</th><th style="text-align: left">Mode</th><th style="text-align: left">DifferentiationInterface call</th><th style="text-align: left">Output</th></tr><tr><td style="text-align: left">Derivative</td><td style="text-align: left">Forward</td><td style="text-align: left"><code>derivative</code></td><td style="text-align: left">One scalar derivative</td></tr><tr><td style="text-align: left">Gradient</td><td style="text-align: left">Reverse</td><td style="text-align: left"><code>gradient!</code></td><td style="text-align: left">Reverse gradient in a reusable buffer</td></tr><tr><td style="text-align: left">VJP and batched VJP</td><td style="text-align: left">Reverse</td><td style="text-align: left"><code>pullback!</code></td><td style="text-align: left">One vector-Jacobian product per cotangent</td></tr><tr><td style="text-align: left">JVP and batched JVP</td><td style="text-align: left">Forward</td><td style="text-align: left"><code>pushforward</code></td><td style="text-align: left">One directional derivative per seed</td></tr><tr><td style="text-align: left">In-place VJP</td><td style="text-align: left">Reverse</td><td style="text-align: left"><code>pullback!</code></td><td style="text-align: left">One vector-Jacobian product through a mutating map</td></tr><tr><td style="text-align: left">In-place JVP</td><td style="text-align: left">Forward</td><td style="text-align: left"><code>pushforward!</code></td><td style="text-align: left">One Jacobian-vector product through that map</td></tr><tr><td style="text-align: left">Jacobian</td><td style="text-align: left">Forward</td><td style="text-align: left"><code>jacobian!</code></td><td style="text-align: left">Dense matrix with a reusable output</td></tr><tr><td style="text-align: left">HVP</td><td style="text-align: left">Forward over reverse</td><td style="text-align: left"><code>hvp!</code></td><td style="text-align: left">Hessian times one direction</td></tr><tr><td style="text-align: left">Hessian</td><td style="text-align: left">Forward over reverse</td><td style="text-align: left"><code>hessian!</code></td><td style="text-align: left">Full dense matrix</td></tr></table><p>For second order, IRDiff, Enzyme and Mooncake each use their own forward mode over reverse mode. ForwardDiff uses forward over forward. <strong>ForwardDiff over IRDiff</strong> differentiates an IRDiff reverse gradient with ForwardDiff.</p><h2 id="Workloads"><a class="docs-heading-anchor" href="#Workloads">Workloads</a><a id="Workloads-1"></a><a class="docs-heading-anchor-permalink" href="#Workloads" title="Permalink"></a></h2><table><tr><th style="text-align: left">Family</th><th style="text-align: left">Computation</th></tr><tr><td style="text-align: left">Scalar</td><td style="text-align: left">A product with sine and an exponential, and a Newton iteration for the square root</td></tr><tr><td style="text-align: left">Reductions</td><td style="text-align: left">A sum of squares and sines, fused exponential broadcast, piecewise Huber loss and adjacent Rosenbrock terms</td></tr><tr><td style="text-align: left">Mutation and indexing</td><td style="text-align: left">A buffer written twice, a strided view and an in-place map of each input to its product with its sine</td></tr><tr><td style="text-align: left">Time and space</td><td style="text-align: left">A recurrent state driven by a sequence, a three-point diffusion stencil with fixed endpoints and its squared norm</td></tr><tr><td style="text-align: left">Linear algebra</td><td style="text-align: left">A 64 × 64 linear solve with an active right-hand side and the squared Frobenius norm of a 64 × 64 Gram matrix</td></tr><tr><td style="text-align: left">Threads</td><td style="text-align: left"><code>Threads.@threads</code> loops: an element-wise map, two maps in place, one entry read by all the tasks, a diffusion step, 20 diffusion steps, a reduction by groups of iterations, the same with views, a dense 512 × 512 layer, all pairs of 512 points and a Newton iteration per element</td></tr><tr><td style="text-align: left">Statistical models</td><td style="text-align: left">Logistic loss with 256 observations and 64 weights, softmax, a dense 64 → 128 layer and a dense 64 → 128 → 16 network with tanh activation</td></tr></table><h2 id="Measurement-protocol"><a class="docs-heading-anchor" href="#Measurement-protocol">Measurement protocol</a><a id="Measurement-protocol-1"></a><a class="docs-heading-anchor-permalink" href="#Measurement-protocol" title="Permalink"></a></h2><p>Measurements from 22 December 2026 use IRDiff at <code>2e89780</code>, DifferentiationInterface 0.7.22, Enzyme 0.13.224, Mooncake 0.5.75, ForwardDiff 1.5.1 and BenchmarkTools 1.8.0 with Julia 1.13.5 on Apple M1 (aarch64), with one Julia thread and one OpenBLAS thread. The Jacobian rows were measured again for every backend on 23 December 2026 with IRDiff at <code>622a63e</code>, in the same environment. The <em>Threads</em> rows were measured on the same day and the same machine for every backend, with four Julia threads and the version of IRDiff that added them: the primal also uses the four threads, so do not compare these rows with the others. Inputs and directions come from fixed seeds. Each implementation uses a separate copy. Preparation, compilation, two numerical checks and BenchmarkTools tuning happen outside the timed samples. The measurement budget is 0.35 seconds per trial with up to 10,000 samples.</p><p>First-order checks use analytic derivatives. Second-order checks use centered differences of an analytic gradient with step 10⁻⁵. Both absolute and relative tolerances are 10⁻⁶ for Float64 and 3 × 10⁻⁴ for Float32. The benchmarks run on the CPU. The standalone scripts also cover JLArrays for testing array compatibility.</p><p>See <a href="../#First-call">First call</a> for compilation latency. The <a href="https://github.com/yolhan83/IRDiff.jl/blob/main/benchmark/README.md">benchmark guide</a> explains how to reproduce the measurements and how pull requests are compared with <code>main</code>.</p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../">« Home</a><a class="docs-footer-nextpage" href="../tutorials/getting_started/">Getting started »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Wednesday 23 December 2026 10:21">Wednesday 23 December 2026</span>. Using Julia version 1.13.5.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
