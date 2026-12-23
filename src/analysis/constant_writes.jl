@@ -44,12 +44,16 @@ end
 
 struct _MemoryAccess
     write::Bool
+    idx::Int                         # statement of the code analyzed
     site::_Site
     deps::BitSet                     # arguments on which the values written depend
     objects::Set{_Site}              # objects written; in the summary of a function, those that it did not allocate
     order::Int
     loops::Vector{Int}
     arms::Vector{Tuple{Int,Int}}     # (`IfOp`, branch) that contain it
+    # Whether this is a proof that the memory is modified. Not for a write that is only assumed, for unknown code, nor for
+    # one of several possible objects. A read is one when LAPACK or BLAS writes there.
+    proven::Bool
 end
 
 struct _MemorySummary
@@ -86,6 +90,7 @@ struct _MemoryFlow
     # For each object, by the path of the field (zero for an element, or an unknown field):
     stored::Dict{_Site,Dict{UInt,BitSet}}        # what the numbers stored there depend on
     contents::Dict{_Site,Dict{UInt,Set{_Site}}}  # the objects stored there
+    assumed::Set{_Site}                       # objects in which an assumed write may have stored anything
     objects::Dict{UInt,Constant}
     accesses::Vector{_MemoryAccess}
     loops::Vector{Int}
@@ -94,6 +99,7 @@ struct _MemoryFlow
     changed::Base.RefValue{Bool}
     recording::Base.RefValue{Bool}
     order::Base.RefValue{Int}
+    current::Base.RefValue{Int}               # statement visited
 end
 
 # The field `path` of an object. An object that refers to itself, or with many nested fields, would have thousands of
@@ -126,7 +132,7 @@ end
 function _global_value(s::_MemoryFlow, c::Constant)
     v = _Value()
     T = TypeRef(Core.Typeof(c.value))
-    _is_memory_arg(T) || return v
+    _is_memory_arg(T) || _holds_indices(T) || return v
     id = UInt(objectid(c.value))
     s.objects[id] = c
     push!(v.sites, _Site(_SITE_GLOBAL, id, 0))
@@ -141,7 +147,8 @@ function _value(s::_MemoryFlow, o::Operand)::_Value
         v = _Value()
         T = _orig_type(o, s.arg_types, s.index.types)
         _carries_derivative(T) && push!(v.deps, _id(o))
-        _is_memory_arg(T) && push!(v.sites, _Site(_SITE_ARG, _id(o) % UInt, 0))
+        (_is_memory_arg(T) || _holds_indices(T)) &&
+            push!(v.sites, _Site(_SITE_ARG, _id(o) % UInt, 0))
         s.values[key] = v
         return v
     end
@@ -225,23 +232,28 @@ function _store!(s::_MemoryFlow, x::_Site, deps::BitSet, objects::Set{_Site})
 end
 
 function _access!(
-        s::_MemoryFlow, write::Bool, sites::Set{_Site}, deps::BitSet, objects::Set{_Site})
+        s::_MemoryFlow, write::Bool, sites::Set{_Site}, deps::BitSet, objects::Set{_Site},
+        proven::Set{_Site})
     s.recording[] || return nothing
     for x in sites
         x.kind == _SITE_LOCAL && continue
         push!(s.accesses,
             _MemoryAccess(
-                write, x, copy(deps), objects, s.order[], copy(s.loops), copy(s.arms)))
+                write, s.current[], x, copy(deps), objects,
+                s.order[], copy(s.loops), copy(s.arms),
+                x in proven))
     end
     return nothing
 end
-function _read!(s::_MemoryFlow, sites::Set{_Site})
-    _access!(s, false, sites, BitSet(), Set{_Site}())
+function _read!(s::_MemoryFlow, sites::Set{_Site}, proven::Set{_Site} = Set{_Site}())
+    _access!(s, false, sites, BitSet(), Set{_Site}(), proven)
 end
 
-function _write!(s::_MemoryFlow, sites::Set{_Site}, deps::BitSet, objects::Set{_Site})
+function _write!(s::_MemoryFlow, sites::Set{_Site}, deps::BitSet, objects::Set{_Site},
+        proven::Set{_Site} = sites)
     for x in sites
         _store!(s, x, deps, objects)
+        isempty(proven) && push!(s.assumed, _whole(x))
     end
     s.recording[] || return nothing
     # Constant memory may hold a local array: a write into this array is seen from there too
@@ -254,8 +266,17 @@ function _write!(s::_MemoryFlow, sites::Set{_Site}, deps::BitSet, objects::Set{_
             x in owners || isdisjoint(inner, owners) || push!(owners, x)
         end
     end
-    _access!(s, true, owners, deps, _reach(s, objects))
+    proven = filter(x -> !_is_one_of_many(s, x), proven)
+    _access!(s, true, owners, deps, _reach(s, objects), proven)
     return nothing
+end
+
+# Whether `x` was stored with other objects in an array, whose elements are not told apart
+function _is_one_of_many(s::_MemoryFlow, x::_Site)
+    return any(s.contents) do (owner, fields)
+        inner = owner in s.assumed ? nothing : get(fields, UInt(0), nothing)
+        inner !== nothing && length(inner) > 1 && x in inner
+    end
 end
 
 # Numbers stored in the value itself, not behind a reference to an object
@@ -269,6 +290,31 @@ function _has_inline_number(T::TypeRef)::Bool
     Base.isconcretetype(T.type) || return true
     return isstructtype(T.type) && !ismutabletype(T.type) &&
            any(_has_inline_number, _field_types(T.type))
+end
+
+# Arrays of integers have no derivative, but the reverse of `y[I]` reads `I`
+function _is_index(T::TypeRef)::Bool
+    U = TypeRef(widen_type(T.type))
+    return U.type !== Union{} && U.type <: Union{Integer,CartesianIndex}
+end
+function _is_index_array(T::TypeRef)::Bool
+    U = TypeRef(widen_type(T.type))
+    U.type isa DataType && !isbitstype(U.type) || return false
+    U.type <: Union{Array,BitArray,SubArray,Base.ReshapedArray,PermutedDimsArray,
+        Core.GenericMemory,Core.GenericMemoryRef} || return false
+    return _is_index(TypeRef(_eltype(U.type)))
+end
+# The same, or an object without derivative with such an array in a field
+function _holds_indices(T::TypeRef, depth::Int = 0)::Bool
+    _is_index_array(T) && return true
+    U = TypeRef(widen_type(T.type))
+    (depth < 4 && U.type isa DataType && Base.isconcretetype(U.type) &&
+     !isbitstype(U.type) && _inactive(U.type)) || return false
+    U.type <: Union{Array,Core.GenericMemory} &&
+        return _holds_indices(TypeRef(_eltype(U.type)), depth + 1)
+    U.type <: Union{Number,AbstractString,Symbol,Type,Module,IO,Task,Function} &&
+        return false
+    return any(F -> _holds_indices(F, depth + 1), _field_types(U.type))
 end
 
 _operand_type(s::_MemoryFlow, o::Operand) = _orig_type(o, s.arg_types, s.index.types)
@@ -299,7 +345,10 @@ function _load!(s::_MemoryFlow, out::_Value, T::TypeRef, args::Vector{Operand}, 
     union!(out.deps, v.deps)
     _stored_deps!(s, out.deps, from)
     _holds_memory(T) && union!(out.sites, _fields(s, v.sites, path))
-    _has_inline_number(T) && _read!(s, from)
+    # The address that an array holds is that of its own elements
+    T.type isa DataType && T.type <: Ptr && union!(out.sites, v.sites)
+    (_has_inline_number(T) || _is_index(T) && _is_index_array(_operand_type(s, args[1]))) &&
+        _read!(s, from)
     return nothing
 end
 
@@ -364,6 +413,12 @@ function _known_write!(s::_MemoryFlow, out::_Value, f::FuncRef, args::Vector{Ope
         end
         # The references themselves, or those that a copied array holds
         keeps && union!(objects, v.sites, _inner_objects(s, v))
+    end
+    # `z[I] = y` reads the array `I`
+    if f.f === Base.setindex!
+        for a in args[3:end]
+            _holds_indices(_operand_type(s, a)) && _read!(s, _value(s, a).sites)
+        end
     end
     f in _PLAIN_WRITES || (f.f === LinearAlgebra.mul! && length(args) == 3) ||
         _read!(s, sites)
@@ -444,7 +499,8 @@ function _called_function!(s::_MemoryFlow, out::_Value, id::Int, T::TypeRef,
         return _reading_call!(s, out, id, callees)
     end
     values = _Value[_value(s, a) for a in callees]
-    if all(_is_library_type, types.refs) &&
+    # `task_local_storage(key, value)` stores the value in the task
+    if types[1].type !== typeof(task_local_storage) && all(_is_library_type, types.refs) &&
        !any(v -> any(x -> _is_outer(s, x), _reach(s, v)), values)
         # It has no access to memory without shadow. It may store anything in what it receives.
         deps, objects = BitSet(), Set{_Site}()
@@ -463,7 +519,7 @@ function _called_function!(s::_MemoryFlow, out::_Value, id::Int, T::TypeRef,
     sub = _memory_summary(TypeRef(Tuple{_raw_types(types)...}), s.config, s.world)
     merge!(s.objects, sub.objects)
     deps_of = BitSet[_all_deps(s, v) for v in values]
-    function sites_of(x::_Site)
+    function direct_sites(x::_Site)
         x.kind == _SITE_ARG || return Set{_Site}((x,))
         found = values[Int(x.id)].sites
         for shift in (0, 16, 32)
@@ -471,8 +527,11 @@ function _called_function!(s::_MemoryFlow, out::_Value, id::Int, T::TypeRef,
             field == 0 && break
             found = _fields(s, found, field)
         end
-        # The function may have gone further: its summary does not tell apart what an element holds
-        return _reach(s, found)
+        return found
+    end
+    # The function may have gone further: its summary does not tell apart what an element holds
+    function sites_of(x::_Site)
+        return x.kind == _SITE_ARG ? _reach(s, direct_sites(x)) : direct_sites(x)
     end
     for a in sub.accesses
         if a.write
@@ -483,9 +542,11 @@ function _called_function!(s::_MemoryFlow, out::_Value, id::Int, T::TypeRef,
             for x in a.objects
                 union!(objects, sites_of(x))
             end
-            _write!(s, sites_of(a.site), deps, objects)
+            _write!(s, sites_of(a.site), deps, objects,
+                a.proven ? direct_sites(a.site) : Set{_Site}())
         else
-            _read!(s, sites_of(a.site))
+            sites = sites_of(a.site)
+            _read!(s, sites, a.proven ? direct_sites(a.site) : Set{_Site}())
         end
     end
     for p in sub.result
@@ -517,15 +578,31 @@ function _expression_flow!(s::_MemoryFlow, out::_Value, id::Int, stmt::Expr, T::
     end
     return nothing
 end
+# Stands for the `Task` that runs the code, which is only known at run time
+const _TASK_MEMORY = Ref{Any}(nothing)
+
 function _foreign_flow!(s::_MemoryFlow, out::_Value, id::Int, stmt::Expr)
     args, name = _operands(stmt.args[6:end]), _foreigncall_name(stmt)
     source = name === :jl_genericmemory_copyto ? 3 : name in (:memmove, :memcpy) ? 2 : 0
     if source != 0 && length(args) >= source
         v = _value(s, args[source])
         _write!(s, _targets(s, args[1]), _all_deps(s, v), _inner_objects(s, v))
+    elseif name === :jl_get_current_task
+        # What a task holds, as with `task_local_storage`, outlives the call: it is like a global
+        _merge!(out, _global_value(s, Constant(_TASK_MEMORY)))
+    elseif name === :jl_eqtable_put && length(args) >= 3
+        # `d[key] = value` for an `IdDict`: its table is modified and returned
+        v = _value(s, args[3])
+        _write!(s, _targets(s, args[1]), _all_deps(s, v), v.sites)
+        _merge!(out, _value(s, args[1]))
     elseif !(name in _HARMLESS_FOREIGN_CALLS)
         # Another unknown one is refused when it receives active values: only its reads matter here
         _reading_call!(s, out, id, args)
+        written = Set{_Site}()
+        for a in _blas_outputs(stmt)
+            union!(written, _targets(s, a))
+        end
+        _read!(s, written, written)
     end
     return nothing
 end
@@ -550,6 +627,10 @@ function _call_flow!(s::_MemoryFlow, out::_Value, id::Int, stmt::Expr, T::TypeRe
         _container!(s, out, id, args, T)
     elseif f.f !== nothing && _is_alias_call(f, args)
         isempty(args) || _merge!(out, _value(s, args[1]))
+        # `view(y, I)` reads the array `I` each time that it is used
+        for a in args[2:end]
+            _holds_indices(_operand_type(s, a)) && _read!(s, _value(s, a).sites)
+        end
     elseif f.f === Base.copy && length(args) == 1
         _reading_call!(s, out, id, args)
         # The copy of an array of arrays holds the same arrays
@@ -601,6 +682,11 @@ function _unknown_call_flow!(s::_MemoryFlow, out::_Value, id::Int, f::FuncRef,
                 :recurse
             end
             rule === :inactive && return nothing
+            if rule === :chainrule && !via_value &&
+               !isempty(_modified_by_rule(
+                   f, TypeRef(Tuple{_raw_types(types[2:end])...}), s.config, s.world))
+                rule = :recurse
+            end
             rule === :recurse && return _called_function!(s, out, id, T, callees, types)
         end
     end
@@ -625,6 +711,7 @@ function _memory_block!(s::_MemoryFlow, block::Block)
             continue
         end
         s.order[] += 1
+        s.current[] = id
         T = _result_type(inst)
         out = _Value()
         if stmt isa Expr
@@ -683,9 +770,10 @@ end
 function _memory_flow(entry::Block, index::_AnalysisIndex, arg_types::TypeList,
         config::IRDiffConfig, world::UInt, deep::Bool, active::BitSet = BitSet())::_MemorySummary
     s = _MemoryFlow(index, arg_types, config, world, active, deep, Dict{_FlowKey,_Value}(),
-        Dict{_Site,Dict{UInt,BitSet}}(), Dict{_Site,Dict{UInt,Set{_Site}}}(), Dict{
-            UInt,Constant}(), _MemoryAccess[],
-        Int[], Tuple{Int,Int}[], Dict{_Site,Set{UInt}}(), Ref(true), Ref(false), Ref(0))
+        Dict{_Site,Dict{UInt,BitSet}}(), Dict{_Site,Dict{UInt,Set{_Site}}}(), Set{_Site}(),
+        Dict{UInt,Constant}(), _MemoryAccess[],
+        Int[], Tuple{Int,Int}[], Dict{_Site,Set{UInt}}(), Ref(true), Ref(false), Ref(0),
+        Ref(0))
     constants = _constant_edges!(Tuple{Operand,_FlowKey}[], index)
     while s.changed[]
         s.changed[] = false
@@ -736,14 +824,15 @@ function _edge!(s::_MemoryFlow, v::_Value, key::_FlowKey)
     return nothing
 end
 
-# When its code cannot be read, a function may read and write all that it receives
+# When its code cannot be read, a function may read and write all that it receives.
 function _unknown_summary(types::TypeList)
     every = BitSet(eachindex(types))
     sites = Set{_Site}(_Site(_SITE_ARG, k % UInt, 0)
     for k in eachindex(types) if _is_memory_arg(types[k]))
     accesses = _MemoryAccess[_MemoryAccess(
-                                 write, x, copy(every), write ? sites : Set{_Site}(),
-                                 0, Int[], Tuple{Int,Int}[])
+                                 write, 0, x, copy(every), write ? sites : Set{_Site}(),
+                                 0, Int[], Tuple{Int,Int}[],
+                                 false)
                              for x in sites for write in (true, false)]
     return _MemorySummary(accesses, Dict{UInt,Constant}(), sites,
         Dict{UInt,Set{_Site}}(), every, Set{_Site}())
@@ -759,10 +848,10 @@ function _for_callers!(summary::_MemorySummary)::_MemorySummary
             push!(summary.returned, a.site)
     end
     empty!(summary.kept)
-    seen = Set{Tuple{Bool,_Site,BitSet,Set{_Site}}}()
+    seen = Set{Tuple{Bool,_Site,BitSet,Set{_Site},Bool}}()
     filter!(summary.accesses) do a
         filter!(x -> x.kind != _SITE_LOCAL, a.objects)
-        key = (a.write, a.site, a.deps, a.objects)
+        key = (a.write, a.site, a.deps, a.objects, a.proven)
         key in seen && return false
         push!(seen, key)
         return true
@@ -861,12 +950,15 @@ function _site_description(x::_Site, objects::Dict{UInt,Constant}, arg_types::Ty
         return "its argument $(Int(x.id) - 1), of type `$(_show_string(arg_types[Int(x.id)].type))`, which is constant"
     end
     c = objects[x.id]
+    c.value === _TASK_MEMORY && return "the storage of the task (`task_local_storage`)"
     c.value isa GlobalRef && return "the global `$(_show_string(c.value))`"
     return "a global or captured object of type `$(_show_string(Core.Typeof(c.value)))`"
 end
 
+# Returns the writes and the reads found, or `nothing` when no argument is active
 function _check_constant_writes(sci::StructuredIRCode, activities, arg_types::TypeList,
-        config::IRDiffConfig, world::UInt, index::_AnalysisIndex)
+        config::IRDiffConfig, world::UInt, index::_AnalysisIndex)::Union{
+        Nothing,_MemorySummary}
     active = BitSet(k for k in eachindex(arg_types) if activities[k] != ACT_CONST)
     isempty(active) && return nothing
     function without_shadow(a::_MemoryAccess)
@@ -874,20 +966,26 @@ function _check_constant_writes(sci::StructuredIRCode, activities, arg_types::Ty
     end
     loses(a::_MemoryAccess) = a.write && without_shadow(a) && !isdisjoint(a.deps, active)
     # Most functions stop here
-    any(loses,
-        _memory_flow(sci.entry, index, arg_types, config, world, false, active).accesses) ||
-        return nothing
+    first_flow = _memory_flow(sci.entry, index, arg_types, config, world, false, active)
+    if !any(loses, first_flow.accesses)
+        any(a -> a.write && a.site.kind == _SITE_GLOBAL, first_flow.accesses) ||
+            return first_flow
+        return _memory_flow(sci.entry, index, arg_types, config, world, true, active)
+    end
     flow = _memory_flow(sci.entry, index, arg_types, config, world, true, active)
     escaped = union(flow.returned, values(flow.fields)...)
     for w in flow.accesses
         loses(w) || continue
         read_back = any(flow.accesses) do r
             !r.write && _may_follow(r, w) &&
+                # An array of integers holds no active value
+                (r.site.kind == _SITE_GLOBAL ||
+                 _is_memory_arg(TypeRef(arg_types[Int(r.site.id)].type))) &&
                 _may_be_same(r.site, w.site, flow.objects, config.aliased)
         end || any(x -> _may_be_same(x, w.site, flow.objects, config.aliased), escaped)
         read_back && _throw_constant_write(w.site, flow.objects, arg_types)
     end
-    return nothing
+    return flow
 end
 # Forward mode finds the writes into constant memory when the code runs, except through an array that has a tangent and is
 # stored there: whether a function may write a derivative into such an array, or gives it to its caller, which may.
@@ -911,6 +1009,13 @@ end
     label = F.type isa DataType && F.type <: Function ?
             String((F.type.name::Core.TypeName).singletonname::Symbol) :
             _show_string(F.type)
+    g = x.kind == _SITE_GLOBAL ? _global_of(Operand(objects[x.id].value)) : nothing
+    if g !== nothing && !isconst(g.mod, g.name) &&
+       !Base.isconcretetype(TypeRef(Core.get_binding_type(g.mod, g.name)).type)
+        throw(ArgumentError("IRDiff reverse mode cannot differentiate `$label`: the type of the global \
+            `$(_show_string(g))` is not known at compile time, so neither is the function that receives it. Declare it \
+            `const`, or pass it as an argument."))
+    end
     throw(ArgumentError("IRDiff reverse mode cannot differentiate `$label`: a value that depends on the \
         differentiated arguments is written into memory without derivative, and may be read afterwards. This memory is \
         $(_site_description(x, objects, arg_types)). Give this buffer to the function as an argument and pass it as \

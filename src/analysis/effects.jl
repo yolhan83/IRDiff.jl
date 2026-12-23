@@ -38,8 +38,10 @@ function _is_memory_arg(T::TypeRef)
         !(T.type <: Function && fieldcount(T.type) == 0))
 end
 
-# A pointer gives access to the memory of the array that it comes from
-_reaches_memory(T::TypeRef) = widen_type(T.type) <: Ptr || _is_memory_arg(T)
+# A pointer gives access to the memory of the array that it comes from. The reverse of `y[I]` reads the integers of `I`.
+function _reaches_memory(T::TypeRef)
+    widen_type(T.type) <: Ptr || _is_memory_arg(T) || _holds_indices(T)
+end
 
 # Foreign calls that write only through their first argument, and those that write nothing
 const _FOREIGN_COPIES = (:memcpy, :memmove, :memset, :jl_genericmemory_copyto)
@@ -128,6 +130,11 @@ function _collect_call_effects!(
         catch
             _rethrow_interrupt()
             :recurse
+        end
+        # A rule of ChainRules does not say what its function modifies
+        if rule === :chainrule && !via_value
+            types_of_args = TypeRef(Tuple{_raw_types(types[2:end])...})
+            isempty(_modified_by_rule(f, types_of_args, config, world)) || (rule = :recurse)
         end
         params = if rule === :recurse
             p = _call_params(TypeRef(Tuple{_raw_types(types)...}), config, world)

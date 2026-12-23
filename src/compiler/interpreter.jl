@@ -141,7 +141,8 @@ const _FWD_BLOCKED_ARRAY_FUNCS = _functions([
     Base.push!, Base.pop!, Base.append!, Base.prepend!, Base.resize!, Base.pushfirst!, Base.popfirst!,
     Base.deleteat!, Base.insert!, Base.empty!, Base.sizehint!,
     Base.inv, Base.:/, Base.:\, Base.map, Base.map!, Base.cumsum,
-    Base.reverse, Base.reverse!, Base.repeat, Base.circshift, Base.diff, Base.deepcopy
+    Base.reverse, Base.reverse!, Base.repeat, Base.circshift, Base.diff, Base.deepcopy,
+    LinearAlgebra.lu!, LinearAlgebra.inv!
 ])
 
 """

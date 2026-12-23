@@ -83,6 +83,57 @@ Call `ChainRulesCore.frule` per lane for `f(xs...)` and pack the `B` tangents in
     return (y, _pack_batch(y, d1, rest))
 end
 
+"""
+    chainrule_forward_modifying(rcfg, modified, f, df, xs::Tuple, dxs::Tuple) -> (y, dy)
+    chainrule_forward_restored(::Val{B}, rcfg, modified, f, df, xs::Tuple, dxs::Tuple) -> (y, dy)
+
+Same as `chainrule_forward` and `chainrule_forward_batch` for a function that modifies its arguments `modified` (0 is
+`f`). Each direction starts from their first values, and an argument that is returned has the tangent of the result.
+"""
+@inline function chainrule_forward_modifying(rcfg::IRDiffForwardRuleConfig,
+        modified::Tuple, f::F, df, xs::Tuple, dxs::Tuple) where {F}
+    y, d = chainrule_forward(rcfg, f, df, xs, dxs)
+    return (y, _returned_tangent(y, d, modified, xs, dxs))
+end
+@inline function chainrule_forward_restored(
+        ::Val{B}, rcfg::IRDiffForwardRuleConfig, modified::Tuple, f::F, df, xs::Tuple,
+        dxs::Tuple) where {B,F}
+    if all(k -> k != 0 && _is_plain_array(xs[k]), modified)
+        targets = map(k -> xs[k], modified)
+        saved = map(copy, targets)
+        rest = ntuple(Val(B - 1)) do b
+            direction = chainrule_forward_modifying(
+                rcfg, modified, f, _lane(df, b), xs, _extract_lane(dxs, b))[2]
+            foreach(copyto!, targets, saved)
+            direction
+        end
+    else
+        # The last direction runs on the arguments, the others on copies, which share what the arguments share
+        rest = ntuple(Val(B - 1)) do b
+            g, ys = deepcopy((f, xs))::Tuple{F,typeof(xs)}
+            chainrule_forward_modifying(
+                rcfg, modified, g, _lane(df, b), ys, _extract_lane(dxs, b))[2]
+        end
+    end
+    y, d = chainrule_forward_modifying(
+        rcfg, modified, f, _lane(df, B), xs, _extract_lane(dxs, B))
+    d === nothing && return (y, nothing)
+    return (y, TangentBatch((rest..., d)))
+end
+_is_plain_array(x) = x isa Array && isbitstype(eltype(x))
+@inline _returned_tangent(y, d, modified, xs, dxs) = d
+@inline function _returned_tangent(
+        y::AbstractArray, d::AbstractArray, modified::Tuple, xs::Tuple, dxs::Tuple)
+    for k in modified
+        (k != 0 && xs[k] === y) || continue
+        dx = dxs[k]
+        dx === d && return d
+        dx === nothing && (_check_const_write(d); return d)
+        return copyto!(dx, d)
+    end
+    return d
+end
+
 # Generic pure fallback (every mutating `jvp` in IRDiff has a dedicated single-primal `jvp_batch` above)
 @inline function jvp_batch(::Val{B}, f::F, xs::Tuple, dxs::Tuple) where {B,F}
     r1 = jvp(f, xs, _extract_lane(dxs, 1))

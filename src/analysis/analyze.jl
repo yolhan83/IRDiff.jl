@@ -26,7 +26,8 @@ function analyze_structured_ir(
     _solve!(roots, sci.entry)
 
     _memory_dependencies!(roots, mutated_args)
-    acts = _Activities(roots, arg_acts, TypeRef(numbers), mutated_args, closed_args)
+    acts = _Activities(roots, arg_acts, TypeRef(numbers), mutated_args, closed_args,
+        _map_types(widen_type, sci.argtypes))
     _solve!(acts, sci.entry)
 
     useful = _Usefulness(acts)

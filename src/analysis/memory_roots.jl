@@ -98,6 +98,8 @@ end
 function _transfer!(p::_MemoryRoots, inst::Instruction)::Bool
     idx, stmt = inst.ssa_idx, _statement(inst)
     if stmt isa PiNode
+        # A number read from a `Vector{Any}` gives access to no memory
+        isbitstype(_result_type(inst).type) && return false
         return _join_value!(p, idx, _known(p, Operand(stmt.val)))
     elseif stmt isa Operand
         return _is_ref(stmt) && _join_value!(p, idx, _known(p, stmt))

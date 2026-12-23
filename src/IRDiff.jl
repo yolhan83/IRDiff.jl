@@ -138,6 +138,8 @@ include("compiler/thread_loops.jl")
 include("analysis/effects.jl")
 include("analysis/foreign_calls.jl")
 include("analysis/constant_writes.jl")
+include("analysis/modifying_rules.jl")
+include("analysis/overwritten_globals.jl")
 
 # Forward mode: a single pass, without tape
 include("forward/plans.jl")

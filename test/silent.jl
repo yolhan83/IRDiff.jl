@@ -12,6 +12,12 @@ const REV = AutoIRDiff(chainrules_warn = false)
 const FWD = AutoIRDiffForward(chainrules_warn = false)
 const X = [0.3, 1.2, 0.7]
 const M = [2.0 1.0 0.0; 1.0 3.0 0.0; 0.0 0.0 1.0]
+const SPD = [4.0 1 0; 1 5 1; 0 1 6]
+scale::Float64 = 2.0
+untyped, untyped_matrix = 3.0, copy(SPD)
+mutable struct AtomicCounter
+    @atomic v::Float64
+end
 
 function finite_differences(f, x)
     map(eachindex(x)) do i
@@ -183,6 +189,83 @@ function with_buffer(call!::F, w, x) where {F}
     return sum(y)
 end
 
+# Functions that modify their arguments, with rules of ChainRules as packages write them: right when only the result is
+# used. `RULE_CALLS` counts the uses of the rules.
+const CRC = ChainRulesCore
+const RULE_CALLS = Ref(0)
+@noinline act!(x) = (x .= tanh.(x); x)
+function CRC.rrule(::typeof(act!), x::Vector{Float64})
+    RULE_CALLS[] += 1
+    y = copy(act!(x))
+    return x, d -> (CRC.NoTangent(), (1 .- y .^ 2) .* CRC.unthunk(d))
+end
+function CRC.frule((_, dx), ::typeof(act!), x::Vector{Float64})
+    (act!(x); dx .*= 1 .- x .^ 2; (x, dx))
+end
+# This `frule` does not update the derivative that it receives
+@noinline square!(x) = (x .= x .^ 2; x)
+function CRC.frule((_, dx), ::typeof(square!), x::Vector{Float64})
+    (d = 2 .* x .* dx; (square!(x), d))
+end
+# LAPACK overwrites its argument: IRDiff only sees a foreign call
+@noinline eigenvalues!(A) = LAPACK.syev!('N', 'U', A)
+function CRC.rrule(::typeof(eigenvalues!), A::Matrix{Float64})
+    E = eigen(Symmetric(A))
+    return eigenvalues!(A),
+    d -> (CRC.NoTangent(), E.vectors * Diagonal(CRC.unthunk(d)) * E.vectors')
+end
+# BLAS only writes into `C`
+@noinline product!(C, A, B) = (BLAS.gemm!('N', 'N', 1.0, A, B, 0.0, C); C)
+function CRC.rrule(
+        ::typeof(product!), C::Matrix{Float64}, A::Matrix{Float64}, B::Matrix{Float64})
+    return product!(C, A, B),
+    d -> (CRC.NoTangent(), CRC.ZeroTangent(), CRC.unthunk(d) * B', A' * CRC.unthunk(d))
+end
+inner_act!(y) = (act!(y); nothing)
+# The argument is given away: the rule is used
+const GIVEN_AWAY = (x -> sum(act!(x .* 2) .* X), x -> sum(act!(exp.(x)) .* X),
+    x -> (y = x .* 2; sum(y .* act!(copy(y)))), x -> (y = zeros(3);
+    y .= x .* 2;
+    sum(act!(y) .*
+        X)),
+    x -> (s = 0.0;
+    for i in 1:3
+        s += sum(act!(x .* i))
+    end;
+    s), x -> (z = act!(x .* 2); z[1] = x[2]; sum(z .* X)))
+# It is used elsewhere: the code of the function is differentiated
+const USED_ELSEWHERE = (x -> (y = x .* 2; act!(y); sum(y .* X)),
+    x -> (y = x .* 2; s = sum(abs2, y); s + sum(act!(y) .* X)),
+    x -> (y = x .* 2; z = act!(y); y .= x; sum(z .* X)),
+    x -> (y = x .* 2;
+    for _ in 1:3
+        act!(y)
+    end;
+    sum(y .* X)), x -> (y = x .* 2; x[1] > 0 && act!(y); sum(y .* X)),
+    x -> (y = x .* 2; act!(reshape(y, 3)); sum(y .* X)), x -> (y = x .* 2;
+    inner_act!(y);
+    sum(y .*
+        X)),
+    x -> (v = [x .* 2, x .* 3]; act!(v[1]); sum(v[1] .* X)))
+const OVERWRITTEN_MATRICES = (x -> sum(abs2, eigvals!(Symmetric(gaps(x)))),
+    x -> sum(real, eigen!(gaps(x) .+ x .* [0.1 0.2 0.3]).values .^ 2),
+    x -> logdet(lu!(gaps(x))), x -> sum(lu!(gaps(x), RowMaximum()).U),
+    x -> sum(LinearAlgebra.inv!(lu(gaps(x)))), x -> sum(LinearAlgebra.exp!(gaps(x) ./
+                                                                           5)))
+# One function for each case, since each warning is given once
+for f in (:warned!, :ignored!, :imported!)
+    @eval begin
+        @noinline $f(x) = (x .= tanh.(x); x)
+        CRC.rrule(::typeof($f), x::Vector{Float64}) = (y = copy($f(x));
+        (
+            x, d -> (CRC.NoTangent(), (1 .- y .^ 2) .* d)))
+    end
+end
+IRDiff.@ignore_rules ignored!(::Vector{Float64})
+IRDiff.@import_chainrule imported!(::Vector{Float64})
+only_result(f) = x -> sum(f(x .* 2))
+read_again(f) = x -> (y = x .* 2; f(y); sum(y))
+
 @testset "No silent loss of a derivative" begin
     @testset "Foreign calls: $f" for f in (foreign_number, foreign_pointer,
         foreign_shifted_pointer, foreign_array, llvm_array, bits)
@@ -264,6 +347,73 @@ end
             @test check(f, FWD)
             @test_throws "only known when the program runs" DI.gradient(f, REV, X)
         end
+    end
+    @testset "Rules of ChainRules that modify their arguments" begin
+        for f in GIVEN_AWAY
+            RULE_CALLS[] = 0
+            @test check(f, REV) && RULE_CALLS[] > 0
+        end
+        for f in USED_ELSEWHERE
+            RULE_CALLS[] = 0
+            @test check(f, REV) && RULE_CALLS[] == 0
+        end
+        # One direction, then several from the same first values
+        for f in (GIVEN_AWAY..., USED_ELSEWHERE..., x -> sum(square!(x .* 2) .* X),
+            x -> (y = x .* 2; square!(y); sum(y .* X)), OVERWRITTEN_MATRICES...)
+            @test check(f, FWD)
+            @test DI.derivative(t -> f(X .+ t), FWD, 0.0)≈sum(finite_differences(f, X)) atol=1e-4
+        end
+        @test check(x -> sum(abs2, eigenvalues!(gaps(x))), REV)
+        @test_throws "foreign call" DI.gradient(
+            x -> (A = gaps(x); s = sum(abs2, A); s + sum(eigenvalues!(A))), REV, X)
+        @test check(
+            x -> (A = gaps(x); sum(product!(zeros(3, 3), A, A)) + sum(abs2, A)), REV)
+        b = AutoIRDiff()
+        @test_logs (:warn, r"uses the `rrule`.*@ignore_rules.*chainrules_warn = false") DI.gradient(
+            only_result(warned!), b, X)
+        @test_logs (
+            :warn, r"does not use the `rrule`.*@ignore_rules.*chainrules_warn = false") DI.gradient(
+            read_again(warned!), b, X)
+        @test_logs DI.gradient(only_result(ignored!), b, X)
+        @test_logs DI.gradient(read_again(ignored!), b, X)
+        @test_logs DI.gradient(only_result(imported!), b, X)
+    end
+    @testset "Values kept by the task, in an `IdDict`" begin
+        kept(x) = (task_local_storage(:silent_a, x[1]);
+        task_local_storage(:silent_a)::Float64 *
+        x[2])
+        scoped(x) = task_local_storage(
+            () -> 2 * task_local_storage(:silent_b)::Float64, :silent_b, x[1])
+        for b in (REV, FWD), f in (kept, scoped)
+            @test_throws ArgumentError DI.gradient(f, b, X)
+        end
+    end
+    @testset "Values whose type is lost" begin
+        @testset "Numbers in a `Vector{Any}`" for f in (
+            x -> (v = Any[x[1], 2.0]; (v[1]::Float64)^2),
+            x -> (v = Any[x[1], x[2]]; (v[2]::Float64)^2),
+            x -> (v = Any[x[1], 3]; x[2] * (v[2]::Int)),
+            x -> (v = Any[x[1], 2.0]; a = v[1]::Float64; v[1] = x[2]; a * (v[1]::Float64)))
+            @test check(f, REV)
+            @test check(f, FWD)
+        end
+        # The result of `ldiv!` is not used: Julia forgets its type
+        @test check(x -> (y = x .* 2; ldiv!(lu(SPD), y); sum(abs2, y)), REV)
+        @test check(
+            x -> (y = x .* 2; ldiv!(cholesky(Symmetric(SPD)), y); sum(abs2, y)), REV)
+        # A global that is not constant, read by the reverse pass too
+        @test check(x -> sum(abs2, scale * x[1] .* x), REV)
+        @test check(x -> sum(x) * (untyped::Float64), REV)
+        @test_throws "Declare it `const`" DI.gradient(x -> sum(untyped_matrix * x), REV, X)
+        @test_throws "concrete fields" DI.gradient(
+            x -> (v = Any[x]; sum(v[1]::Vector{Float64})), REV, X)
+    end
+    @testset "Atomic fields" for f in (
+        x -> (a = Threads.Atomic{Float64}(0.0); a[] = x[1]; a[]^2),
+        x -> (a = Threads.Atomic{Float64}(0.0); a[] = x[1]; s = a[]; a[] = x[2]; s * a[]),
+        x -> (a = AtomicCounter(0.0); @atomic(a.v=x[1]); @atomic(a.v)^2))
+        @test check(f, REV)
+        @test check(f, FWD)
     end
 end
 

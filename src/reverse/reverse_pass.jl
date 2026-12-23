@@ -215,17 +215,24 @@ function _reverse_field!(::typeof(Core.getfield), s::_RevStmt, call::CallParts):
     elseif act == ACT_DUPLICATED && s.act == ACT_ACTIVE
         fld, sh = resolve_val(s, fld), get_shadow(s, obj)
         _raw(sh) === nothing && return true
-        cur = emit!(s, Expr(:call, Core.getfield, _raw(sh), _raw(fld)), s.typ)
+        # With the order of the read, in an atomic field
+        is_atomic = length(call.args) >= 3 && _raw(call.args[3]) isa QuoteNode
+        read, write = is_atomic ?
+                      (GlobalRef(IRDiff, :_read_field), GlobalRef(IRDiff, :_write_field!)) :
+                      (Core.getfield, Core.setfield!)
+        cur = emit!(s, Expr(:call, read, _raw(sh), _raw(fld)), s.typ)
         new = emit!(s,
             Expr(:call, GlobalRef(IRDiff, :accumulate_tangent), cur, _raw(s.dy)), s.typ)
-        _run!(s, Expr(:call, Core.setfield!, _raw(sh), _raw(fld), new))
+        _run!(s, Expr(:call, write, _raw(sh), _raw(fld), new))
     end
     return true
 end
 
 function _reverse_field!(::typeof(Core.setfield!), s::_RevStmt, call::CallParts)::Bool
-    length(call.args) == 3 || return false
+    length(call.args) in (3, 4) || return false
     obj, fld, v = call.args
+    length(call.args) == 4 && _is_memory_field(_orig_type(s, obj), _orig_type(s, v)) &&
+        return false
     x, dx = resolve_val(s, obj), get_shadow(s, obj)
     V = _orig_type(s, v)
     name = _is_dynamic_field(fld) ? resolve_val(s, fld) :
@@ -466,8 +473,10 @@ function _reverse_general!(s::_RevStmt, call::CallParts)
         kind = _safe_resolve_call_rule(fn, _call_types(s, args), ctx.config)
         slot, T = ctx.rule_tape_slots[s.idx]
         tape = slot == 0 ? nothing : emit_pop!(s, slot, T)
-        if kind === :chainrule && _raw(d) !== nothing
-            _reverse_chainrule!(s, args, tape, d)
+        if kind === :chainrule
+            _raw(d) === nothing || _reverse_chainrule!(s, args, tape, d)
+            _has_overwritten(s) &&
+                _restore_rule_arrays!(ctx, s.b, s.block, s.am, s.idx, args)
         elseif kind === :enzyme
             _reverse_enzyme!(s, call, tape, d)
         elseif kind === :gpu

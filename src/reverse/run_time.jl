@@ -37,7 +37,7 @@ end
 @inline function _ir_memoryrefset_rev!(
         ref, dref::Core.MemoryRef{T}, saved, ::Val{OW}) where {T,OW}
     dv = Core.memoryrefget(dref, :not_atomic, false)
-    Core.memoryrefset!(dref, _zero_bits(T), :not_atomic, false)
+    Core.memoryrefset!(dref, _zero_element(T, dv), :not_atomic, false)
     OW && Core.memoryrefset!(ref, saved, :not_atomic, false)
     return dv
 end
@@ -47,20 +47,30 @@ end
     return nothing
 end
 
+# `Threads.Atomic` and the `@atomic` fields refuse the plain accesses
+@inline _read_field(x::T, field) where {T} = Base.isfieldatomic(T, field) ?
+                                             Core.getfield(
+    x, field, :sequentially_consistent) :
+                                             Core.getfield(x, field)
+@inline _write_field!(x::T, field, v) where {T} = Base.isfieldatomic(T, field) ?
+                                                  Core.setfield!(
+    x, field, v, :sequentially_consistent) :
+                                                  Core.setfield!(x, field, v)
+
 # The field holds an immutable value: `zero_shadow!` returns a new one and leaves `dv` as it is. Fields that hold
 # memory go through `_restore_field!`, since zeroing them in place would erase the cotangent that is returned.
 @inline function _ir_setfield_rev!(s, ds, field, saved, ::Val{OW}) where {OW}
-    dv = Core.getfield(ds, field)
-    Core.setfield!(ds, field, zero_shadow!(dv))
+    dv = _read_field(ds, field)
+    _write_field!(ds, field, zero_shadow!(dv))
     if OW
-        Core.setfield!(s, field, saved)
+        _write_field!(s, field, saved)
     end
     return dv
 end
 
 @inline function _ir_setfield_rev!(s, ::Nothing, field, saved, ::Val{OW}) where {OW}
     if OW
-        Core.setfield!(s, field, saved)
+        _write_field!(s, field, saved)
     end
     return nothing
 end

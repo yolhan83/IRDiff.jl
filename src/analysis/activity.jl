@@ -90,12 +90,15 @@ struct _Activities <: _ForwardFact
     numbers::TypeRef                             # see `_type_activity`
     mutated_args::Dict{Int,Vector{Operand}}      # arguments that a call modifies, when that is not known by its name
     closed_args::Dict{Int,Vector{Operand}}       # those that receive nothing of the other arguments
+    arg_types::TypeList
 end
 function _Activities(roots::_MemoryRoots, args::Vector{ActivityKind}, numbers::TypeRef,
-        mutated_args::Dict{Int,Vector{Operand}}, closed_args::Dict{Int,Vector{Operand}})
+        mutated_args::Dict{Int,Vector{Operand}}, closed_args::Dict{Int,Vector{Operand}},
+        arg_types::TypeList)
     p = _Activities(roots.work, roots, args, Dict{Int,ActivityKind}(),
         Dict{Int,ActivityKind}(), Dict{IRKey,ActivityKind}(),
-        Dict{Int,Vector{ActivityKind}}(), numbers, mutated_args, closed_args)
+        Dict{Int,Vector{ActivityKind}}(), numbers, mutated_args, closed_args,
+        arg_types)
     for (k, act) in enumerate(args)
         _has_shadow(act) && (p.memory[_arg_key(k)] = act)
     end
@@ -228,10 +231,17 @@ function _open_targets(closed_args::Dict{Int,Vector{Operand}}, idx::Int,
     closed = closed_args[idx]
     return filter(t -> !any(c -> _raw(c) === _raw(t), closed), targets)
 end
+function _value_type(p::_Activities, v::Operand)::TypeRef
+    _raw(v) isa Argument && return TypeRef(widen_type(p.arg_types[_id(v)].type))
+    _raw(v) isa SSAValue && return TypeRef(widen_type(get(p.work.index.types, _id(v), Any)))
+    return TypeRef(widen_type(_barg_type(v).type))
+end
 function _activate_targets!(p::_Activities, kind::Symbol, targets::Vector{Operand},
         sources::Vector{Operand})
     any(s -> _known_or_memory(p, s) != ACT_CONST, sources) || return nothing
     for target in targets, r in _known(p.roots, target)
+        # `sortperm!(I, x)` depends on `x`, but the integers of `I` have no derivative
+        _raw(target) isa IRRef && _inactive(_value_type(p, target).type) && continue
         # A conservative call summary can list a whole aggregate
         # as writable. Its constant input fields have no shadow.
         kind === :generic_mut! && _is_arg_key(r) && p.args[r.id] == ACT_CONST && continue

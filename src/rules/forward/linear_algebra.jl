@@ -45,7 +45,7 @@ end
     C, A, B = xs
     dC, dA, dB = dxs
     if dC === nothing
-        (dA === nothing && dB === nothing) || _throw_const_write()
+        _check_const_write(dA, dB)
     elseif dA === nothing && dB === nothing
         fill!(dC, zero(eltype(dC)))
     elseif dA === nothing
@@ -66,7 +66,7 @@ end
     C, A, B, α, β = xs
     dC, dA, dB, dα, dβ = dxs
     if dC === nothing
-        all(isnothing, dxs) || _throw_const_write()
+        _check_const_write(dxs...)
     else
         # dC = β dC + dβ C + α (dA B + A dB) + dα A B, with a strong zero for β == false
         iszero(β) ? fill!(dC, zero(eltype(dC))) : rmul!(dC, β)
@@ -332,6 +332,36 @@ end
         xs::Tuple{NamedTuple,typeof(LinearAlgebra.lu),StridedMatrix,Vararg}, dxs::Tuple)
     F = Core.kwcall(xs...)
     return (F, _lu_tangent(F, dxs[3]))
+end
+
+# `lu!` writes the factors in `A`, and `inv!` the inverse in the factors: the tangents are written in the same places
+@inline _overwrite!(dA::AbstractArray, d::AbstractArray) = copyto!(dA, d)
+function _lu_overwritten!(F::_LU, dA)
+    d = _lu_tangent(F, dA)
+    dA === nothing && return d
+    return typeof(F)(_overwrite!(dA, d.factors), d.ipiv, d.info)
+end
+@inline function jvp(
+        ::typeof(LinearAlgebra.lu!), xs::Tuple{StridedMatrix,Vararg}, dxs::Tuple)
+    F = lu!(xs...)
+    return (F, _lu_overwritten!(F, dxs[1]))
+end
+@inline function jvp(::typeof(Core.kwcall),
+        xs::Tuple{NamedTuple,typeof(LinearAlgebra.lu!),StridedMatrix,Vararg}, dxs::Tuple)
+    F = Core.kwcall(xs...)
+    return (F, _lu_overwritten!(F, dxs[3]))
+end
+# P A = L U  =>  P dA = dL U + L dU, and d(A⁻¹) = -A⁻¹ dA A⁻¹
+_lu_product_tangent(::_LU, ::Nothing) = nothing
+_lu_product_tangent(F::_LU, dF) = tril(dF.factors, -1) * F.U + F.L * triu(dF.factors)
+_inv_overwritten!(Y, p, ::Nothing, dF) = zero_tangent(Y)
+_inv_overwritten!(Y, p, PdA, dF) = _overwrite!(dF.factors, -(Y * PdA[invperm(p), :] * Y))
+@inline function jvp(::typeof(LinearAlgebra.inv!), xs::Tuple{_LU}, dxs::Tuple)
+    F, dF = xs[1], dxs[1]
+    PdA = _lu_product_tangent(F, dF)
+    p = F.p
+    Y = LinearAlgebra.inv!(F)
+    return (Y, _inv_overwritten!(Y, p, PdA, dF))
 end
 
 # A = L L'  =>  L⁻¹ dA L⁻' = M + M' with M = L⁻¹ dL lower triangular

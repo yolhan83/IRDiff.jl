@@ -128,6 +128,7 @@ function compile_ad_plan_by_type(
     outer_config = config
     discard = config.discard_result
     config = _with_discarded_result(config, false)
+    config = _without_own_rule(f, TypeRef(argtypes), config, world)
     mi, sci, ret_type = _capture_reverse(TypeRef(tt), config, world, f, TypeRef(argtypes))
     discard || (sci = _fold_array_reduction(sci, config, world))
     if discard && sci.entry.terminator isa ReturnNode
@@ -142,6 +143,7 @@ function compile_ad_plan_by_type(
         _hoist_invariants!(sci, config.verify_ir, true)
     end
     index = _analysis_index(sci)
+    config = _without_unsafe_rules(sci, arg_types, index.types, config, world)
     effects = collect_call_effects(sci, arg_types, config, world, index.types)
     analysis = analyze_structured_ir(
         sci, ActivityKind[a for a in full_acts],

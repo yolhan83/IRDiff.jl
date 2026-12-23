@@ -61,17 +61,20 @@ function resolve_call_rule(
     end
     _kw_enzyme_rule(f, argtypes, config, false) === :enzyme && return :enzyme
     ignored = ignores_rules(f, argtypes)
+    # A rule that this call cannot take, because its function modifies an argument used elsewhere
+    chainrules = config.ignored_rules.type === Union{} ||
+                 !(_call_signature(f, argtypes).type <: config.ignored_rules.type)
     if _is_immutable_array_call(f, argtypes) ||
        _is_struct_number_call(f, argtypes, TypeRef(config.numbers.type))
         ignored && return :recurse
-        is_imported_chainrule(f, argtypes) && return :chainrule
+        chainrules && is_imported_chainrule(f, argtypes) && return :chainrule
         return has_enzyme_rule(f, argtypes, !config.enzyme_rules) ? :enzyme : :recurse
     end
     has_primitive_rule(f, argtypes.type) && return :primitive
     ignored && return :recurse
     # A rule named with `@import_chainrule` comes before those of `EnzymeRules`
-    is_imported_chainrule(f, argtypes) && return :chainrule
+    chainrules && is_imported_chainrule(f, argtypes) && return :chainrule
     has_enzyme_rule(f, argtypes, !config.enzyme_rules) && return :enzyme
-    has_chainrule(f, argtypes, config) && return :chainrule
+    chainrules && has_chainrule(f, argtypes, config) && return :chainrule
     return :recurse
 end

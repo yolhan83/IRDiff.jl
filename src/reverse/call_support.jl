@@ -41,7 +41,9 @@ function _check_shadows(ctx::DiffContext, am::AdjointMap, idx::Int,
         T = _orig_type(a, ctx.arg_types, ctx.ssa_types)
         shadow_type_for_arg(T, a_act) === Nothing && continue
         throw(ArgumentError("IRDiff reverse mode lost track of the derivative of an argument of type $(T.type) in \
-            the call of `$(fn.f)`. Please report it as a bug."))
+            the call of `$(fn.f)`. Was it read from a container that does not know its type, such as a `Vector{Any}`, a \
+            `Dict{Symbol,Any}` or a field without a concrete type? Use a tuple, a `NamedTuple` or a struct with \
+            concrete fields instead. Otherwise, please report it as a bug."))
     end
     return nothing
 end
@@ -56,12 +58,23 @@ function _check_nested_reverse(argtypes::TypeRef)
     return nothing
 end
 
+# The compiler of Julia forgets the type of a result that is not used
+function _result_type_of_call(
+        ctx::DiffContext, fn::FuncRef, args::Vector{Operand}, typ::TypeRef)::TypeRef
+    typ.type === Any || return typ
+    return TypeRef(infer_return_type(fn,
+        Tuple{_raw_types(_map_types(
+            (a) -> _orig_type(a, ctx.arg_types, ctx.ssa_types).type, args))...}, ctx.world))
+end
+
 function _check_result_type(
         ctx::DiffContext, fn::FuncRef, args::Vector{Operand}, typ::TypeRef, act::ActivityKind)
     (act != ACT_CONST || typ.type === Union{} || Base.isconcretetype(typ.type) ||
      fn.f isa Core.Builtin) && return nothing
     (fn.f === nothing || !any(a -> _orig_activity(a, ctx.analysis) != ACT_CONST, args)) &&
         return nothing
+    typ = _result_type_of_call(ctx, fn, args, typ)
+    Base.isconcretetype(typ.type) && return nothing
     argtypes = TypeRef(Tuple{_raw_types(_map_types(
         (a) -> _orig_type(a, ctx.arg_types, ctx.ssa_types).type, args))...})
     (!_may_be_active(typ) || is_enzyme_inactive(fn, argtypes)) && return nothing
@@ -93,11 +106,11 @@ end
 # A call that only modifies its arguments is active, but the `nothing` that it returns is not
 function _return_annotation(
         ctx::DiffContext, act::ActivityKind, fn::FuncRef, args::Vector{Operand}, typ::TypeRef)
-    # The compiler of Julia forgets the type of a result that is not used
-    typ.type === Any && (typ = TypeRef(infer_return_type(fn,
-        Tuple{_raw_types(_map_types(
-            (a) -> _orig_type(a, ctx.arg_types, ctx.ssa_types).type,
-            args))...}, ctx.world)))
+    if typ.type === Any
+        typ = _result_type_of_call(ctx, fn, args, typ)
+        # The activity found for `Any` is that of a number: `ldiv!(F, y)` returns the array `y`
+        act = _constrain_by_type(act, _type_activity(typ, TypeRef(ctx.config.numbers.type)))
+    end
     _inactive(typ.type) && return EnzymeCore.Const{typ.type}
     return act == ACT_ACTIVE ? EnzymeCore.Active{typ.type} :
            act == ACT_DUPLICATED ? EnzymeCore.Duplicated{typ.type} :

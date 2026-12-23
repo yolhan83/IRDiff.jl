@@ -27,6 +27,14 @@ function _forward_call_enzyme(
 end
 function _forward_call_chainrule(config::IRDiffConfig, f, dfm, xs::Tuple, d::Tuple)
     rcfg = IRDiffForwardRuleConfig(config)
+    modified = _modified_arguments(FuncRef(f), TypeRef(Tuple{map(Core.Typeof, xs)...}),
+        config, get_world_counter())
+    if !isempty(modified)
+        k = Tuple(modified)
+        return config.width == 1 ?
+               chainrule_forward_modifying(rcfg, k, f, dfm, xs, d) :
+               chainrule_forward_restored(Val(config.width), rcfg, k, f, dfm, xs, d)
+    end
     config.width == 1 ? chainrule_forward(rcfg, f, dfm, xs, d) :
     chainrule_forward_batch(Val(config.width), rcfg, f, dfm, xs, d)
 end

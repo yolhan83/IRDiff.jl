@@ -167,7 +167,7 @@ end
     C, A, X = xs
     dC, dA, dX = dxs
     if dC === nothing
-        (dA === nothing && dX === nothing) || _throw_const_write()
+        _check_const_write(dA, dX)
     elseif dA === nothing && dX === nothing
         ntuple(b -> fill!(@inbounds(dC.vals[b]), zero(eltype(@inbounds(dC.vals[b])))),
             Val(B))
@@ -199,7 +199,7 @@ end
     C, A, X, α, β = xs
     dC, dA, dX, dα, dβ = dxs
     if dC === nothing
-        all(isnothing, dxs) || _throw_const_write()
+        _check_const_write(dxs...)
     else
         use_gemm = B >= 4 && dA === nothing && dX isa TangentBatch{B,<:AbstractVector} &&
                    dα === nothing && A isa _BlasMat && X isa AbstractVector &&
@@ -551,6 +551,30 @@ end
     F = Core.kwcall(xs...)
     dA = dxs[3]
     return (F, TangentBatch(ntuple(b -> _lu_tangent(F, _lane(dA, b)), Val(B))))
+end
+
+@inline function jvp_batch(::Val{B}, ::typeof(LinearAlgebra.lu!),
+        xs::Tuple{StridedMatrix,Vararg}, dxs::Tuple) where {B}
+    F = lu!(xs...)
+    dA = dxs[1]
+    return (F, TangentBatch(ntuple(b -> _lu_overwritten!(F, _lane(dA, b)), Val(B))))
+end
+@inline function jvp_batch(::Val{B}, ::typeof(Core.kwcall),
+        xs::Tuple{NamedTuple,typeof(LinearAlgebra.lu!),StridedMatrix,Vararg},
+        dxs::Tuple) where {B}
+    F = Core.kwcall(xs...)
+    dA = dxs[3]
+    return (F, TangentBatch(ntuple(b -> _lu_overwritten!(F, _lane(dA, b)), Val(B))))
+end
+@inline function jvp_batch(
+        ::Val{B}, ::typeof(LinearAlgebra.inv!), xs::Tuple{_LU}, dxs::Tuple) where {B}
+    F, dF = xs[1], dxs[1]
+    products = ntuple(b -> _lu_product_tangent(F, _lane(dF, b)), Val(B))
+    p = F.p
+    Y = LinearAlgebra.inv!(F)
+    return (Y,
+        TangentBatch(ntuple(
+            b -> _inv_overwritten!(Y, p, products[b], _lane(dF, b)), Val(B))))
 end
 
 @inline function jvp_batch(::Val{B}, ::typeof(LinearAlgebra.cholesky),

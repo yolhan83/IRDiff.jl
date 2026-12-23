@@ -9,7 +9,7 @@ IRDiff reads the rules of two formats, the same ones that other backends read:
 | Format | Reverse mode | Forward mode | May modify its arguments |
 | :--- | :--- | :--- | :--- |
 | `EnzymeRules` (EnzymeCore) | `augmented_primal` and `reverse` | `forward` | yes |
-| `ChainRulesCore` | `rrule` | `frule` | no |
+| `ChainRulesCore` | `rrule` | `frule` | [not in reverse mode](@ref modifying_chainrules) |
 
 A package that already has rules for Enzyme or Zygote works with IRDiff without any change.
 
@@ -54,8 +54,9 @@ ChainRulesCore.frule((_, dx), ::typeof(c_sin), x::Float64) = (c_sin(x), cos(x) *
 DI.derivative(x -> c_sin(x)^2, AutoIRDiffForward(), 0.5)
 ```
 
-**An `rrule` must not modify its arguments**, as in Zygote: nothing in its format says so, and the reverse of the code
-before the call would read the new values. A function may modify arrays of its own:
+### [Functions that modify their arguments](@id modifying_chainrules)
+
+**An `rrule` should not modify its arguments**, as in Zygote: nothing in its format says so. A function may modify arrays of its own:
 
 ```julia
 function sum_of_squares(x)          # an `rrule` is fine: `y` is its own array
@@ -73,6 +74,21 @@ end
 For a function like `square!`, write no rule (IRDiff differentiates it), a rule of `EnzymeRules` (next section), or an
 `rrule` for a version that does not modify its arguments, such as `square(x) = square!(similar(x), x)`, and call that
 one.
+
+Some packages have such rules all the same. In reverse mode, IRDiff uses them only where they are right, when nothing
+else uses the modified argument:
+
+```julia
+z = act!(y); sum(z)                        # only `z` is used: the `rrule` of `act!` is used
+s = sum(abs2, y); z = act!(y); s + sum(z)  # `y` is used elsewhere: IRDiff differentiates the code of `act!`
+```
+
+In the second case, a warning says that the rule is not used. `IRDiff.@ignore_rules act!(::T)` or
+`chainrules_warn = false` removes it. In forward mode, an `frule` may modify its arguments, and must then update their
+derivatives too: IRDiff gives it the first values again for each direction.
+
+IRDiff reads the code of the function to find what it modifies, and knows BLAS and LAPACK. It cannot see what another C
+library writes: such a function needs a rule of `EnzymeRules`.
 
 The result of an `rrule` must not share the memory of an argument when the code writes in it later, as in
 `getproperty(u, :b)[1] = 0.0` for a `ComponentVector`: the rule does not see this write. IRDiff then stops with an

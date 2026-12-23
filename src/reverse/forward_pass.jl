@@ -152,6 +152,8 @@ function _augment_copy!(s::_FwdStmt, @nospecialize(stmt::Statement))
             (s.am.cf_shadows[s.idx] = s.am.cf_shadows[_id(stmt)])
     else
         _set_value!(s, emit!(s, val, s.typ))
+        # A global that is not constant may have another value when the reverse pass runs
+        _record_value!(s)
     end
     return nothing
 end
@@ -250,21 +252,29 @@ function _augment_getfield!(
 end
 
 function _augment_call!(::typeof(Core.setfield!), s::_FwdStmt, call::CallParts)::Bool
-    length(call.args) == 3 || return false
+    length(call.args) in (3, 4) || return false
     obj, fld, v = call.args
     _is_dynamic_field(fld) && (fld = resolve_val(s, fld))
     x, val = resolve_val(s, obj), resolve_val(s, v)
     S, V = _orig_type(s, obj), _orig_type(s, v)
+    # The order of the store in an atomic field
+    order = call.args[4:end]
     if _is_memory_field(S, V)
+        isempty(order) || return false
         _augment_memory_field!(s, obj, x, fld, v, val)
     elseif _is_overwrite(s)
         F = _stored_field_type(S, fld)
         F.type === Any && (F = V)
-        old = emit!(s, Expr(:call, Core.getfield, _raw(x), _raw(fld)), F)
+        old = emit!(s,
+            isempty(order) ? Expr(:call, Core.getfield, _raw(x), _raw(fld)) :
+            Expr(:call, GlobalRef(IRDiff, :_read_field), _raw(x), _raw(fld)),
+            F)
         _record_overwritten!(s, s.ctx.ow_slots, old, F)
     end
     _set_value!(
-        s, emit!(s, Expr(:call, Core.setfield!, _raw(x), _raw(fld), _raw(val)), s.typ))
+        s, emit!(s,
+            Expr(:call, Core.setfield!, _raw(x), _raw(fld), _raw(val), _raws(order)...),
+            s.typ))
     return true
 end
 
@@ -391,6 +401,14 @@ function _record_old_element!(s::_FwdStmt, args::Vector{Operand}, ref::Operand,
         rest::Vector{Operand}, @nospecialize(read), flag::UInt32)
     _is_overwrite(s) || return nothing
     T = _overwritten_type(s.ctx, args)
+    A = _orig_type(s, args[1])
+    # The old element of a `Vector{Any}` may have another type than the new one
+    if Base.isconcretetype(T.type) && A.type isa DataType &&
+       A.type <: Union{AbstractArray,Core.GenericMemoryRef} &&
+       !_has_nonscalar_index(s.ctx, args[3:end])
+        E = TypeRef(_eltype(A.type))
+        Base.isconcretetype(E.type) || (T = E)
+    end
     f = _is_boxed_element(T) ? GlobalRef(IRDiff, :_saved_number) : read
     old = emit!(s, Expr(:call, f, _raw(ref), _raws(rest)...), T, flag)
     _record_overwritten!(s, s.ctx.ow_slots, old, T)
@@ -409,6 +427,7 @@ function _augment_call!(::typeof(Base.setindex!), s::_FwdStmt, call::CallParts):
         emit!(s,
             Expr(:call, GlobalRef(Base, :setindex!), _raw(A), _raw(val), _raws(idxs)...),
             s.typ, s.flag))
+    _has_nonscalar_index(s.ctx, args[3:end]) || _define_shadow_element!(s, args, val, idxs)
     _share_destination_shadow!(s, args[1])
     return true
 end
@@ -431,7 +450,25 @@ function _augment_call!(::typeof(Core.memoryrefset!), s::_FwdStmt, call::CallPar
     _set_value!(s,
         emit!(s,
             Expr(:call, Core.memoryrefset!, _raw(ref), _raw(val), _raws(rest)...), s.typ))
+    _define_shadow_element!(s, args, val, rest)
     return true
+end
+# In an array of abstract type such as a `Vector{Any}`, the elements of the shadow are undefined at first: the
+# number stored tells which zero they start from
+function _define_shadow_element!(
+        s::_FwdStmt, args::Vector{Operand}, val::Operand, rest::Vector{Operand})
+    dA = get_shadow(s, args[1])
+    A = _orig_type(s, args[1])
+    A.type isa DataType && A.type <: Union{AbstractArray,Core.GenericMemoryRef} ||
+        return nothing
+    E = TypeRef(_eltype(A.type))
+    (_raw(dA) === nothing || Base.isconcretetype(E.type) ||
+     E.type <: Number || !_may_be_active(_orig_type(s, args[2]))) && return nothing
+    emit!(s,
+        Expr(:call, GlobalRef(IRDiff, :_define_element!),
+            _raw(dA), _raw(val), _raws(rest)...),
+        TypeRef(Nothing))
+    return nothing
 end
 
 function _augment_call!(::typeof(Core.tuple), s::_FwdStmt, call::CallParts)::Bool
@@ -516,9 +553,12 @@ function _augment_general!(s::_FwdStmt, call::CallParts)
     any(a -> _orig_activity(s, a) != ACT_CONST, args) && _check_nested_reverse(types)
     # A loop has no result, whatever the type that Julia finds for `threading_run`
     fn.f === _run_loop || _check_result_type(ctx, fn, args, s.typ, s.act)
+    # `K .= K .* 0.5` on constants runs as it is: `_save_constants!` records what the reverse of other statements reads
+    only_constants = fn.f === Base.Broadcast.materialize! && !_is_overwrite(s) &&
+                     all(a -> _orig_activity(s, a) == ACT_CONST, args)
     is_const = s.act == ACT_CONST && !mutates && !_is_mutating_builtin(fn) &&
                fn.f !== _push! && fn.f !== _pop! && !_is_dict_write(fn) &&
-               !has_gpu_rule(fn, types)
+               (only_constants || !has_gpu_rule(fn, types))
     fn.f === Threads.threading_run && _throw_unknown_loop(types)
     if fn.f === _run_loop && (mutates || s.act != ACT_CONST)
         _augment_threads!(s, call)
@@ -549,9 +589,12 @@ function _augment_general!(s::_FwdStmt, call::CallParts)
     if s.typ.type <: AbstractArray && _ssa_key(s.idx) in ctx.analysis.written_roots &&
        (kind === :chainrule || kind === :const) &&
        _safe_resolve_call_rule(fn, types, ctx.config) === :chainrule
+        # Nothing else uses the arguments that the function modifies (`_without_unsafe_rules`)
+        modified = _modified_by_rule(fn, types, ctx.config, ctx.world)
+        kept = Operand[args[k] for k in eachindex(args) if !(k in modified)]
         emit!(s,
             Expr(:call, _check_rule_alias, _raw(s.am.val_map[SSAValue(s.idx)]),
-                _raw(resolve_val(s, call.callee)), _raws(_resolve_all(s, args))...),
+                _raw(resolve_val(s, call.callee)), _raws(_resolve_all(s, kept))...),
             TypeRef(Nothing))
     end
     return nothing
@@ -610,6 +653,8 @@ function _augment_chainrule!(s::_FwdStmt, call::CallParts, types::TypeRef)
     # which gives an array and not a `Broadcasted`: it cannot replace the call
     _check_rrule_type(ctx, fn, types, s.typ)
     _warn_chainrule(ctx.config, fn, types)
+    # The code before the call may need, in reverse, what the function overwrites
+    _is_overwrite(s) && _save_rule_arrays!(ctx, s.b, s.block, s.am, s.idx, call.args)
     tt = TypeRef(Tuple{IRDiffRuleConfig,Core.Typeof(fn.f),_params(types.type)...})
     inferred = TypeRef(infer_return_type(FuncRef(chainrule_fwd), tt.type, ctx.world))
     P = TypeRef(_tuple_element_type(inferred, 2))

@@ -32,12 +32,13 @@ function differentiate_structured_ir(
     ctx = DiffContext(sci, analysis, arg_types, shadow_types, config, world, index)
     _check_lost_derivatives(sci, analysis, arg_activities, arg_types, ctx.ssa_types,
         mutated_args, closed_args)
-    _check_constant_writes(sci, arg_activities, arg_types, config, world, index)
+    flow = _check_constant_writes(sci, arg_activities, arg_types, config, world, index)
+    globals = _record_overwritten_globals!(analysis, sci, flow, config)
 
     # Both passes add slots to the same tape
     layout = TapeLayout()
     fwd, has_overwrites = _forward_pass(ctx, sci, arg_activities, layout)
-    rev = _reverse_pass(ctx, sci, arg_activities, layout)
+    rev = _reverse_pass(ctx, sci, arg_activities, layout, globals)
 
     # Finalize concrete Tape type after all slots are allocated
     tape = TypeRef(tape_type(layout))
@@ -76,16 +77,26 @@ end
 
 # Calling convention: rev_mc(tape, dret, a1..aN, s1..sN) -> Tuple{g1..gN}
 function _reverse_pass(ctx::DiffContext, sci::StructuredIRCode,
-        activities::Vector{ActivityKind}, layout::TapeLayout)::StructuredIRCode
+        activities::Vector{ActivityKind}, layout::TapeLayout, globals::Vector{Operand})::StructuredIRCode
     b, entry = SCIBuilder(layout, 3, length(activities)), Block()
     am = _argument_map(activities, 3)
     _map_boundschecks!(am, sci.entry)
+    # What the function leaves in the globals that the reverse pass puts back to earlier values
+    final = isempty(globals) ? nothing :
+            emit!(b, entry, Expr(:call, _save_memory, _raws(globals)...),
+        TypeRef(widen_type(infer_return_type(FuncRef(_save_memory),
+            Tuple{_raw_types(_map_types(
+                x -> _orig_type(x, ctx.arg_types, ctx.ssa_types).type, globals))...},
+            ctx.world))))
     term = terminator(sci.entry)
     if term isa ReturnNode && isdefined(term, :val)
         _seed_return!(ctx, b, entry, am, Operand(term.val))
     end
     _differentiate_block_rev!(
         _RevRegion(ctx, b, am, entry, Set{Int}(), nothing), sci.entry)
+
+    final === nothing ||
+        emit!(b, entry, Expr(:call, _restore_memory!, final), TypeRef(Nothing))
 
     # The cotangents of the arguments, `nothing` for those that have none
     grads, types = Operand[], TypeList()

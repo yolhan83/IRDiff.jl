@@ -324,8 +324,13 @@ end
 end
 
 # Runs `f` with a setting of the task, restored by a `finally`: used by `@allowscalar`
-@inline jvp(::typeof(task_local_storage), xs::Tuple{Any,Any,Any}, dxs::Tuple) = task_local_storage(
-    () -> _jvp_tuple_plan_call(xs[1], dxs[1], (), ()), xs[2], xs[3])
+@inline function jvp(::typeof(task_local_storage), xs::Tuple{Any,Any,Any}, dxs::Tuple)
+    # The function would read the value of the setting without its derivative
+    dxs[3] === nothing || _throw_unsupported_forward(
+        "`task_local_storage(f, key, value)` with a value that depends on the differentiated arguments")
+    return task_local_storage(
+        () -> _jvp_tuple_plan_call(xs[1], dxs[1], (), ()), xs[2], xs[3])
+end
 
 # Generic styles (GPU arrays, static arrays, tuples, structured matrices): two fused broadcasts
 @inline function _run_broadcast(bc::_BC, kbc::_BC, ::Type{R}) where {R}

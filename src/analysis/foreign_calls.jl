@@ -12,6 +12,26 @@
 const _HARMLESS_FOREIGN_CALLS = (
     :jl_value_ptr, :jl_object_id, :jl_type_hash, :memcmp, :jl_string_ptr, :jl_array_ptr)
 
+# Functions of BLAS and LAPACK (solves with a factorization) that only write into the last array of numbers that they
+# receive, and those that write into none
+const _BLAS_WRITES_LAST = r"^(cblas_)?[sdcz]((ge|sy|he|tr)mm|trsm|(sy|he)r2?k|(ge|gb|sy|sb|sp|he|hb|hp|tr|tb|tp)mv|(tr|tb|tp)sv|ger[cu]?|(sy|sp|he|hp)r2?|axpb?y|copy|lacpy|d?scal|(ge|gb|gt|po|pt|sy|he|tr|tb)trs)_?(64_)?$"
+const _BLAS_READS = r"^(cblas_)?(i?[sdcz]|dz|sc)(dot|dotc|dotu|dotc_sub|dotu_sub|nrm2|asum|amax)_?(64_)?$"
+# The arrays that a function of BLAS or LAPACK writes into. Those of another library are unknown.
+function _blas_outputs(stmt::Expr)::Vector{Operand}
+    occursin("blastrampoline", _show_string(stmt.args[1])) || return Operand[]
+    name = String(_foreigncall_name(stmt)::Symbol)
+    occursin(_BLAS_READS, name) && return Operand[]
+    types, last_only = stmt.args[3]::Core.SimpleVector, occursin(_BLAS_WRITES_LAST, name)
+    pointers = Operand[]
+    for k in 1:length(types)
+        T = TypeRef(types[k])
+        T.type isa Type &&
+            T.type <: (last_only ? Ptr{<:Union{AbstractFloat,Complex}} : Ptr) &&
+            push!(pointers, Operand(stmt.args[5 + k]))
+    end
+    return last_only && !isempty(pointers) ? pointers[end:end] : pointers
+end
+
 _carries_derivative(T::TypeRef) = (T = TypeRef(widen_type(T.type));
 T.type <: Ptr || !_inactive(T.type))
 
@@ -63,7 +83,7 @@ end
 function _may_lose(s::_LossSearch, id::Int, @nospecialize(stmt::Statement))::Bool
     T = _type_of_result(s, id)
     (_is_unknown_foreign_call(stmt) || _is_llvmcall(stmt) || _is_atomic_update(stmt) ||
-     _makes_task(stmt)) &&
+     _makes_task(stmt) || _sets_task_value(stmt)) &&
         return true
     s.reverse &&
         (_is_pointer_access(stmt) ||
@@ -137,6 +157,12 @@ function _loss_message(
         return any(a -> _is_active(s, a), _operands(stmt.args)) ?
                "a task (`Threads.@spawn`, `@async`)" : nothing
     end
+    if _sets_task_value(stmt)
+        value = _extract_call(stmt).args[3]
+        return _is_active(s, value) && _carries_derivative(_orig_type(s, value)) ?
+               "`task_local_storage(f, key, value)` with a value that depends on the differentiated arguments" :
+               nothing
+    end
     llvm = _is_llvmcall(stmt)
     if llvm || stmt.head === :foreigncall
         values = _operands(stmt.args[(llvm ? 5 : 6):end])
@@ -189,6 +215,11 @@ function _makes_task(@nospecialize(stmt::Statement))
         return true
     return stmt isa Expr && stmt.head === :foreigncall &&
            _foreigncall_name(stmt) === :jl_new_task
+end
+# `task_local_storage(f, key, value)`: `f` would read the value without its derivative
+function _sets_task_value(@nospecialize(stmt::Statement))
+    call = _extract_call(stmt)
+    return call.fn.f === task_local_storage && length(call.args) == 3
 end
 function _is_pointer_access(@nospecialize(stmt::Statement))
     f = _extract_call(stmt).fn

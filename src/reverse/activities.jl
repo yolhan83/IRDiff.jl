@@ -33,9 +33,20 @@ end
 @inline _make_arg_shadow(x::EnzymeCore.DuplicatedNoNeed, ::ActivityKind) = x.dval
 @inline _make_arg_shadow(x::EnzymeCore.MixedDuplicated, ::ActivityKind) = x.dval[]
 
+function _without_inactive(
+        @nospecialize(argtypes::Type{<:Tuple}), activities::Tuple, first_arg::Int)
+    return ntuple(length(activities)) do k
+        k > first_arg && is_inactive_type(argtypes.parameters[k - first_arg]) ?
+        ACT_CONST : activities[k]
+    end
+end
 function _normalize_activities(
         @nospecialize(f), @nospecialize(argtypes::Type{<:Tuple}), activities::Tuple)
     n_user = length(argtypes.parameters)
+    # An array of integers given as a `DI.Cache` has no shadow: its content is restored as that of a constant
+    if length(activities) in (n_user, n_user + 1)
+        activities = _without_inactive(argtypes, activities, length(activities) - n_user)
+    end
     if length(activities) == n_user
         f_act = classify_type(Core.Typeof(f))
         return (f_act, activities...)

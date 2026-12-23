@@ -5,7 +5,17 @@
  written back by the reverse pass.
 =============================================================================#
 
+# A global object, or the variable that holds it, as an operand of the generated code. Copies of this code
+# (`copy(::StructuredIRCode)`) copy the objects that it holds: they have to keep this one.
+struct _SharedObject{T}
+    value::T
+end
+Base.deepcopy_internal(x::_SharedObject, ::IdDict) = x
+@inline _shared_value(x::_SharedObject) = x.value
+@inline _shared_value(x::_SharedObject{GlobalRef}) = getglobal(x.value.mod, x.value.name)
+
 _save_memory(xs...) = map(_save_content, xs)
+@inline _save_content(x::_SharedObject) = _save_content(_shared_value(x))
 @inline function _save_content(x::X) where {X}
     X <: StridedArray && _is_value_type(eltype(X)) && return x => copy(x)
     objects = IdDict{Any,Any}()
@@ -54,8 +64,12 @@ end
     return _save_element(Core.memoryrefnew(x.ref, LinearIndices(x)[index...], false))
 end
 
+@inline _save_entry(x::_SharedObject, index::Vararg{Int}) = _save_entry(
+    _shared_value(x), index...)
+
 # `push!` leaves the other elements alone
 _save_length(x::Vector) = x => length(x)
+_save_length(x::_SharedObject) = _save_length(_shared_value(x))
 
 _restore_memory!(saved::Tuple) = (foreach(_restore_memory!, saved); nothing)
 function _restore_memory!((x, content)::Pair{<:AbstractArray,<:AbstractArray})

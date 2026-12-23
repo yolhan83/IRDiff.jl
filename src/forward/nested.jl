@@ -22,6 +22,7 @@ end
 # Constant memory recorded by a reverse pass, then written back: the tangent of this memory is recorded and written
 # back with it, without reading the `IdDict` that holds the objects through forward mode
 @inline _save_tangent(x, dx) = _save_content(to_component(x, dx))
+@inline _save_tangent(::_SharedObject, dx) = nothing   # a global has no tangent
 @inline function jvp(::typeof(_save_memory), xs::Tuple, dxs::Tuple)
     return (_save_memory(xs...), map(_save_tangent, xs, dxs))
 end

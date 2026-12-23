@@ -10,6 +10,20 @@
 @inline _all_scalar_indices(i, rest...) = _is_scalar_index(i) &&
                                           _all_scalar_indices(rest...)
 
+# The zero that replaces the cotangent `dv` in an array of `T`: a `Vector{Any}` keeps the type of the number
+@inline _zero_element(::Type{T}, dv) where {T} = Base.isconcretetype(T) || T <: Number ?
+                                                 _zero_bits(typeof(dv)) :
+                                                 _zero_field(dv, IdDict{Any,Any}())
+@inline function _define_element!(dA::AbstractArray, x, idx...)
+    isassigned(dA, idx...) || (dA[idx...] = _zero_field(x, IdDict{Any,Any}()))
+    return nothing
+end
+@inline function _define_element!(dA::Core.GenericMemoryRef, x, order, boundscheck)
+    Core.memoryref_isassigned(dA, order, boundscheck) ||
+        Core.memoryrefset!(dA, _zero_field(x, IdDict{Any,Any}()), order, boundscheck)
+    return nothing
+end
+
 # Adds a cotangent to an element of a shadow, which has the type of the original element
 @inline _accumulate_element(cur, dy) = accumulate_tangent(cur, dy)
 @inline _accumulate_element(cur, ::Nothing) = cur
@@ -94,7 +108,7 @@ end
         A::AbstractArray, dA::AbstractArray, saved_old, ::Val{R}, idx...) where {R}
     if _all_scalar_indices(idx...)
         @inbounds dv = dA[idx...]
-        @inbounds dA[idx...] = _zero_bits(typeof(dv))
+        @inbounds dA[idx...] = _zero_element(eltype(dA), dv)
         if R
             @inbounds A[idx...] = saved_old
         end

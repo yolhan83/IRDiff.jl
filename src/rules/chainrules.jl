@@ -17,6 +17,13 @@ function _is_concrete_rrule_method(m::Method, f_param_idx::Int)::Bool
     return true
 end
 
+# The functions that IRDiff differentiates itself, such as `fill!`: the rules of ChainRules.jl do not replace it.
+# Those of `task_local_storage(key, value)` say that it has no derivative, and lose the one of the value.
+function _skips_chainrules(f::FuncRef, argtypes::TypeRef)::Bool
+    return _has_known_targets(f) ||
+           f.f === task_local_storage && length(_type_list(argtypes.type)) <= 2
+end
+
 _is_from_chainrules(m::Method) = nameof(Base.moduleroot(m.module)) === :ChainRules
 
 function _has_concrete_rrule(sig::TypeRef, f_param_idx::Int, user_only::Bool)::Bool
@@ -52,8 +59,7 @@ function has_chainrule(f::FuncRef, argtypes::TypeRef, config::IRDiffConfig;
         user_only::Bool = false)::Bool
     is_imported_chainrule(f, argtypes) && return true
     config.chainrules_fallback || return false
-    # The functions that IRDiff differentiates itself, such as `fill!`: the rules of ChainRules.jl do not replace it
-    skip_chainrules = user_only || _has_known_targets(f)
+    skip_chainrules = user_only || _skips_chainrules(f, argtypes)
 
     ts = _type_list(argtypes.type)
     FT = Core.Typeof(f.f)

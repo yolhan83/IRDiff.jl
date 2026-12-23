@@ -308,7 +308,20 @@ function _warn_chainrule(config::IRDiffConfig, F::FuncRef, tt::TypeRef)
     is_imported_chainrule(F, tt) && return nothing
     (config.forward ? has_frule(F, tt, config; user_only = true) :
      has_chainrule(F, tt, config; user_only = true)) || return nothing
-    Base.invokelatest(_emit_chainrule_warning, F.f, tt.type, config.forward)
+    return _warn_rule(F, tt, config.forward, true)
+end
+function _warn_rule(F::FuncRef, tt::TypeRef, forward::Bool, is_used::Bool)::Nothing
+    emit = is_used ? _emit_chainrule_warning : _emit_ignored_rule_warning
+    Base.invokelatest(emit, F.f, tt.type, forward)
+    return nothing
+end
+function _emit_ignored_rule_warning(f, argtypes, forward::Bool)
+    sig, rule = _warning_signature(f, argtypes), forward ? "frule" : "rrule"
+    @warn "IRDiff does not use the `$(rule)` of `$(sig)`: this function modifies an argument that the code uses "*
+          "elsewhere, which a rule of ChainRules cannot describe. IRDiff tries to differentiate the code of the function "*
+          "instead. If that fails, give a copy to the function, or write a rule of `EnzymeRules`. To remove this "*
+          "warning: `IRDiff.@ignore_rules $(sig)`, or `chainrules_warn = false` in the backend." maxlog=1 _id=hash((
+        f, argtypes, forward, :modifies))
     return nothing
 end
 # An `rrule` whose result has another type than that of the call
@@ -316,14 +329,17 @@ function _rrule_type_error(F::FuncRef, tt::TypeRef, R::TypeRef, T::TypeRef)::Not
     Base.invokelatest(_throw_rrule_type, F.f, tt.type, R.type, T.type)
     return nothing
 end
-function _emit_chainrule_warning(f, argtypes, forward::Bool)
+function _warning_signature(f, argtypes)::String
     m = parentmodule(f)
     name = m === Base || m === Core || m === Main ? string(nameof(f)) :
            string(m, ".", nameof(f))
-    sig = name * "(" *
-          join(
-              ("::" * string(T isa DataType ? nameof(T) : T) for T in argtypes.parameters),
-              ", ") * ")"
+    return name * "(" *
+           join(
+               ("::" * string(T isa DataType ? nameof(T) : T) for T in argtypes.parameters),
+               ", ") * ")"
+end
+function _emit_chainrule_warning(f, argtypes, forward::Bool)
+    sig = _warning_signature(f, argtypes)
     rule = forward ? "frule" : "rrule"
     @warn "IRDiff uses the `$(rule)` of `$(sig)`. IRDiff may differentiate the code of this function, which is "*
           "often faster: try `IRDiff.@ignore_rules $(sig)`. To keep the rule without this warning, name it with "*

@@ -272,7 +272,11 @@ function _rewrite_codeinfo_for_inference(@nospecialize(x))
         end
         return Core.PhiNode(copy(x.edges), vals)
     elseif x isa PiNode
-        return _rewrite_codeinfo_for_inference(x.val)
+        val, T = _rewrite_codeinfo_for_inference(x.val), widen_type(x.typ)
+        # Inference does not find this type again, as that of `d[:a]::Float64` when `d` holds anything: the code would be
+        # typed `Any`, and interpreted. The check costs nothing where the type is known.
+        return T isa Type && T !== Any ? Expr(:call, GlobalRef(Core, :typeassert), val, T) :
+               val
     elseif _is_unhandled_node(x)
         throw(ArgumentError("IRDiff cannot generate code with a `$(nameof(typeof(x)))`"))
     end

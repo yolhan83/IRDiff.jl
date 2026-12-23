@@ -494,8 +494,15 @@ Base.@constprop :none function _forward_function!(c::_FwdCall)
         _forward_enzyme!(c, argts)
     elseif rule === :chainrule
         _warn_chainrule(b.config, c.fn, argts)
-        _emit_rule!(c, chainrule_forward, chainrule_forward_batch, Operand[],
-            Operand[Operand(IRDiffForwardRuleConfig(b.config)), c.f, c.df])
+        rcfg = Operand(IRDiffForwardRuleConfig(b.config))
+        modified = _modified_arguments(c.fn, argts, b.config, b.world)
+        if isempty(modified)
+            _emit_rule!(c, chainrule_forward, chainrule_forward_batch, Operand[],
+                Operand[rcfg, c.f, c.df])
+        else
+            _emit_rule!(c, chainrule_forward_modifying, chainrule_forward_restored,
+                Operand[], Operand[rcfg, Operand(Tuple(modified)), c.f, c.df])
+        end
     elseif is_concrete
         _forward_plan!(c, precision)
     elseif _is_nothing(precision) && _is_split_call(FT, c.types, b.world)
