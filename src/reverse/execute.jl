@@ -56,10 +56,11 @@ end
     zero_shadow!(shadows)
     return shadows
 end
-@inline _all_fit(::Tuple{}, ::Tuple{}) = true
-@inline _all_fit(shadows::Tuple, args::Tuple) = _fits(shadows[1], args[1]) &&
-                                                _all_fit(
-    Base.tail(shadows), Base.tail(args))
+# Generated: `juliac --trim` does not resolve the calls of `Base.tail` of a recursion on a tuple that holds `nothing`
+@inline @generated function _all_fit(shadows::NTuple{N,Any}, args::NTuple{N,Any}) where {N}
+    fits = [:(_fits(getfield(shadows, $i), getfield(args, $i))) for i in 1:N]
+    return foldr((a, b) -> :($a && $b), fits; init = true)
+end
 _ER.inactive(::typeof(_fits), args...) = nothing
 
 @noinline function _other_shadows!(prep::ADPrep{P,S}, args::Tuple)::S where {P,S}

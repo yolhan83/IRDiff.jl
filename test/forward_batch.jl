@@ -964,4 +964,47 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
     end
 end
 
+# Julia does not infer the elements of a broadcast with more than 32 arguments, which a fused kernel reaches with 17
+# active arrays: the number of allocations then grew with the size of the arrays
+function many_arrays(x)
+    x .* x .+ x .* x .- x .* x .+ x .* x .+ x .* x .- sin.(x) .* x .+ x .* x .+
+    x .* x .- x .* x .+ x .* x .+ x .* x .- x .* x
+end
+many_arrays_deriv(x) = 10 .* x .- cos.(x) .* x .- sin.(x)
+function many_arrays!(y, x)
+    y .= y .* x .+ x .* x .- x .* x .+ x .* x .+ x .* x .- x .* x .+ x .* x .+ x .* x .-
+         x .* x
+    return y
+end
+in_place_many_arrays(x) = many_arrays!(copy(x), x)
+# Each element is added twice: the second addition must read the result of the first one
+function repeated_view(x)
+    y = zero(x)
+    v = view(y, vcat(1:length(x), 1:length(x)))
+    z = vcat(x, x)
+    v .+= z .* z .+ z .* z .- z .* z .+ z .* z .+ z .* z .- z .* z .+ z .* z .+ z .* z .-
+          z .* z
+    return y
+end
+function many_arrays_allocations(f::F, n, ::Val{B}) where {F,B}
+    x = collect(range(0.1, 1.3; length = n))
+    dirs = ntuple(b -> x .+ b, Val(B))
+    prep = DI.prepare_pushforward(f, AutoIRDiffForward(), x, dirs)
+    DI.pushforward(f, prep, AutoIRDiffForward(), x, dirs)
+    return @allocations DI.pushforward(f, prep, AutoIRDiffForward(), x, dirs)
+end
+@testset "Broadcast of more than 16 arrays" begin
+    x = collect(range(0.1, 1.3; length = 40))
+    for (f, df) in ((many_arrays, many_arrays_deriv), (in_place_many_arrays, x -> 6 .* x),
+            (repeated_view, x -> 12 .* x)), B in (Val(1), Val(3))
+        dirs = ntuple(b -> x .+ b, B)
+        y, dys = DI.value_and_pushforward(f, AutoIRDiffForward(), x, dirs)
+        @test y == f(x)
+        @test all(b -> dys[b] ≈ df(x) .* dirs[b], 1:length(dirs))
+    end
+    for f in (many_arrays, in_place_many_arrays), B in (Val(1), Val(3))
+        @test many_arrays_allocations(f, 400, B) == many_arrays_allocations(f, 1600, B)
+    end
+end
+
 end # module ForwardBatchTests

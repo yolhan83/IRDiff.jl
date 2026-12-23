@@ -101,6 +101,40 @@ end
 @inline _unfuse_arg(a, d) = (a, d)
 @inline _unfuse_arg(a::_BC, d) = _jvp_materialize(a, d)
 
+# Julia does not infer the elements of a broadcast with more than 32 arguments: each element is then computed by a call
+# at run time, hundreds of times slower. A fused kernel takes the arrays and their tangents, so it reaches the limit with
+# 17 active arrays, when the broadcast of the user is still fast. Beyond, the nested broadcasts are evaluated first, each
+# in arrays of its own.
+const _MAX_KERNEL_ARGS = 32
+function _fits_kernel(@nospecialize(A), flat_tangents::Vector{Any})::Bool
+    any(T -> T <: _BC, fieldtypes(A)) || return true       # no nested broadcast to evaluate first
+    return length(flat_tangents) + count(!=(:nothing), flat_tangents) <= _MAX_KERNEL_ARGS
+end
+@inline @generated function _fits_kernel(args::A, dargs::D) where {A<:Tuple,D<:Tuple}
+    return _fits_kernel(A, _emit_flat_tangents!(Any[], A, D, :args, :dargs))
+end
+
+# Whether the value of a nested broadcast can be stored in an array without changing the type of the result
+@inline _stores_numbers(a) = true
+@inline function _stores_numbers(a::_BC)
+    R = Base.Broadcast.combine_eltypes(a.f, a.args)
+    return isconcretetype(R) && R <: Number
+end
+@inline _store_numbers(::Tuple{}) = true
+@inline _store_numbers(args::Tuple) = _stores_numbers(args[1]) &&
+                                      _store_numbers(Base.tail(args))
+
+# The same broadcast and its tangent, with few enough arguments. The caller must not write in an array that repeats an
+# element: a nested broadcast would then read the values from before the first write.
+@inline function _limit_args(bc::_BC, d)
+    d === nothing && return (bc, d)
+    _any_f_tangent(bc, d) && return (bc, d)                # already evaluated one by one
+    _fits_kernel(bc.args, _bc_args_tangent(bc, d)) && return (bc, d)
+    _store_numbers(bc.args) || return (bc, d)
+    node, _, dargs = _unfuse(bc, d)
+    return (node, StructTangent{_BC}((nothing, nothing, dargs, nothing)))
+end
+
 @inline function _kernel_broadcast(bc::_BC{S}, d) where {S}
     if _any_f_tangent(bc, d)
         node, df, dargs = _unfuse(bc, d)
@@ -124,7 +158,7 @@ end
 @inline function jvp(::typeof(_buffered_broadcast), xs::Tuple{Stack,_BC}, dxs::Tuple)
     s, bc = xs
     ds, d = dxs
-    kbc = Base.Broadcast.instantiate(_kernel_broadcast(bc, d))
+    kbc = Base.Broadcast.instantiate(_kernel_broadcast(_limit_args(bc, d)...))
     y = _broadcast_buffer(s, kbc)
     if ds === nothing
         dy = similar(kbc, eltype(y))
@@ -142,8 +176,9 @@ end
     if isconcretetype(R) && _is_fwd_inactive(R)
         return (Base.Broadcast.materialize(bc), nothing)
     end
-    kbc = _kernel_broadcast(bc, d)
-    return _run_broadcast(bc, Base.Broadcast.instantiate(kbc), R)
+    lbc, ld = _limit_args(bc, d)
+    kbc = _kernel_broadcast(lbc, ld)
+    return _run_broadcast(lbc, Base.Broadcast.instantiate(kbc), R)
 end
 
 # Tuple broadcasts may mix element types (e.g. `(Float64, Int)`): evaluate each slot
@@ -346,6 +381,9 @@ end
         jvp(Base.Broadcast.materialize!, xs, (dtmp, d))
         _check_const_write(dtmp)
         return (dest, nothing)
+    end
+    if dest isa Array
+        bc, d = _limit_args(bc, d)
     end
     kbc = _kernel_broadcast(bc, d)
     args = map(a -> Base.Broadcast.broadcast_unalias(ddest, a), kbc.args)

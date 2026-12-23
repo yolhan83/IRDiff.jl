@@ -435,6 +435,26 @@ end
     return nothing
 end
 
+@inline @generated function _fits_kernel_batch(
+        ::Val{B}, args::A, dargs::D) where {B,A<:Tuple,D<:Tuple}
+    return _fits_kernel(A, _emit_flat_tangents_batch!(Any[], B, A, D, :args, :dargs))
+end
+@inline _unfuse_arg_batch(::Val{B}, a, d) where {B} = (a, d)
+@inline _unfuse_arg_batch(::Val{B}, a::_BC, d) where {B} = _jvp_materialize_batch(
+    Val(B), a, d)
+
+# Same as `_limit_args`, for a batch
+@inline function _limit_args_batch(::Val{B}, bc::_BC{S}, d) where {B,S}
+    d === nothing && return (bc, d)
+    _any_f_tangent_batch(bc, d) && return (bc, d)
+    dargs = _bc_args_tangent_batch(Val(B), bc, d)
+    _fits_kernel_batch(Val(B), bc.args, dargs) && return (bc, d)
+    _store_numbers(bc.args) || return (bc, d)
+    vals = map((a, da) -> _unfuse_arg_batch(Val(B), a, da), bc.args, dargs)
+    return (_BC{S}(bc.f, map(first, vals), bc.axes),
+        StructTangent{_BC}((nothing, nothing, map(last, vals), nothing)))
+end
+
 # Check if a flattened CPU broadcast can run via single-pass `_BatchDualKernel`
 @inline function _try_batch_dual_bc(
         ::Val{B}, bc::_BC{S}, d) where {B,S}
@@ -475,6 +495,7 @@ end
         xs::Tuple{Stack,_BC}, dxs::Tuple) where {B}
     s, bc = xs
     ds, d = dxs
+    bc, d = _limit_args_batch(w, bc, d)
     kbc = _try_batch_dual_bc(w, bc, d)
     if kbc === nothing
         y, dy = _jvp_materialize_batch(w, bc, d)
@@ -527,6 +548,7 @@ end
         return (Base.Broadcast.materialize(bc), nothing)
     end
     if isconcretetype(R) && R <: Number
+        bc, d = _limit_args_batch(Val(B), bc, d)
         kbc = _try_batch_dual_bc(Val(B), bc, d)
         if kbc !== nothing
             ikbc = Base.Broadcast.instantiate(kbc)
@@ -614,6 +636,9 @@ end
 # CPU single-pass in-place fused broadcast
 @inline function _run_broadcast_batch!(::Val{B}, ::Base.Broadcast.DefaultArrayStyle,
         dest, ddest::TangentBatch{B}, bc::_BC, d) where {B}
+    if dest isa Array
+        bc, d = _limit_args_batch(Val(B), bc, d)
+    end
     kbc = _try_batch_dual_bc(Val(B), bc, d)
     if kbc !== nothing
         args = _unalias_batch_kbc_args(
