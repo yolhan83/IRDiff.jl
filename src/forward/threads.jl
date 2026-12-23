@@ -67,7 +67,7 @@ function _assigned_variable(signature::TypeRef, captured::BitSet, config::IRDiff
             is_part(args[1]) || continue
             T = _orig_type(args[1], arg_types, ssa_types)
             i = T.type <: Function ? _field_path(T, args) : UInt(0)
-            i == 0 || (names[id] = fieldname(T.type, Int(i)))
+            i == 0 || (names[id] = _fieldnames(T.type)[Int(i)]::Symbol)
         elseif f.f === Core.setfield!
             _raw(args[1]) isa SSAValue && is_part(args[1]) &&
                 _orig_type(args[1], arg_types, ssa_types).type === _BOX &&

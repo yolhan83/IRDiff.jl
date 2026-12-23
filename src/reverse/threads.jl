@@ -299,6 +299,7 @@ const _ATOMIC_EXCHANGES = _functions([getfield(Core, name)
                                               :memoryrefswap!, :memoryrefreplace!,
                                               :memoryrefsetonce!, :swapglobal!, :replaceglobal!)
                                       if isdefined(Core, name)])
+const _LOCK_CALLS = _functions([lock, unlock, trylock])
 const _Synchronization = Union{
     Base.AbstractLock,Base.GenericCondition,Base.Semaphore,Base.Event,
     Base.OncePerThread}
@@ -351,9 +352,10 @@ function _inspect_statement!(
     types = _map_types(a -> widen_type(_orig_type(a, arg_types, ssa_types).type), args)
     for T in types
         T.type <: _Synchronization && T.type !== Union{} &&
-            _throw_synchronization("a `$(nameof(T.type))`")
+            _throw_synchronization(T.type isa DataType ?
+                                   "a `$(nameof(T.type::DataType))`" : "a lock")
     end
-    f.f in (lock, unlock, trylock) && _throw_synchronization("a lock")
+    f in _LOCK_CALLS && _throw_synchronization("a lock")
     f.f === put! && _throw_synchronization("`put!`")
     f in _ATOMIC_EXCHANGES && _throw_synchronization("an atomic exchange (`$(f.f)`)")
     # A flag or a turn that a task waits for. A counter that the tasks only increase has no such read.
