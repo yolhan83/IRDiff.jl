@@ -97,7 +97,7 @@ Base.@constprop :aggressive function _prepare_forward(
     tt = Tuple{Core.Typeof(f),map(Core.Typeof, args)...,map(Core.Typeof, ctx)...}
     mask = (false, map(a -> !_is_fwd_inactive(typeof(a)), args)...,
         map(!isnothing, ctx_tangents)...)
-    plan = _forward_plan(tt, mask, config)
+    plan = _entry_forward_plan(tt, mask, config)
     return ForwardADPrep{I}(plan, ctx_tangents)
 end
 

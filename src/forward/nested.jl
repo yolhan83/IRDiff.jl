@@ -45,6 +45,8 @@ end
 
 @noinline _forward_plan(@nospecialize(tt), @nospecialize(mask::Tuple), config::IRDiffConfig) = get_or_compile_forward_plan(
     tt, mask, config)
+@noinline _entry_forward_plan(@nospecialize(tt), @nospecialize(mask::Tuple), config::IRDiffConfig) = _checked_forward_plan(
+    tt, mask, config)
 
 # Julia 1.14 also passes the world of the inference
 @static if hasmethod(CC.update_valid_age!, Tuple{CC.AbsIntState,UInt,CC.WorldRange})
@@ -61,11 +63,13 @@ end
 # What IRDiff infers itself, `nothing` for the other calls
 function _known_call(interp::IRDiffInterpreter, @nospecialize(f), arginfo::CC.ArgInfo,
         sv::CC.AbsIntState)
-    if f === _forward_plan && length(arginfo.argtypes) == 4
+    if (f === _forward_plan || f === _entry_forward_plan) && length(arginfo.argtypes) == 4
         tt, mask, config = _constant_value(arginfo.argtypes[2]),
         _constant_value(arginfo.argtypes[3]), _constant_value(arginfo.argtypes[4])
         if tt !== nothing && mask !== nothing && config !== nothing
-            plan = get_or_compile_forward_plan(
+            compile = f === _forward_plan ? get_or_compile_forward_plan :
+                      _checked_forward_plan
+            plan = compile(
                 something(tt)::Type{<:Tuple}, something(mask)::_Mask,
                 something(config)::IRDiffConfig; world = interp.world)
             # The plan is only valid in this world

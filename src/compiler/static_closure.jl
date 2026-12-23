@@ -73,7 +73,7 @@ end
 end
 
 const _STATIC_FORBIDDEN_NAMES = (
-    :forward_call, :_call_opaque, :_forward_plan,
+    :forward_call, :_call_opaque, :_forward_plan, :_entry_forward_plan,
     :compile_ad_plan, :compile_ad_plan_by_type,
     :get_or_compile_plan, :get_or_compile_plan_by_type,
     :compile_forward_plan, :get_or_compile_forward_plan,
@@ -85,6 +85,7 @@ function _check_static_forbidden(@nospecialize(x))
             "static_prep requires all call types to be known at compile time: the differentiated code goes through `_call_opaque`, the derivative of a preparation that is not static. For second derivatives, convert the inner preparation first, or use `static_prep(prepare, args...)`."))
     end
     if x === forward_call || x === _call_opaque || x === _forward_plan ||
+       x === _entry_forward_plan ||
        x === compile_ad_plan || x === compile_ad_plan_by_type ||
        x === get_or_compile_plan || x === get_or_compile_plan_by_type ||
        x === compile_forward_plan || x === get_or_compile_forward_plan ||
@@ -428,7 +429,7 @@ function _static_outer(prep::ForwardADPrep{I,<:ForwardADPlan}, tangents) where {
         end
     end
     return ForwardADPrep{I}(
-        _forward_plan(Tuple{types...}, plan.mask, plan.config), tangents)
+        _entry_forward_plan(Tuple{types...}, plan.mask, plan.config), tangents)
 end
 
 # Reuse the caller's buffers with the converted plan. A different preparation

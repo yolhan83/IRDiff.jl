@@ -193,3 +193,22 @@ function get_or_compile_forward_plan(
     _propagate_cis!(cis)
     return plan
 end
+
+# The plan of the function that the user differentiates: the writes into constant memory are looked for from there, as
+# the function that writes and the one that reads may be different
+function _checked_forward_plan(
+        @nospecialize(tt::Type{<:Tuple}), @nospecialize(mask::_Mask),
+        config::IRDiffConfig; world::UInt = get_world_counter())
+    plan = get_or_compile_forward_plan(tt, mask, config; world)
+    key = _Key((tt, mask, config, plan.world_age, world))
+    lock(() -> key in _CHECKED_FORWARD_PLANS, _PLAN_CACHE_LOCK) && return plan
+    sci, _, _, config = _capture_forward(TypeRef(tt), config, world)
+    flags, arg_types = _flags(mask), _map_types(widen_type, sci.argtypes)
+    # The last argument holds the variable arguments
+    active = BitSet(i for i in eachindex(flags) if flags[i] && i <= length(arg_types))
+    any(@view flags[length(arg_types):end]) && push!(active, length(arg_types))
+    _check_forward_writes(sci, active, arg_types, config, world)
+    lock(() -> push!(_CHECKED_FORWARD_PLANS, key), _PLAN_CACHE_LOCK)
+    return plan
+end
+const _CHECKED_FORWARD_PLANS = Set{_Key}()

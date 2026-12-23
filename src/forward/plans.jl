@@ -62,7 +62,11 @@ struct ForwardADPlan{C<:_ForwardClosure,Mask<:Tuple} <: AbstractForwardADPlan
 end
 
 const _FWD_PLAN_CACHE = Dict{_Key,_CachedPlan}()
-_clear_forward_plans!() = (empty!(_FWD_PLAN_CACHE); nothing)
+function _clear_forward_plans!()
+    empty!(_FWD_PLAN_CACHE)
+    empty!(_CHECKED_FORWARD_PLANS)
+    return nothing
+end
 
 # Filled once the enclosing plan is compiled: lets a recursive function call its own forward plan.
 mutable struct _RecursiveClosure{C<:_ForwardClosure}

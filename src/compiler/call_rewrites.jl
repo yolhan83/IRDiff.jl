@@ -148,8 +148,9 @@ _has_static_axes(T::TypeRef)::Bool = Base.issingletontype(infer_return_type(
     FuncRef(axes), Tuple{T.type}))
 # Module of the method that Julia calls, `default` when there is not a single one
 function _method_module(tt::TypeRef, default::Module)::Module
-    m = Base._which(tt.type; world = get_world_counter(), raise = false)
-    return m === nothing ? default : ((m::Core.MethodMatch).method::Method).module
+    m = Base._which(tt.type; world = get_world_counter(),
+        raise = false)::Union{Nothing,Core.MethodMatch}
+    return m === nothing ? default : (m.method::Method).module
 end
 # Whether a function of the broadcast modifies memory, such as a counter
 function _modifies_state(B::TypeRef, config::IRDiffConfig)::Bool

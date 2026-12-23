@@ -574,3 +574,96 @@ inbounds_call(x) = @inbounds checked(x, 4)
     @test_throws BoundsError DI.pushforward(inbounds_call, F, x, (x,))
 end
 end # module
+
+module StoredMemory
+using IRDiff, Test
+import DifferentiationInterface as DI
+
+# A variable that a closure assigns: the read of its tangent has a type, and stays an operation on the box of the value
+@testset "variables kept in a box" begin
+    total(x) = (s = 0.0; foreach(v -> (s += sin(v)), x); s)
+    mixed(x) = (s = 0; foreach(v -> (s = v > 0.5 ? v * s + v : 1), x); s * x[1])
+    arrays(x) = (a = zeros(2); foreach(v -> (a = a .+ v .* [1.0, 2.0]), x); sum(abs2, a))
+    x = [0.3, 0.7, 0.55]
+    backend = AutoIRDiffForward()
+    for f in (total, mixed, arrays)
+        reference = map(eachindex(x)) do i
+            h = 1e-6 .* (eachindex(x) .== i)
+            (f(x + h) - f(x - h)) / 2e-6
+        end
+        @test DI.gradient(f, backend, x)≈reference atol=1e-7
+        for i in eachindex(x)
+            dx = Float64.(eachindex(x) .== i)
+            @test DI.pushforward(f, backend, x, (dx,))[1]≈reference[i] atol=1e-7
+        end
+    end
+    plan = IRDiff._forward_plan(Tuple{typeof(total),Vector{Float64}}, (false, true),
+        IRDiff.IRDiffConfig(forward = true, width = 8))
+    code = split(string(IRDiff.closure_source(getfield(plan.closure, 1))), '\n')
+    reads = filter(contains("tangent_getfield_batch"), code)
+    @test !isempty(reads)
+    @test all(endswith("TangentBatch{8, Float64}"), rstrip.(reads))
+    # The constant buffer that the variable holds is still seen as constant
+    buffer(x, c) = (b = c; g = () -> (b = b; b .= x .^ 2; nothing); g(); sum(c))
+    @test_throws "constant" DI.gradient(
+        buffer, AutoIRDiffForward(), x, DI.Constant(zeros(3)))
+end
+
+# A constant buffer stored in an object that has a derivative: the tangent of the object holds a copy of the buffer, so
+# what is written there would be lost for a read of the buffer itself
+mutable struct Work
+    buffer::Vector{Float64}
+    t::Float64
+end
+struct FixedWork
+    buffer::Vector{Float64}
+    t::Float64
+end
+struct Branch
+    v::Vector{Float64}
+    next::Vector{Branch}
+end
+@noinline fill_squares!(w, x) = (w.buffer .= x .^ 2; nothing)
+@noinline make_work(c, x) = Work(c, x[1])
+@noinline fill_work!(c, x) = fill_squares!(Work(c, x[1]), x)
+total_of(b, x) = sum(b.v .* x) + sum(total_of(n, x) for n in b.next; init = 0.0)
+const GLOBAL_BUFFER = zeros(2)
+
+@testset "constant buffer stored in an object" begin
+    x = [0.3, 0.7]
+    gradient_of(f, context) = DI.gradient(f, AutoIRDiffForward(), x, context)
+    lost = (
+        (x, c) -> (w = Work(c, x[1]); fill_squares!(w, x); sum(c)),
+        (x, c) -> (w = FixedWork(c, x[1]); fill_squares!(w, x); sum(c)),
+        (x, c) -> (w = make_work(c, x); fill_squares!(w, x); sum(c)),
+        (x, c) -> (fill_work!(c, x); sum(c)),
+        (x, c) -> (w = Work(zeros(2), x[1]); w.buffer = c; fill_squares!(w, x); sum(c)),
+        (x, c) -> (t = (c, 2x); i = x[1] > 0 ? 1 : 2; t[i] .= x .^ 2; sum(c)),
+        (x, c) -> (a = x[1] > 0 ? c : 2x; a .= x .^ 2; sum(c)),
+        (x, c) -> (v = [c, 2x]; v[1] .= x .^ 2; sum(c)),
+        (x, c) -> (d = Dict(1 => c, 2 => 2x); d[1] .= x .^ 2; sum(c)))
+    for f in lost
+        @test_throws "without derivative" gradient_of(f, DI.Constant(zeros(2)))
+        @test gradient_of(f, DI.Cache(zeros(2))) ≈ 2x
+    end
+    @test_throws "a global or captured object" DI.gradient(
+        x -> (w = Work(GLOBAL_BUFFER, x[1]); fill_squares!(w, x); sum(GLOBAL_BUFFER)),
+        AutoIRDiffForward(), x)
+    # Nothing is lost: the buffer is only read, receives constants, or is a copy
+    c = [2.0, 3.0]
+    @test gradient_of((x, c) -> (w = Work(c, x[1]); sum(w.buffer) * w.t), DI.Constant(c)) ≈
+          [5, 0]
+    @test gradient_of(
+        (x, c) -> (w = Work(c, x[1]); w.buffer .= 3.0; sum(c) * w.t), DI.Constant(copy(c))) ≈
+          [6, 0]
+    @test gradient_of(
+        (x, c) -> (w = Work(copy(c), x[1]); fill_squares!(w, x); sum(w.buffer) + w.t),
+        DI.Constant(c)) ≈ 2x .+ [1, 0]
+    # Written directly, a value whose derivative is zero is seen as such when the code runs
+    @test gradient_of((x, c) -> (c .= 0 .* x .+ 4; sum(c) * x[1]), DI.Constant(copy(c))) ≈
+          [8, 0]
+    # The code of a recursive function is not read again for each call
+    @test gradient_of(
+        (x, c) -> total_of(Branch(c, [Branch(c, Branch[])]), x), DI.Constant(c)) ≈ 2c
+end
+end # module

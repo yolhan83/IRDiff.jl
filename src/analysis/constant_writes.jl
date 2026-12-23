@@ -63,6 +63,7 @@ struct _MemorySummary
     fields::Dict{UInt,Set{_Site}}    # objects that a new object returned holds, by the path of its fields
     result::BitSet                   # arguments on which the result depends
     kept::Set{_Site}                 # all that can be reached from the result, with the objects that it allocated
+    held::Set{_Site}                 # objects reached through another one, or by a variable that may also be another one
 end
 const _MEMORY_SUMMARIES = Dict{_Key,_MemorySummary}()
 const _EFFECT_FREE_CALLS = Dict{_Key,Bool}()
@@ -86,11 +87,14 @@ struct _MemoryFlow
     world::UInt
     active::BitSet                            # arguments known to have a derivative, hence a shadow
     deep::Bool                                # also look for reads in the calls without effect
+    # Whether a function whose code cannot be read, such as a recursive call, is supposed to write all that it can
+    suppose::Bool
     any_memory::Bool                          # also follow the memory that cannot hold a derivative, such as a counter
     values::Dict{_FlowKey,_Value}
     # For each object, by the path of the field (zero for an element, or an unknown field):
     stored::Dict{_Site,Dict{UInt,BitSet}}        # what the numbers stored there depend on
     contents::Dict{_Site,Dict{UInt,Set{_Site}}}  # the objects stored there
+    held::Set{_Site}                          # as in `_MemorySummary`, by the functions called
     assumed::Set{_Site}                       # objects in which an assumed write may have stored anything
     objects::Dict{UInt,Constant}
     accesses::Vector{_MemoryAccess}
@@ -523,7 +527,7 @@ function _called_function!(s::_MemoryFlow, out::_Value, id::Int, T::TypeRef,
         return nothing
     end
     sub = _memory_summary(
-        TypeRef(Tuple{_raw_types(types)...}), s.config, s.world, s.any_memory)
+        TypeRef(Tuple{_raw_types(types)...}), s.config, s.world, s.any_memory, s.suppose)
     merge!(s.objects, sub.objects)
     deps_of = BitSet[_all_deps(s, v) for v in values]
     function direct_sites(x::_Site)
@@ -554,6 +558,19 @@ function _called_function!(s::_MemoryFlow, out::_Value, id::Int, T::TypeRef,
         else
             sites = sites_of(a.site)
             _read!(s, sites, a.proven ? direct_sites(a.site) : Set{_Site}())
+        end
+    end
+    # What the function stores and writes itself, and what it writes through an object that it receives
+    if !isempty(sub.held) && !_has_forward_rule(types, s.config, s.world)
+        for x in sub.held
+            union!(s.held, sites_of(x))
+        end
+    end
+    for a in sub.accesses
+        a.write && a.site.kind == _SITE_ARG || continue
+        received = Set{_Site}(_whole(x) for x in values[Int(a.site.id)].sites)
+        for x in sites_of(a.site)
+            _whole(x) in received || push!(s.held, x)
         end
     end
     for p in sub.result
@@ -676,7 +693,11 @@ end
 # A function without a known effect: with a rule, or whose code is analysed
 function _unknown_call_flow!(s::_MemoryFlow, out::_Value, id::Int, f::FuncRef,
         callees::Vector{Operand}, T::TypeRef)
-    if f.f !== nothing && !(f in _INDIRECT_CALLS) && !(f.f isa Core.OpaqueClosure)
+    # The code of a derivative, static or not, takes care of its tape and of its shadows: as for an `OpaqueClosure`
+    derivative = !isempty(callees) &&
+                 _operand_type(s, callees[1]).type <: _StaticClosure
+    if f.f !== nothing && !derivative && !(f in _INDIRECT_CALLS) &&
+       !(f.f isa Core.OpaqueClosure)
         types = _map_types(a -> _operand_type(s, a).type, callees)
         if all(t -> t.type isa Type, types)
             via_value = f.f === _call_value || f.f === _with_precision
@@ -759,10 +780,12 @@ end
 
 function _memory_flow(entry::Block, index::_AnalysisIndex, arg_types::TypeList,
         config::IRDiffConfig, world::UInt, deep::Bool, active::BitSet = BitSet(),
-        any_memory::Bool = false)::_MemorySummary
+        any_memory::Bool = false, suppose::Bool = true)::_MemorySummary
     s = _MemoryFlow(
-        index, arg_types, config, world, active, deep, any_memory, Dict{_FlowKey,_Value}(),
+        index, arg_types, config, world, active, deep,
+        suppose, any_memory, Dict{_FlowKey,_Value}(),
         Dict{_Site,Dict{UInt,BitSet}}(), Dict{_Site,Dict{UInt,Set{_Site}}}(), Set{_Site}(),
+        Set{_Site}(),
         Dict{UInt,Constant}(), _MemoryAccess[],
         Int[], Tuple{Int,Int}[], Dict{_Site,Set{UInt}}(), Ref(true), Ref(false), Ref(0),
         Ref(0))
@@ -807,7 +830,25 @@ function _memory_flow(entry::Block, index::_AnalysisIndex, arg_types::TypeList,
             end
         end
     end
-    return _MemorySummary(s.accesses, s.objects, returned, fields, result, kept)
+    return _MemorySummary(
+        s.accesses, s.objects, returned, fields, result, kept, _held_objects(s))
+end
+# Forward mode does not differentiate the code of such a function, so it makes no copy of what this code stores: a rule
+# looks at the derivatives that it writes into constant memory
+function _has_forward_rule(types::TypeList, config::IRDiffConfig, world::UInt)::Bool
+    F = types[1]
+    config.forward && F.type isa DataType && isdefined(F.type, :instance) || return false
+    argtypes = TypeRef(Tuple{_raw_types(types[2:end])...})
+    return resolve_forward_rule(
+        FuncRef(F.type.instance), argtypes.type, config, world) !== :recurse
+end
+function _held_objects(s::_MemoryFlow)::Set{_Site}
+    held = copy(s.held)
+    for v in values(s.values)
+        # What is read in an object is a field of this object, or what was stored there
+        length(unique!(UInt[x.id for x in v.sites])) > 1 && union!(held, v.sites)
+    end
+    return filter!(x -> x.kind != _SITE_LOCAL, held)
 end
 # The value of a control-flow operation gives access to all its outputs
 function _edge!(s::_MemoryFlow, v::_Value, key::_FlowKey)
@@ -817,7 +858,7 @@ function _edge!(s::_MemoryFlow, v::_Value, key::_FlowKey)
 end
 
 # When its code cannot be read, a function may read and write all that it receives.
-function _unknown_summary(types::TypeList, any_memory::Bool)
+function _unknown_summary(types::TypeList, any_memory::Bool, suppose::Bool)
     every = BitSet(eachindex(types))
     sites = Set{_Site}(_Site(_SITE_ARG, k % UInt, 0)
     for k in eachindex(types)
@@ -826,9 +867,10 @@ function _unknown_summary(types::TypeList, any_memory::Bool)
                                  write, 0, x, copy(every), write ? sites : Set{_Site}(),
                                  0, Int[], Tuple{Int,Int}[],
                                  false)
-                             for x in sites for write in (true, false)]
+                             for x in sites for write in (true, false)
+                             if suppose || !write]
     return _MemorySummary(accesses, Dict{UInt,Constant}(), sites,
-        Dict{UInt,Set{_Site}}(), every, Set{_Site}())
+        Dict{UInt,Set{_Site}}(), every, Set{_Site}(), Set{_Site}())
 end
 
 # The caller only looks at the memory and at what is written there, not at where the function does it. Without this, a
@@ -853,23 +895,24 @@ function _for_callers!(summary::_MemorySummary)::_MemorySummary
 end
 
 function _memory_summary(tt::TypeRef, config::IRDiffConfig, world::UInt,
-        any_memory::Bool = false)::_MemorySummary
-    key = _Key((tt.type, world, config, any_memory))
+        any_memory::Bool = false, suppose::Bool = true)::_MemorySummary
+    key = _Key((tt.type, world, config, any_memory, suppose))
     cached = lock(() -> get(_MEMORY_SUMMARIES, key, nothing), _PLAN_CACHE_LOCK)
     cached === nothing || return cached
     types = _params_from(tt.type, 1)
     in_progress = get!(() -> _Key[], task_local_storage(), :IRDiff_summaries)::Vector{_Key}
-    key in in_progress && return _unknown_summary(types, any_memory)
+    key in in_progress && return _unknown_summary(types, any_memory, suppose)
     push!(in_progress, key)
     summary = try
         _, sci, _ = capture_structured_ir_by_type(tt.type, config; world)
         arg_types = _map_types(widen_type, sci.argtypes)
         rewrite_calls!(sci, arg_types, config)
         _for_callers!(_memory_flow(
-            sci.entry, _analysis_index(sci), arg_types, config, world, true, BitSet(), any_memory))
+            sci.entry, _analysis_index(sci), arg_types, config,
+            world, true, BitSet(), any_memory, suppose))
     catch
         _rethrow_interrupt()
-        _unknown_summary(types, any_memory)
+        _unknown_summary(types, any_memory, suppose)
     finally
         pop!(in_progress)
     end
@@ -962,16 +1005,59 @@ function _site_description(x::_Site, objects::Dict{UInt,Constant}, arg_types::Ty
     return "a global or captured object of type `$(_show_string(Core.Typeof(c.value)))`"
 end
 
+# Whether an active value is written into memory without shadow
+function _loses_derivative(a::_MemoryAccess, active::BitSet)::Bool
+    return a.write && !isdisjoint(a.deps, active) &&
+           (a.site.kind == _SITE_GLOBAL || !(Int(a.site.id) in active))
+end
+function _is_held(x::_Site, flow::_MemorySummary)::Bool
+    return any(y -> _may_be_same(x, y, flow.objects, false), flow.held)
+end
+# The memory without shadow where an active value is written, and that may be read afterwards
+function _lost_write(flow::_MemorySummary, active::BitSet, arg_types::TypeList,
+        aliased::Bool, only_held::Bool)::Union{Nothing,_Site}
+    escaped = union(flow.returned, values(flow.fields)...)
+    for w in flow.accesses
+        _loses_derivative(w, active) && (!only_held || _is_held(w.site, flow)) || continue
+        read_back = any(flow.accesses) do r
+            !r.write && _may_follow(r, w) &&
+                # An array of integers holds no active value
+                (r.site.kind == _SITE_GLOBAL ||
+                 _is_memory_arg(TypeRef(arg_types[Int(r.site.id)].type))) &&
+                _may_be_same(r.site, w.site, flow.objects, aliased)
+        end || any(x -> _may_be_same(x, w.site, flow.objects, aliased), escaped)
+        read_back && return w.site
+    end
+    return nothing
+end
+# When the code writes directly into constant memory, forward mode looks at the derivative when it runs, and only throws if
+# it is not zero. Once this memory is stored in an object that has a tangent (a structure, a tuple, a `Ref`, the box of a
+# variable), or when a variable is either this memory or another one, the tangent holds a copy of it: a read of the memory
+# itself would miss what is written in this copy.
+function _check_forward_writes(sci::StructuredIRCode, active::BitSet, arg_types::TypeList,
+        config::IRDiffConfig, world::UInt)
+    isempty(active) && return nothing
+    index = _analysis_index(sci)
+    # A write that is only supposed is not a reason to refuse: the rest of forward mode does not need this analysis
+    first_flow = _memory_flow(
+        sci.entry, index, arg_types, config, world, false, active, false, false)
+    any(a -> _loses_derivative(a, active) && _is_held(a.site, first_flow),
+        first_flow.accesses) ||
+        return nothing
+    flow = _memory_flow(
+        sci.entry, index, arg_types, config, world, true, active, false, false)
+    lost = _lost_write(flow, active, arg_types, config.aliased, true)
+    lost === nothing || _throw_constant_write(lost, flow.objects, arg_types, "forward")
+    return nothing
+end
+
 # Returns the writes and the reads found, or `nothing` when no argument is active
 function _check_constant_writes(sci::StructuredIRCode, activities, arg_types::TypeList,
         config::IRDiffConfig, world::UInt, index::_AnalysisIndex)::Union{
         Nothing,_MemorySummary}
     active = BitSet(k for k in eachindex(arg_types) if activities[k] != ACT_CONST)
     isempty(active) && return nothing
-    function without_shadow(a::_MemoryAccess)
-        a.site.kind == _SITE_GLOBAL || !(Int(a.site.id) in active)
-    end
-    loses(a::_MemoryAccess) = a.write && without_shadow(a) && !isdisjoint(a.deps, active)
+    loses(a::_MemoryAccess) = _loses_derivative(a, active)
     # Most functions stop here
     first_flow = _memory_flow(sci.entry, index, arg_types, config, world, false, active)
     if !any(loses, first_flow.accesses)
@@ -980,18 +1066,8 @@ function _check_constant_writes(sci::StructuredIRCode, activities, arg_types::Ty
         return _memory_flow(sci.entry, index, arg_types, config, world, true, active)
     end
     flow = _memory_flow(sci.entry, index, arg_types, config, world, true, active)
-    escaped = union(flow.returned, values(flow.fields)...)
-    for w in flow.accesses
-        loses(w) || continue
-        read_back = any(flow.accesses) do r
-            !r.write && _may_follow(r, w) &&
-                # An array of integers holds no active value
-                (r.site.kind == _SITE_GLOBAL ||
-                 _is_memory_arg(TypeRef(arg_types[Int(r.site.id)].type))) &&
-                _may_be_same(r.site, w.site, flow.objects, config.aliased)
-        end || any(x -> _may_be_same(x, w.site, flow.objects, config.aliased), escaped)
-        read_back && _throw_constant_write(w.site, flow.objects, arg_types)
-    end
+    lost = _lost_write(flow, active, arg_types, config.aliased, false)
+    lost === nothing || _throw_constant_write(lost, flow.objects, arg_types, "reverse")
     return flow
 end
 # Forward mode finds the writes into constant memory when the code runs, except through an array that has a tangent and is
@@ -1011,7 +1087,7 @@ function _loses_stored_memory(entry::Block, active::BitSet, arg_types::TypeList,
     return false
 end
 @noinline function _throw_constant_write(
-        x::_Site, objects::Dict{UInt,Constant}, arg_types::TypeList)
+        x::_Site, objects::Dict{UInt,Constant}, arg_types::TypeList, mode::String)
     F = TypeRef(arg_types[1].type)
     label = F.type isa DataType && F.type <: Function ?
             String((F.type.name::Core.TypeName).singletonname::Symbol) :
@@ -1019,13 +1095,14 @@ end
     g = x.kind == _SITE_GLOBAL ? _global_of(Operand(objects[x.id].value)) : nothing
     if g !== nothing && !isconst(g.mod, g.name) &&
        !Base.isconcretetype(TypeRef(Core.get_binding_type(g.mod, g.name)).type)
-        throw(ArgumentError("IRDiff reverse mode cannot differentiate `$label`: the type of the global \
+        throw(ArgumentError("IRDiff $mode mode cannot differentiate `$label`: the type of the global \
             `$(_show_string(g))` is not known at compile time, so neither is the function that receives it. Declare it \
             `const`, or pass it as an argument."))
     end
-    throw(ArgumentError("IRDiff reverse mode cannot differentiate `$label`: a value that depends on the \
+    throw(ArgumentError("IRDiff $mode mode cannot differentiate `$label`: a value that depends on the \
         differentiated arguments is written into memory without derivative, and may be read afterwards. This memory is \
         $(_site_description(x, objects, arg_types)). Give this buffer to the function as an argument and pass it as \
         `DI.Cache`, instead of a global, a captured variable or a `DI.Constant`. If you cannot change the arguments, \
-        define an `EnzymeRules.reverse` or `ChainRulesCore.rrule` rule for the function that writes and reads it."))
+        define an `EnzymeRules.$mode` or `ChainRulesCore.$(mode == "forward" ? "frule" : "rrule")` rule for the \
+        function that writes and reads it."))
 end

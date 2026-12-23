@@ -333,6 +333,9 @@ end
 @inline tangent_getfield(y, ::Nothing, f, rest...) = nothing
 @inline tangent_getfield(y, dx, f, rest...) = _component_tangent(
     y, getfield(dx, f, rest...))
+# The box of a variable does not know its type. A tangent stored in memory has the type of the value.
+@inline tangent_getfield(y::Y, dx::Core.Box, f, rest...) where {Y} = _component_tangent(
+    y, getfield(dx, f, rest...)::Y)
 @inline tangent_getfield(y, dx::StructTangent{T}, f::Int, rest...) where {T} = getfield(
     dx.fields, f)
 @inline tangent_getfield(y, dx::StructTangent{T}, f::Symbol, rest...) where {T} = getfield(

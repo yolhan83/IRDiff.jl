@@ -128,6 +128,11 @@ end
     _is_fwd_inactive(Y) && return nothing
     return _batch_getfield_val(dx, f, rest...)
 end
+@inline function tangent_getfield_batch(
+        ::Val{B}, y::Y, dx::TangentBatch{B,Core.Box}, ::Val{F}, rest...) where {B,Y,F}
+    _is_fwd_inactive(Y) && return nothing
+    return TangentBatch(map(d -> getfield(d, F, rest...)::Y, dx.vals))
+end
 Base.@constprop :aggressive @inline function tangent_getfield_batch(
         ::Val{B}, y::Y, dx::TangentBatch{B}, f, rest...) where {B,Y}
     _is_fwd_inactive(Y) && return nothing

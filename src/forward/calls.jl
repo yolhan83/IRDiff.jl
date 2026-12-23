@@ -318,6 +318,13 @@ function _forward_builtin!(::typeof(Core.getfield), c::_FwdCall)::Bool
                 Operand[y, d, vals[2:end]...]))
         return true
     end
+    # A variable kept in a `Core.Box`: its type is only known by the assertion that follows the read. Without it here, each
+    # read makes dynamic calls for the tangent.
+    S = T.type === _BOX ? _asserted_type(b, c.idx) : nothing
+    if S !== nothing
+        y = Operand(_emit!(c, Expr(:call, Core.typeassert, _raw(y), S.type), S))
+        e.vals[SSAValue(c.idx)] = y
+    end
     # A dynamic call can return a tuple with a known array field
     # alongside an abstract field. Preserve its type across reinference.
     narrow = _is_batched(b) && _emitted_type(b, ds[1]).type === Any &&
@@ -331,6 +338,19 @@ function _forward_builtin!(::typeof(Core.getfield), c::_FwdCall)::Bool
     narrow && (d = _emit!(c, Expr(:call, Core.typeassert, d, ct.type), ct))
     _set_tangent!(c, d)
     return true
+end
+# The concrete type that the next statement asserts for the value of the statement `idx`: asserting it right after the
+# value throws at the same place
+function _asserted_type(b::FwdBuilder, idx::Int)::Union{Nothing,TypeRef}
+    idx + 1 in get(b.index.users, _ir_key(SSAValue(idx)), ()) || return nothing
+    inst = IRStructurizer.def(b.index.defs, SSAValue(idx + 1))
+    inst === nothing && return nothing
+    call = _extract_call(_statement(inst))
+    (call.fn.f === Core.typeassert && length(call.args) == 2) || return nothing
+    _raw(call.args[1]) === SSAValue(idx) || return nothing
+    S = Constant(_unwrap_quote(_raw(call.args[2])))
+    return S.value isa DataType && Base.isconcretetype(S.value) ? TypeRef(S.value) :
+           nothing
 end
 # The field `fld`, known at compile time, of the tangent of an object of type `T`
 function _static_getfield!(c::_FwdCall, y::Operand, T::TypeRef, fld::Operand)::SSAValue

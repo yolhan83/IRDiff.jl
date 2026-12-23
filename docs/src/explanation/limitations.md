@@ -104,6 +104,9 @@ DI.gradient(with_buffer, AutoIRDiff(), [1.0, 2.0], DI.Cache(zeros(2)))
 ```
 
 When the arguments cannot change, write a [rule](../tutorials/rules.md) for the function that writes and reads the buffer.
+This is also true for a buffer that is stored in an object (a structure, a tuple, a `Ref`), and written through this
+object. In forward mode, a value whose derivative is zero can be written into constant memory, unless this memory is stored
+in such an object.
 Reverse mode accepts a value that is written and never read back, such as a log. It takes two different arguments, or two
 fields of an argument, for different memory, and trusts a rule for what it writes.
 
