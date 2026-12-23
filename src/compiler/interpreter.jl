@@ -65,6 +65,30 @@ function CC.src_inlining_policy(
     )
 end
 
+# Julia only keeps the code of the functions that this cost lets it inline
+function CC.compute_inlining_cost(
+        interp::IRDiffInterpreter, result::CC.InferenceResult, @nospecialize(optresult))
+    !interp.config.forward && _is_threads_body(result.linfo) && return CC.MIN_INLINE_COST
+    return invoke(CC.compute_inlining_cost,
+        Tuple{CC.AbstractInterpreter,CC.InferenceResult,Any}, interp, result, optresult)
+end
+
+# The closures of `Threads.@threads`, too long for the cost model of Julia. Inlined in `_loop_task`, their loop accesses its
+# arrays directly, and nothing is recorded for the closures. This only matters for the speed.
+function _is_threads_body(mi::MethodInstance)::Bool
+    def = mi.def
+    def isa Method || return false
+    occursin("threadsfor_fun", String(def.name)) && return true
+    # Julia 1.13 has a closure inside another one, and calls it with this other one
+    types = _params(mi.specTypes)
+    F = TypeRef(types[1])
+    _is_loop_part(F) || return false
+    return any(2:length(types)) do i
+        T = TypeRef(types[i])
+        _is_loop_part(T) && any(P -> P === F.type, fieldtypes(T.type))
+    end
+end
+
 # Built-in primitive & boundary functions whose calls should remain atomic in IR
 const _BLOCKED_MATH_FUNCS = _functions([
     Base.sin, Base.cos, Base.tan, Base.asin, Base.acos, Base.atan,
@@ -548,7 +572,8 @@ function _ir_entry(interp::IRDiffInterpreter, mi::Core.MethodInstance)
     return CC.typeinf_ircode(interp, mi, nothing)
 end
 function _struct_entry(ir::IRCode)
-    return IRStructurizer.StructuredIRCode(ir; validate = true, promote = true)
+    return _complete_loop_types!(
+        IRStructurizer.StructuredIRCode(ir; validate = true, promote = true))
 end
 const _DEPENDENCY_METHOD = Ref(only(methods(_dependency_entry)))
 const _IR_METHOD = Ref(only(methods(_ir_entry)))
@@ -623,6 +648,15 @@ function capture_structured_ir_by_type(
     F = TypeRef(_params(tt)[1])
     if F.type isa Type && F.type <: _ForwardClosure
         sci, R = _forward_closure_source(tt, config, world)
+        return (mi, sci, R)
+    end
+    # The tasks of a `Threads.@threads` loop, one after the other
+    serial = F.type === typeof(_run_loop) ? FuncRef(_serial_loop) :
+             F.type === typeof(Threads.threading_run) ? FuncRef(_serial_threading_run) :
+             FuncRef(nothing)
+    if serial.f !== nothing
+        _, sci, R = capture_structured_ir_by_type(
+            Tuple{Core.Typeof(serial.f),_raw_types(_params_from(tt, 2))...}, config; world)
         return (mi, sci, R)
     end
     interp = IRDiffInterpreter(config; world = world)

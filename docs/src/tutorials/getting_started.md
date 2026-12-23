@@ -28,7 +28,7 @@ DI.derivative(t -> sin(t)^2, AutoIRDiffForward(), 0.5)
 ## Preparation
 
 Compiling the derivative and allocating its memory is done once, by the preparation. It can be reused for any input of
-the same type and size, but not by several tasks at once.
+the same type and size, but not by several tasks at once (see [Multithreading](@ref)).
 
 !!! warning "Use the same size for the preparation and the execution"
     We strongly recommend to prepare with an input of the size that you will run. With another size, the gradient is

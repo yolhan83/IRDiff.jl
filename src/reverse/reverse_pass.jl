@@ -457,6 +457,7 @@ end
 function _reverse_general!(s::_RevStmt, call::CallParts)
     ctx, args = s.ctx, call.args
     if haskey(ctx.sub_plan_cache, s.idx)
+        call.fn.f === _run_loop ? _reverse_threads!(s, call, ctx.sub_plan_cache[s.idx]) :
         _reverse_child!(s, call, ctx.sub_plan_cache[s.idx])
         return nothing
     end

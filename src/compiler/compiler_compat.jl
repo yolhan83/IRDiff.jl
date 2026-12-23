@@ -130,7 +130,19 @@ end
 _sanitize_ir_globalrefs!(ir::IRCode)::IRCode = _replace_globals!(ir, _is_global)
 # Resolve constant partitions at capture, except user values whose identity must survive IR copies
 _resolve_const_partitions!(ir::IRCode)::IRCode = _replace_globals!(
-    _global_assignments!(ir), _is_const_partition)
+    _atomic_updates!(_global_assignments!(ir)), _is_const_partition)
+# `@atomic a.v += x` is `modifyfield!(a, :v, +, x, order)`. When the compiler knows the method of `+`, it stores it with
+# the call as an `invoke_modify`, which no analysis would see as a call. The method found is that of the interpreter of
+# IRDiff, which Julia 1.14 refuses to run. Without it, the call is the same.
+function _atomic_updates!(ir::IRCode)::IRCode
+    for i in eachindex(ir.stmts.stmt)
+        ir.stmts.stmt[i] isa Expr || continue
+        stmt = ir.stmts.stmt[i]::Expr
+        stmt.head === :invoke_modify &&
+            (ir.stmts.stmt[i] = Expr(:call, stmt.args[2:end]...))
+    end
+    return ir
+end
 # Julia 1.13 optimizes `global x = v` into `setglobal!(module, :x, v)`: IRStructurizer.copy cannot copy the module. It gets
 # the form that Julia 1.14 uses (see `_assigned_global`), until the final closure is lowered.
 function _global_assignments!(ir::IRCode)::IRCode
@@ -451,6 +463,24 @@ function _verify_structured_ir(sci::StructuredIRCode, differentiated::Bool = fal
     IRStructurizer.validate_ssa_defs(sci)
     differentiated ? _verify_ad_terminators(sci) : IRStructurizer.validate_terminators(sci)
     return nothing
+end
+
+# IRStructurizer passes the variables of a loop to the loops nested in it as additional variables, at the end, and leaves
+# them out of the type of the results. AD places its own results after the original ones, so their number must be right.
+function _complete_loop_types!(sci::StructuredIRCode)::StructuredIRCode
+    IRStructurizer.walk(sci) do inst, _
+        op = _statement(inst)
+        op isa Union{ForOp,WhileOp,LoopOp} || return
+        args = op isa WhileOp ? op.before.args : op.body.args
+        types = _output_types(_result_type(inst))
+        length(types) < length(args) || return
+        for k in (length(types) + 1):length(args)
+            push!(types, widen_type(args[k].type))
+        end
+        inst.block.body[inst.ssa_idx] = (; type = _tuple_type(types))
+        return nothing
+    end
+    return sci
 end
 
 """

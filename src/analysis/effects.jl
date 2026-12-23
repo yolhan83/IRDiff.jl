@@ -84,6 +84,12 @@ function _collect_call_effects!(
             isempty(hidden) || (out.mutated_args[inst.ssa_idx] = hidden)
             continue
         end
+        # The code that contains it is refused, provided that the call which leads to it is known to write something
+        if _is_atomic_update(stmt) && any(
+            a -> _carries_derivative(_orig_type(a, arg_types, ssa_types)), args[2:end])
+            out.mutated_args[inst.ssa_idx] = args[1:1]
+            continue
+        end
         (f.f === nothing || f.f isa Core.Builtin || f.f isa Core.IntrinsicFunction ||
          _has_known_targets(f) ||
          f.f isa Core.OpaqueClosure || is_inactive_call(stmt) || _is_alias_call(f, args) ||

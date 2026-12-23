@@ -57,7 +57,9 @@ end
 
 function _may_lose(s::_LossSearch, id::Int, @nospecialize(stmt::Statement))::Bool
     T = _type_of_result(s, id)
-    (_is_unknown_foreign_call(stmt) || _is_llvmcall(stmt)) && return true
+    (_is_unknown_foreign_call(stmt) || _is_llvmcall(stmt) || _is_atomic_update(stmt) ||
+     _makes_task(stmt)) &&
+        return true
     s.reverse &&
         (_is_pointer_access(stmt) ||
          _is_pointer_passing_call(stmt, s.arg_types, s.ssa_types) ||
@@ -115,6 +117,16 @@ function _loss_message(
         _map_types(
             a -> _orig_type(s, a).type, filter(a -> _is_active(s, a), args))
     end
+    if _is_atomic_update(stmt)
+        args = _extract_call(stmt).args
+        number = any(a -> _carries_derivative(_orig_type(s, a)), args[2:end])
+        return number && any(a -> _is_active(s, a), args) ?
+               "an atomic update (`$(_extract_call(stmt).fn.f)`)" : nothing
+    end
+    if _makes_task(stmt)
+        return any(a -> _is_active(s, a), _operands(stmt.args)) ?
+               "a task (`Threads.@spawn`, `@async`)" : nothing
+    end
     llvm = _is_llvmcall(stmt)
     if llvm || stmt.head === :foreigncall
         active = active_types(_operands(stmt.args[(llvm ? 5 : 6):end]))
@@ -153,6 +165,18 @@ end
 function _is_llvmcall(@nospecialize(stmt::Statement))
     _extract_call(stmt).fn.f === Core.Intrinsics.llvmcall
 end
+# `atomic_add!`, `@atomic a.v += x`, `@atomicswap`, `@atomicreplace`... of a field or an element
+function _is_atomic_update(@nospecialize(stmt::Statement))
+    f = _extract_call(stmt).fn
+    return f in _ATOMIC_WRITES && !(f in _GLOBAL_WRITES)
+end
+# Julia 1.14 makes a task with a builtin, 1.13 with a foreign call
+function _makes_task(@nospecialize(stmt::Statement))
+    isdefined(Core, :_task) && _extract_call(stmt).fn.f === getfield(Core, :_task) &&
+        return true
+    return stmt isa Expr && stmt.head === :foreigncall &&
+           _foreigncall_name(stmt) === :jl_new_task
+end
 function _is_pointer_access(@nospecialize(stmt::Statement))
     f = _extract_call(stmt).fn
     return f.f === Core.Intrinsics.pointerref || f.f === Core.Intrinsics.pointerset
@@ -185,6 +209,12 @@ function _hides_activity(T::TypeRef)::Bool
     return isstructtype(T.type) && any(_hides_activity, _field_types(T.type))
 end
 function _hidden_message(T::TypeRef)
+    T.type <: Channel &&
+        return "a `Channel` used with the differentiated arguments, as in a \
+`Threads.@threads :greedy` loop. `:dynamic` and `:static` loops are supported"
+    T.type <: Base.AbstractLock &&
+        return "a `$(T.type)` used with the differentiated arguments: the derivative \
+depends on the order in which the tasks take the lock, which is not recorded"
     "a value of type `$(T.type)` that depends on the differentiated arguments: reverse mode \
 finds the numbers of a value from its type, and this one is abstract or has fields of an abstract type"
 end

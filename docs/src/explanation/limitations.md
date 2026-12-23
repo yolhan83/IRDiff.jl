@@ -18,7 +18,12 @@ IRDiff aims at a right derivative or an error. This page lists what throws, then
 | Construct | Reverse | Forward | Instead |
 | :--- | :--- | :--- | :--- |
 | `try`/`catch`/`finally` | error | error | a branch, or a rule |
-| Tasks, `Threads.@spawn`, `Threads.@threads` | error | error | parallelize around the differentiation |
+| `Threads.@threads` | yes. The reverse pass is parallel too when the captured arrays are used by their indices (`x[i]`, `x[a:b]`), and runs the tasks one after the other otherwise: views, buffers by `threadid()`, light loops over large arrays, second order | yes | see [Multithreading](@ref) |
+| `Threads.@threads` loop with a lock, or that waits for another task | error | yes for a `SpinLock` | `AutoIRDiffForward()`, or one element of an array for each group of iterations |
+| `Threads.@threads :greedy` | error | yes | `:dynamic` or `:static` |
+| `Threads.@threads` loop that assigns a variable of the function (`s += x[i]`) | error | error | one element of an array for each group of iterations |
+| `Threads.@spawn`, other tasks | error | error | parallelize around the differentiation |
+| `Threads.Atomic`, `@atomic` update of an active value | error | error | one element of an array for each group of iterations |
 | `ccall` and `llvmcall` on active values, LAPACK without rule (`schur`, `qr` with pivots) | error | error | a rule |
 | `qr` of a matrix with more columns than rows, last columns of its square `Q` | error | error | `Matrix(F.Q)` |
 | Number rebuilt from its bits (`reinterpret`) | error | error | a rule |

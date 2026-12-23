@@ -19,6 +19,9 @@ function _capture_forward(tt::TypeRef, config::IRDiffConfig, world::UInt)
          FuncRef(_params(F.type)[1]) :
          FuncRef(nothing))
     argt = TypeRef(Tuple{_raw_types(_params_from(tt.type, 2))...})
+    # Differentiated by `_forward_threads!`, not from its code, which starts tasks
+    f.f === Threads.threading_run &&
+        return _single_call_sci(f, tt, TypeRef(Nothing)), nothing, TypeRef(Nothing)
     if f.f isa Core.Builtin ||
        (f.f !== nothing && resolve_forward_rule(f, argt.type, config, world) !== :recurse)
         if !(f.f isa Core.Builtin)
@@ -162,7 +165,8 @@ function _fwd_cache_key(tt::TypeRef, world::UInt)
     end
     f = F.type isa DataType && isdefined(F.type, :instance) ? FuncRef(F.type.instance) :
         FuncRef(nothing)
-    f.f isa Core.Builtin && return tt.type
+    # Julia has a single method instance of `threading_run`, whatever the type of the loop
+    (f.f isa Core.Builtin || f.f === Threads.threading_run) && return tt.type
     try
         return resolve_method_instance(tt.type, world)
     catch

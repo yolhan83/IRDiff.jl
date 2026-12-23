@@ -462,6 +462,9 @@ Base.@constprop :none function _forward_function!(c::_FwdCall)
         c = _with_callee(c, fn, Operand(fn.f), Operand(fn.f), c.df, rest)
     end
     c = _without_wrapper!(c)
+    c.fn.f === Threads.threading_run && Base.isdispatchelem(c.types[1].type) &&
+        return _forward_threads!(c)
+    c.fn.f in (_record_tasks!, _replay_tasks!) && return _forward_tasks!(c)
     FT = c.F
     FT.type isa DataType && FT.type <: Core.OpaqueClosure &&
         return _forward_opaque!(c, precision)

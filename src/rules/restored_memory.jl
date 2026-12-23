@@ -48,6 +48,12 @@ end
     return Pair{typeof(ref),Union{Nothing,Some{T}}}(ref, old)
 end
 
+# Only the entry written: the others may belong to other tasks
+@inline function _save_entry(x::Array, index::Vararg{Int,N}) where {N}
+    checkbounds(x, index...)
+    return _save_element(Core.memoryrefnew(x.ref, LinearIndices(x)[index...], false))
+end
+
 # `push!` leaves the other elements alone
 _save_length(x::Vector) = x => length(x)
 

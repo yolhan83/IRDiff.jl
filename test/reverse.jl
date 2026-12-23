@@ -310,12 +310,79 @@ const STATIC_ARRAYS = [
 
 const SVEC = SVector(0.3, 1.2)
 
+# The inner loop does not run as many times as the outer one: the number of its iterations is recorded
+function while_in_for(x)
+    s = zero(eltype(x))
+    for i in eachindex(x)
+        z = x[i]
+        while z < 3
+            z = z * z + 1
+        end
+        s += z
+    end
+    return s
+end
+function newton_in_for(x)
+    y = similar(x)
+    for i in eachindex(x)
+        a = 2 + x[i]
+        z = one(a)
+        while abs(z^2 - a) > 1e-12
+            z = (z + a / z) / 2
+        end
+        y[i] = z
+    end
+    return sum(y)
+end
+function while_in_while(x)
+    s = zero(eltype(x))
+    i = 1
+    while i <= length(x)
+        z, j = x[i], 0
+        while z < 3
+            z = z * z + 1
+            j += 1
+        end
+        i += 1 + j % 2
+        s += z * j
+    end
+    return s
+end
+function while_with_mutation(x)
+    y = copy(x)
+    for i in eachindex(x)
+        k = i
+        while k < 3 * length(x)
+            y[mod1(k, length(x))] *= x[i]
+            k += 2
+        end
+    end
+    return sum(y)
+end
+function while_in_two_loops(x)
+    s = zero(eltype(x))
+    for i in eachindex(x), j in 1:2
+        z = x[i] * j
+        while z < 3
+            z = z + 1 / z
+        end
+        s += z * x[j]
+    end
+    return s
+end
+const NESTED_WHILE = [
+    "in a counted loop" => while_in_for, "Newton iteration" => newton_in_for,
+    "in another `while`" => while_in_while, "with a mutation" => while_with_mutation,
+    "in two counted loops" => while_in_two_loops
+]
+
 @testset "Reverse mode against ForwardDiff" begin
     @testset "$group" for (group, cases) in (
         "Loops" => LOOPS, "Broadcasts" => BROADCASTS, "Closures" => CLOSURES,
         "Calls" => CALLS, "Arrays" => ARRAYS,
         "Calls that modify their arguments" => MUTATING_CALLS, "Nested arrays" => NESTED_ARRAYS,
-        "Numbers" => NUMBERS, "Static arrays" => STATIC_ARRAYS)
+        "Numbers" => NUMBERS, "Static arrays" => STATIC_ARRAYS,
+        "Nested `while`" => NESTED_WHILE)
         @testset "$name" for (name, f) in cases
             @test DI.gradient(f, AutoIRDiff(), x0) ≈ ForwardDiff.gradient(f, x0)
         end

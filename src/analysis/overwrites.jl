@@ -284,8 +284,7 @@ function _overwrites(sci::StructuredIRCode, acts::_Activities, recorded::Set{Int
     # roots through views and nested calls, leaving local scratch arrays alone.
     if restore_inputs
         for m in t.muts, r in m.roots
-            if _is_arg_key(r) &&
-               widen_type(TypeRef(sci.argtypes[r.id])).type <: AbstractArray{<:Number}
+            if _is_arg_key(r)
                 push!(statements, m.idx)
                 push!(restore_calls, m.idx)
             end

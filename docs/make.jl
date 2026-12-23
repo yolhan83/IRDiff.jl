@@ -18,6 +18,7 @@ makedocs(;
         "Tutorials" => [
             "Getting started" => "tutorials/getting_started.md",
             "Second order and sparsity" => "tutorials/second_order_sparse.md",
+            "Multithreading" => "tutorials/multithreading.md",
             "Rules" => "tutorials/rules.md",
             "Standalone binaries (juliac)" => "tutorials/juliac.md"
         ],

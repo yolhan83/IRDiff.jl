@@ -111,6 +111,28 @@ function list(x)
     return a === nothing ? 0.0 : a.value * b.value
 end
 
+# A function that uses again, at each call, a buffer kept in another object: its reverse reads this buffer
+@noinline function through_buffer!(w, x, y, i)
+    b = w[1]
+    b[1] = x[i]
+    b[2] = x[1]
+    y[i] = sum(abs2, b)
+    return nothing
+end
+@noinline function broadcast_buffer!(w, x, y, i)
+    b = w[1]
+    b .= x[i] .* x
+    y[i] = sum(b .* b)
+    return nothing
+end
+function with_buffer(call!::F, w, x) where {F}
+    y = zeros(length(x))
+    for i in eachindex(x)
+        call!(w, x, y, i)
+    end
+    return sum(y)
+end
+
 @testset "No silent loss of a derivative" begin
     @testset "Foreign calls: $f" for f in (foreign_number, foreign_pointer,
         foreign_shifted_pointer, foreign_array, llvm_array, bits)
@@ -164,6 +186,12 @@ end
         @test d.a == [1, 2] && d.b == [4, 5]
         accumulate_tangent!(d, IRDiff.ChainRulesCore.Tangent{typeof(d)}(; b = [1.0, 1.0]))
         @test d.a == [1, 2] && d.b == [5, 6]
+    end
+    @testset "Buffer inside another object, used by each call" begin
+        for b in (REV, FWD), w in (() -> [zeros(3)], () -> (zeros(3),))
+            @test check(x -> with_buffer(through_buffer!, w(), x), b)
+            @test check(x -> with_buffer(broadcast_buffer!, w(), x), b)
+        end
     end
     @testset "Functions and arguments known when the program runs" begin
         for f in HIDDEN

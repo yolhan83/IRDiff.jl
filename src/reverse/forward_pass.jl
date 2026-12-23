@@ -514,10 +514,16 @@ function _augment_general!(s::_FwdStmt, call::CallParts)
     types = _call_types(s, args)
     mutates = s.idx in ctx.analysis.mutating_calls
     any(a -> _orig_activity(s, a) != ACT_CONST, args) && _check_nested_reverse(types)
-    _check_result_type(ctx, fn, args, s.typ, s.act)
+    # A loop has no result, whatever the type that Julia finds for `threading_run`
+    fn.f === _run_loop || _check_result_type(ctx, fn, args, s.typ, s.act)
     is_const = s.act == ACT_CONST && !mutates && !_is_mutating_builtin(fn) &&
                fn.f !== _push! && fn.f !== _pop! && !_is_dict_write(fn) &&
                !has_gpu_rule(fn, types)
+    fn.f === Threads.threading_run && _throw_unknown_loop(types)
+    if fn.f === _run_loop && (mutates || s.act != ACT_CONST)
+        _augment_threads!(s, call)
+        return nothing
+    end
     kind = is_const ? :const : _safe_resolve_call_rule(fn, types, ctx.config)
 
     recorded = false

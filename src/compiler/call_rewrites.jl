@@ -352,7 +352,8 @@ end
 const _REWRITTEN = (_mapslices_body, Core._apply_iterate, \, /, LinearAlgebra.ldiv!,
     LinearAlgebra.rdiv!, +, *, vcat, hcat, hvcat, Base.getproperty, inv,
     LinearAlgebra.logdet, LinearAlgebra.cholesky, LinearAlgebra.lu,
-    Base.Broadcast.materialize!, Base.mapreduce, sizehint!, push!, pop!)
+    Base.Broadcast.materialize!, Base.mapreduce, sizehint!, push!, pop!,
+    Threads.threading_run)
 
 function _rewritten(::typeof(_mapslices_body), c::_CallSite)
     _rewrite_mapslices(

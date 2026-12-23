@@ -138,6 +138,12 @@ const OTHER_PROGRAMS = [
         "h!(y, x) = (y .= x .^ 2 .* x[1]; nothing)\n" *
         "const P = static_prep(prepare_pushforward_inplace(h!, zeros(2), [1.0, 2.0]))",
         "show_all(value_and_pushforward(P, h!, zeros(2), x, [1.0, 0.5]))"),
+    "threads" => (
+        "function h(x); a = x[1]^2; y = similar(x); Threads.@threads for i in eachindex(x); " *
+        "y[i] = a * x[i]^3 * x[2]; end; sum(y); end\n$GRADIENT\n$HVP\n" *
+        "const F = static_prep(prepare_pushforward(h, [1.0, 2.0]))",
+        "show_all(value_and_gradient(P, h, x)); $HVP_BODY; " *
+        "show_all(value_and_pushforward(F, h, x, [1.0, 0.5]))"),
     "float32" => (
         "h(x) = sum(sin.(x) .* x)\nconst P = static_prep(prepare_gradient(h, Float32[1, 2]))",
         "show_all(value_and_gradient(P, h, Float32.(x)))"),

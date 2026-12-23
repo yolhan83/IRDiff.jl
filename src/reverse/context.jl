@@ -48,6 +48,7 @@ struct DiffContext
     loop_slots::Dict{Int,Tuple{Int,Int}}         # orig LoopOp ssa_idx => (cnt_slot, tag_slot)
     rule_tape_slots::Dict{Int,TypedIndex}    # orig ssa_idx => (slot_id, tape_type)
     sub_plan_cache::Dict{Int,CompiledADPlan}      # orig ssa_idx => CompiledADPlan
+    task_order_slots::Dict{Int,Int}               # `@threads` loops: orig ssa_idx => slot_id
     # Read-only getindex rematerialization metadata
     index::_AnalysisIndex
     remat_safe_args::Set{Int}

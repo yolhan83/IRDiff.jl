@@ -258,19 +258,28 @@ function _modifies_memory(ctx::DiffContext, idx::Int, fn::FuncRef)::Bool
            idx in ctx.analysis.mutating_calls || idx in ctx.analysis.overwritten_stmts
 end
 
+# `x[i] = v`, `x[i, j] = v`
+function _writes_entry(ctx::DiffContext, call::CallParts)::Bool
+    call.fn.f === Base.setindex! || return false
+    types = _map_types(
+        a -> widen_type(_orig_type(a, ctx.arg_types, ctx.ssa_types).type), call.args)
+    return _array_entry(call, types) !== nothing
+end
+
 # Constant memory that the reverse of an earlier statement reads: its content is recorded before it is overwritten
 function _save_constants!(ctx::DiffContext, fwd_b::SCIBuilder, am::AdjointMap, idx::Int,
         @nospecialize(stmt::Statement), block::Block)
     call = _extract_call(stmt)
-    targets = Operand[]
-    for t in ctx.analysis.constant_overwrites[idx]
-        push!(targets, resolve_val(am, t))
-    end
-    save = call.fn.f === Core.memoryrefset! ? _save_element :
+    memory = ctx.analysis.constant_overwrites[idx]
+    of_entry = length(memory) == 1 && _writes_entry(ctx, call)
+    of_entry && (memory = Operand[memory; call.args[3:end]])
+    targets = Operand[resolve_val(am, t) for t in memory]
+    save = of_entry ? _save_entry :
+           call.fn.f === Core.memoryrefset! ? _save_element :
            call.fn.f === _push! ? _save_length : _save_memory
     types = _map_types(
         t -> widen_type(_orig_type(t, ctx.arg_types, ctx.ssa_types).type),
-        ctx.analysis.constant_overwrites[idx])
+        memory)
     T = TypeRef(widen_type(infer_return_type(
         FuncRef(save), Tuple{_raw_types(types)...}, ctx.world)))
     fwd_b.has_overwrites = true
@@ -534,6 +543,7 @@ function DiffContext(
         Dict{Int,Tuple{Int,Int}}(),
         Dict{Int,TypedIndex}(),
         Dict{Int,CompiledADPlan}(),
+        Dict{Int,Int}(),
         index,
         remat_safe_args,
         Dict{Int,_RematGetfield}(),
