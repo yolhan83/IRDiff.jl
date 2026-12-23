@@ -1,4 +1,5 @@
 # julia --threads=1 --project=benchmark benchmark/compare.jl results.csv [operation ...]
+# julia --threads=4 --project=benchmark benchmark/compare.jl threads.csv Threads
 using BenchmarkTools, LinearAlgebra, IRDiff
 import DifferentiationInterface as DI
 import Enzyme, ForwardDiff, Mooncake
@@ -101,7 +102,16 @@ function compare(io, op, name, f, x, ref; width = 1)
     end
 end
 
+# The loops of `Threads.@threads`: gradients and JVPs, with several Julia threads
+function run_threads(io)
+    Threads.nthreads() > 1 || error("Start Julia with several threads")
+    for op in ("Gradient", "JVP"), (name, f, g, sizes) in W.THREADS, n in sizes
+        x = W.input(n)
+        compare(io, op, name, f, x, op == "Gradient" ? g(x) : (dot(g(x), W.direction(n)),))
+    end
+end
 function run_group(io, op)
+    op == "Threads" && return run_threads(io)
     if op == "Derivative"
         for (name, f, g) in (("Elementary", W.elementary, W.elementary_grad),
             ("Newton sqrt", W.newton, W.newton_grad))
@@ -167,7 +177,8 @@ function main(args)
     BLAS.set_num_threads(1)
     isempty(args) && error("Pass an output CSV path and optionally operation names")
     groups = isempty(args[2:end]) ? OPERATIONS : args[2:end]
-    all(in(OPERATIONS), groups) || error("Expected one of $OPERATIONS")
+    all(in((OPERATIONS..., "Threads")), groups) ||
+        error("Expected one of $OPERATIONS, or Threads")
     @show VERSION Sys.ARCH Sys.CPU_NAME Threads.nthreads() BLAS.get_config() SECONDS
     for m in (IRDiff, DI, Enzyme, Mooncake, ForwardDiff, BenchmarkTools)
         println(m, " ", pkgversion(m))

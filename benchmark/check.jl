@@ -6,7 +6,7 @@ BLAS.set_num_threads(1)
 
 @testset "Benchmark references" begin
     h = 1e-5
-    for (name, f, g, sizes) in W.LOSSES
+    for (name, f, g, sizes) in [W.LOSSES; W.THREADS]
         @testset "$name" begin
             n = first(sizes)
             x = W.input(n)

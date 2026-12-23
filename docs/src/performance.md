@@ -26,10 +26,10 @@ Small differences can change between runs. Compare rows with the same operation,
 
 ## Coverage
 
-The published CSV covers every operation and workload below: 135 cases and 514 comparisons.
-507 have a timing and 7 raised an exception: Enzyme on the JVP of the dense solve and on the
+The published CSV covers every operation and workload below: 171 cases and 640 comparisons.
+615 have a timing and 25 raised an exception: Enzyme on the JVP of the dense solve and on the
 second order of the tanh network, Mooncake on the second order of the logistic regression and
-of the tanh network.
+of the tanh network, and on the gradient of the 18 cases with `Threads.@threads`.
 
 [Earlier JLArray results](https://github.com/yolhan83/IRDiff.jl/blob/5734e13/docs/src/index.md#benchmarks)
 use a different protocol.
@@ -61,6 +61,7 @@ an IRDiff reverse gradient with ForwardDiff.
 | Mutation and indexing | A buffer written twice, a strided view and an in-place map of each input to its product with its sine |
 | Time and space | A recurrent state driven by a sequence, a three-point diffusion stencil with fixed endpoints and its squared norm |
 | Linear algebra | A 64 × 64 linear solve with an active right-hand side and the squared Frobenius norm of a 64 × 64 Gram matrix |
+| Threads | `Threads.@threads` loops: an element-wise map, two maps in place, one entry read by all the tasks, a diffusion step, 20 diffusion steps, a reduction by groups of iterations, the same with views, a dense 512 × 512 layer, all pairs of 512 points and a Newton iteration per element |
 | Statistical models | Logistic loss with 256 observations and 64 weights, softmax, a dense 64 → 128 layer and a dense 64 → 128 → 16 network with tanh activation |
 
 ## Measurement protocol
@@ -68,7 +69,9 @@ an IRDiff reverse gradient with ForwardDiff.
 Measurements from 22 December 2026 use IRDiff at `2e89780`, DifferentiationInterface 0.7.22, Enzyme 0.13.224,
 Mooncake 0.5.75, ForwardDiff 1.5.1 and BenchmarkTools 1.8.0 with Julia 1.13.5 on Apple M1 (aarch64), with one Julia thread and one
 OpenBLAS thread. The Jacobian rows were measured again for every backend on 23 December 2026 with IRDiff at `622a63e`,
-in the same environment. Inputs and directions come from fixed seeds. Each implementation uses
+in the same environment. The *Threads* rows were measured on the same day and the same machine for every backend, with
+four Julia threads and the version of IRDiff that added them: the primal also uses the four threads, so do not compare these
+rows with the others. Inputs and directions come from fixed seeds. Each implementation uses
 a separate copy. Preparation, compilation, two numerical checks and BenchmarkTools tuning
 happen outside the timed samples. The measurement budget is 0.35 seconds per trial with
 up to 10,000 samples.

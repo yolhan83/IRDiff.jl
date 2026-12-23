@@ -2,6 +2,7 @@ module Workloads
 
 using LinearAlgebra
 using Random
+using Base.Threads: @threads, nthreads
 
 function loop(x)
     s = zero(eltype(x))
@@ -160,6 +161,142 @@ function network_grad(x)
     return 2 .* (HIDDEN' * ((1 .- h .^ 2) .* (READOUT' * (READOUT * h))))
 end
 
+# Loops of `Threads.@threads`, with a different use of the captured arrays in each
+function threads_map(x)
+    y = similar(x)
+    @threads for i in eachindex(x)
+        y[i] = sin(x[i]) * exp(x[i])
+    end
+    return sum(y)
+end
+threads_map_grad(x) = (cos.(x) .+ sin.(x)) .* exp.(x)
+
+function threads_inplace(x)
+    y = copy(x)
+    @threads for i in eachindex(x)
+        y[i] = y[i] * x[i]
+    end
+    @threads for i in eachindex(x)
+        y[i] = y[i] * sin(x[i])
+    end
+    return sum(y)
+end
+threads_inplace_grad(x) = 2 .* x .* sin.(x) .+ x .^ 2 .* cos.(x)
+
+# All the tasks read `x[1]`
+function threads_shared(x)
+    y = similar(x)
+    @threads for i in eachindex(x)
+        y[i] = sin(x[i]) * x[1]
+    end
+    return sum(y)
+end
+function threads_shared_grad(x)
+    g = cos.(x) .* x[1]
+    g[1] += sum(sin, x)
+    return g
+end
+
+# Neighboring tasks read the same elements
+function threads_step!(y, x)
+    y[1], y[end] = x[1], x[end]
+    @threads for i in 2:(length(x) - 1)
+        y[i] = (x[i - 1] + 2 * x[i] + x[i + 1]) / 4
+    end
+    return nothing
+end
+function threads_diffusion(x)
+    y = similar(x)
+    threads_step!(y, x)
+    return sum(abs2, y)
+end
+function threads_time_steps(x)
+    u, v = copy(x), similar(x)
+    for _ in 1:10
+        threads_step!(v, u)
+        threads_step!(u, v)
+    end
+    return sum(abs2, u)
+end
+function threads_time_steps_grad(x)
+    u = x
+    for _ in 1:20
+        u = diffusion(u)
+    end
+    g = 2 .* u
+    for _ in 1:20
+        g = diffusion_vjp(u, g)
+    end
+    return g
+end
+
+# One element per group of iterations
+groups(x) = collect(Iterators.partition(1:length(x), cld(length(x), nthreads())))
+function threads_reduction(x)
+    parts = groups(x)
+    r = zeros(eltype(x), length(parts))
+    @threads for k in eachindex(parts)
+        s = zero(eltype(x))
+        for i in parts[k]
+            s += sin(x[i]) * exp(x[i])
+        end
+        r[k] = s
+    end
+    return sum(r)
+end
+function threads_views(x)
+    parts = groups(x)
+    r = zeros(eltype(x), length(parts))
+    @threads for k in eachindex(parts)
+        r[k] = sum(abs2, view(x, parts[k]))
+    end
+    return sum(r)
+end
+
+const TALL = randn(Xoshiro(47), 512, 512) ./ 16
+function threads_matvec(x)
+    y = zeros(eltype(x), size(TALL, 2))
+    @threads for i in eachindex(y)
+        s = zero(eltype(x))
+        for j in eachindex(x)
+            s += TALL[j, i] * x[j]
+        end
+        y[i] = tanh(s)
+    end
+    return sum(abs2, y)
+end
+function threads_matvec_grad(x)
+    y = tanh.(TALL' * x)
+    return TALL * (2 .* y .* (1 .- y .^ 2))
+end
+
+function threads_pairs(x)
+    e = similar(x)
+    @threads for i in eachindex(x)
+        s = zero(eltype(x))
+        for j in eachindex(x)
+            s += exp(-(x[i] - x[j])^2)
+        end
+        e[i] = s
+    end
+    return sum(e)
+end
+threads_pairs_grad(x) = [sum(b -> -4 * (a - b) * exp(-(a - b)^2), x) for a in x]
+
+function threads_newton(x)
+    y = similar(x)
+    @threads for i in eachindex(x)
+        a = 2 + x[i]
+        z = one(a)
+        while abs(z^2 - a) > 1e-12
+            z = (z + a / z) / 2
+        end
+        y[i] = z
+    end
+    return sum(y)
+end
+threads_newton_grad(x) = inv.(2 .* sqrt.(2 .+ x))
+
 # The sizes are part of the workload. Keep them independent of backend order.
 input(n, T = Float64) = T.(rand(Xoshiro(1000 + n), n) .* 2 .- 1)
 direction(n, i = 1, T = Float64) = T.(randn(Xoshiro(2000 + i), n))
@@ -176,6 +313,18 @@ const LOSSES = [
     ("Gram matrix", gram, gram_grad, (4096,)),
     ("Strided view", strided, strided_grad, (128, 1024, 16384)),
     ("Tanh network", network, network_grad, (64,))
+]
+const THREADS = [
+    ("Threads map", threads_map, threads_map_grad, (16384, 262144)),
+    ("Threads in place", threads_inplace, threads_inplace_grad, (16384, 262144)),
+    ("Threads shared read", threads_shared, threads_shared_grad, (16384, 262144)),
+    ("Threads diffusion", threads_diffusion, diffusion_grad, (16384, 262144)),
+    ("Threads time steps", threads_time_steps, threads_time_steps_grad, (16384, 262144)),
+    ("Threads reduction", threads_reduction, threads_map_grad, (16384, 262144)),
+    ("Threads views", threads_views, x -> 2 .* x, (16384, 262144)),
+    ("Threads dense layer", threads_matvec, threads_matvec_grad, (512,)),
+    ("Threads pairs", threads_pairs, threads_pairs_grad, (512,)),
+    ("Threads Newton sqrt", threads_newton, threads_newton_grad, (16384, 262144))
 ]
 # Maps from a vector to a vector, with their vector-Jacobian product
 const MAPS = [

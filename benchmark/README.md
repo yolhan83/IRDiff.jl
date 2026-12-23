@@ -14,6 +14,12 @@ The last command overwrites its output file. For a shorter run, pass one or more
 julia --threads=1 --project=benchmark benchmark/compare.jl quick.csv Gradient "Batched JVP"
 ```
 
+The `Threads.@threads` loops are measured apart, with several Julia threads. Their rows go at the end of the same table.
+
+```sh
+julia --threads=4 --project=benchmark benchmark/compare.jl threads.csv Threads
+```
+
 Other operations are `VJP`, `Batched VJP`, `In-place VJP`, `JVP`, `In-place JVP`, `Jacobian`, `HVP`, `Hessian` and `Derivative`.
 Set `BENCH_SECONDS` to change the default 0.35 seconds per trial. Compilation can take several minutes.
 Run on an idle machine when collecting numbers for publication. Keep the printed package versions with the results.
@@ -28,6 +34,7 @@ measurement fields empty. Inspect all statuses before replacing the published CS
 ```sh
 awk -F, 'NR > 1 && $NF != "ok"' results.csv
 cp results.csv docs/src/assets/performance.csv
+tail -n +2 threads.csv >> docs/src/assets/performance.csv
 julia --project=docs -e 'using Pkg; Pkg.instantiate()'
 julia --project=docs docs/make.jl
 ```

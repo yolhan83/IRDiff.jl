@@ -513,3 +513,129 @@ Derivative,Newton sqrt,1,Float64,1,IRDiff,2.167,7.0,6.458,0,0,10000,1000,ok
 Derivative,Newton sqrt,1,Float64,1,Enzyme,2.167,4.042,3.708,0,0,10000,1000,ok
 Derivative,Newton sqrt,1,Float64,1,Mooncake,2.167,60.36879432624114,49.39209726443769,80,4,5770,987,ok
 Derivative,Newton sqrt,1,Float64,1,ForwardDiff,2.167,5.125,4.708,0,0,10000,1000,ok
+Gradient,Threads map,16384,Float64,1,IRDiff,38667.0,137833.0,121292.0,134704,56,2439,1,ok
+Gradient,Threads map,16384,Float64,1,Enzyme,38667.0,213520.5,173083.0,792160,74,1560,1,ok
+Gradient,Threads map,16384,Float64,1,Mooncake,38667.0,,,,,,,MooncakeRuleCompilationError
+Gradient,Threads map,262144,Float64,1,IRDiff,448875.0,1.4170835e6,1.356125e6,2100784,56,242,1,ok
+Gradient,Threads map,262144,Float64,1,Enzyme,448875.0,2.472208e6,2.442292e6,12588640,74,134,1,ok
+Gradient,Threads map,262144,Float64,1,Mooncake,448875.0,,,,,,,MooncakeRuleCompilationError
+Gradient,Threads in place,16384,Float64,1,IRDiff,41458.0,140167.0,124417.0,138272,109,2423,1,ok
+Gradient,Threads in place,16384,Float64,1,Enzyme,41458.0,292542.0,271833.0,1322112,142,1122,1,ok
+Gradient,Threads in place,16384,Float64,1,Mooncake,41458.0,,,,,,,MooncakeRuleCompilationError
+Gradient,Threads in place,262144,Float64,1,IRDiff,387312.0,1.25275e6,1.129666e6,2104352,109,268,1,ok
+Gradient,Threads in place,262144,Float64,1,Enzyme,387312.0,4.012041e6,3.791625e6,20982912,142,85,1,ok
+Gradient,Threads in place,262144,Float64,1,Mooncake,387312.0,,,,,,,MooncakeRuleCompilationError
+Gradient,Threads shared read,16384,Float64,1,IRDiff,28375.0,112042.0,103875.0,529648,88,2884,1,ok
+Gradient,Threads shared read,16384,Float64,1,Enzyme,28375.0,651167.0,619125.0,792192,74,530,1,ok
+Gradient,Threads shared read,16384,Float64,1,Mooncake,28375.0,,,,,,,MooncakeRuleCompilationError
+Gradient,Threads shared read,262144,Float64,1,IRDiff,290729.0,950875.0,918916.0,8393968,88,337,1,ok
+Gradient,Threads shared read,262144,Float64,1,Enzyme,290729.0,1.0216041e7,1.0002334e7,12588672,74,35,1,ok
+Gradient,Threads shared read,262144,Float64,1,Mooncake,290729.0,,,,,,,MooncakeRuleCompilationError
+Gradient,Threads diffusion,16384,Float64,1,IRDiff,14542.0,73167.0,55209.0,529664,88,4412,1,ok
+Gradient,Threads diffusion,16384,Float64,1,Enzyme,14542.0,109250.0,96792.0,792096,74,2925,1,ok
+Gradient,Threads diffusion,16384,Float64,1,Mooncake,14542.0,,,,,,,MooncakeRuleCompilationError
+Gradient,Threads diffusion,262144,Float64,1,IRDiff,90625.0,421270.5,374917.0,8393984,88,708,1,ok
+Gradient,Threads diffusion,262144,Float64,1,Enzyme,90625.0,1.189875e6,1.17875e6,12588576,74,267,1,ok
+Gradient,Threads diffusion,262144,Float64,1,Mooncake,90625.0,,,,,,,MooncakeRuleCompilationError
+Gradient,Threads time steps,16384,Float64,1,IRDiff,246750.0,1.058208e6,986375.0,8232832,1706,305,1,ok
+Gradient,Threads time steps,16384,Float64,1,Enzyme,246750.0,2.0137915e6,1.91075e6,11122944,1412,164,1,ok
+Gradient,Threads time steps,16384,Float64,1,Mooncake,246750.0,,,,,,,MooncakeRuleCompilationError
+Gradient,Threads time steps,262144,Float64,1,IRDiff,1.420688e6,8.110271e6,7.215834e6,130129792,1706,40,1,ok
+Gradient,Threads time steps,262144,Float64,1,Enzyme,1.420688e6,2.2630167e7,2.0359916e7,176273664,1412,15,1,ok
+Gradient,Threads time steps,262144,Float64,1,Mooncake,1.420688e6,,,,,,,MooncakeRuleCompilationError
+Gradient,Threads reduction,16384,Float64,1,IRDiff,35959.0,135625.0,118416.0,398784,90,2439,1,ok
+Gradient,Threads reduction,16384,Float64,1,Enzyme,35959.0,171000.0,158208.0,398912,78,1813,1,ok
+Gradient,Threads reduction,16384,Float64,1,Mooncake,35959.0,,,,,,,MooncakeRuleCompilationError
+Gradient,Threads reduction,262144,Float64,1,IRDiff,414729.0,1.2745835e6,1.127208e6,6297024,90,266,1,ok
+Gradient,Threads reduction,262144,Float64,1,Enzyme,414729.0,2.472709e6,2.197708e6,6297152,78,137,1,ok
+Gradient,Threads reduction,262144,Float64,1,Mooncake,414729.0,,,,,,,MooncakeRuleCompilationError
+Gradient,Threads views,16384,Float64,1,IRDiff,6650.0,13208.0,11125.0,2016,31,10000,1,ok
+Gradient,Threads views,16384,Float64,1,Enzyme,6650.0,26583.0,24750.0,8080,102,10000,1,ok
+Gradient,Threads views,16384,Float64,1,Mooncake,6650.0,,,,,,,MooncakeRuleCompilationError
+Gradient,Threads views,262144,Float64,1,IRDiff,27375.0,127458.0,118625.0,2016,31,2732,1,ok
+Gradient,Threads views,262144,Float64,1,Enzyme,27375.0,149083.0,135459.0,61840,582,2283,1,ok
+Gradient,Threads views,262144,Float64,1,Mooncake,27375.0,,,,,,,MooncakeRuleCompilationError
+Gradient,Threads dense layer,512,Float64,1,IRDiff,57292.0,87625.0,78875.0,20240,66,3984,1,ok
+Gradient,Threads dense layer,512,Float64,1,Enzyme,57292.0,890250.0,621666.0,29440,74,394,1,ok
+Gradient,Threads dense layer,512,Float64,1,Mooncake,57292.0,,,,,,,MooncakeRuleCompilationError
+Gradient,Threads pairs,512,Float64,1,IRDiff,174083.5,436937.5,401667.0,20208,65,792,1,ok
+Gradient,Threads pairs,512,Float64,1,Enzyme,174083.5,1.1961455e6,629334.0,29408,74,300,1,ok
+Gradient,Threads pairs,512,Float64,1,Mooncake,174083.5,,,,,,,MooncakeRuleCompilationError
+Gradient,Threads Newton sqrt,16384,Float64,1,IRDiff,37250.0,173167.0,155208.0,134704,56,1984,1,ok
+Gradient,Threads Newton sqrt,16384,Float64,1,Enzyme,37250.0,363875.0,348583.0,792192,74,907,1,ok
+Gradient,Threads Newton sqrt,16384,Float64,1,Mooncake,37250.0,,,,,,,MooncakeRuleCompilationError
+Gradient,Threads Newton sqrt,262144,Float64,1,IRDiff,779334.0,2.050208e6,1.94425e6,2100784,56,167,1,ok
+Gradient,Threads Newton sqrt,262144,Float64,1,Enzyme,779334.0,5.86e6,5.483375e6,12588672,74,56,1,ok
+Gradient,Threads Newton sqrt,262144,Float64,1,Mooncake,779334.0,,,,,,,MooncakeRuleCompilationError
+JVP,Threads map,16384,Float64,1,IRDiff,39667.0,54458.0,42583.0,263872,29,5993,1,ok
+JVP,Threads map,16384,Float64,1,Enzyme,39667.0,65792.0,44625.0,263840,29,4911,1,ok
+JVP,Threads map,16384,Float64,1,Mooncake,39667.0,54583.0,45792.0,265424,63,5818,1,ok
+JVP,Threads map,16384,Float64,1,ForwardDiff,39667.0,54792.0,46709.0,263744,26,5843,1,ok
+JVP,Threads map,262144,Float64,1,IRDiff,457375.0,627583.0,597333.0,4196032,29,513,1,ok
+JVP,Threads map,262144,Float64,1,Enzyme,457375.0,970479.0,617500.0,4196000,29,366,1,ok
+JVP,Threads map,262144,Float64,1,Mooncake,457375.0,711500.0,588792.0,4197584,63,471,1,ok
+JVP,Threads map,262144,Float64,1,ForwardDiff,457375.0,684375.0,644458.0,4195904,26,467,1,ok
+JVP,Threads in place,16384,Float64,1,IRDiff,41500.0,57083.0,54167.0,265472,52,5677,1,ok
+JVP,Threads in place,16384,Float64,1,Enzyme,41500.0,61333.0,55833.0,265408,52,5090,1,ok
+JVP,Threads in place,16384,Float64,1,Mooncake,41500.0,59959.0,49000.0,268496,116,5413,1,ok
+JVP,Threads in place,16384,Float64,1,ForwardDiff,41500.0,67750.0,57041.0,265280,49,4844,1,ok
+JVP,Threads in place,262144,Float64,1,IRDiff,396167.0,622958.0,573750.0,4197632,52,516,1,ok
+JVP,Threads in place,262144,Float64,1,Enzyme,396167.0,724729.5,589459.0,4197568,52,436,1,ok
+JVP,Threads in place,262144,Float64,1,Mooncake,396167.0,720833.0,579666.0,4200656,116,453,1,ok
+JVP,Threads in place,262144,Float64,1,ForwardDiff,396167.0,651417.0,596375.0,4197440,49,481,1,ok
+JVP,Threads shared read,16384,Float64,1,IRDiff,29542.0,41458.0,33583.0,263872,29,7071,1,ok
+JVP,Threads shared read,16384,Float64,1,Enzyme,29542.0,52416.0,40375.0,263840,29,5770,1,ok
+JVP,Threads shared read,16384,Float64,1,Mooncake,29542.0,42542.0,34667.0,265424,63,7376,1,ok
+JVP,Threads shared read,16384,Float64,1,ForwardDiff,29542.0,43958.0,35709.0,263744,26,6636,1,ok
+JVP,Threads shared read,262144,Float64,1,IRDiff,304666.0,478000.0,440083.0,4196032,29,637,1,ok
+JVP,Threads shared read,262144,Float64,1,Enzyme,304666.0,487895.5,445667.0,4196000,29,624,1,ok
+JVP,Threads shared read,262144,Float64,1,Mooncake,304666.0,467583.0,439250.0,4197584,63,663,1,ok
+JVP,Threads shared read,262144,Float64,1,ForwardDiff,304666.0,533292.0,494584.0,4195904,26,576,1,ok
+JVP,Threads diffusion,16384,Float64,1,IRDiff,14625.0,22792.0,17959.0,263888,29,10000,1,ok
+JVP,Threads diffusion,16384,Float64,1,Enzyme,14625.0,21083.0,14334.0,263856,29,10000,1,ok
+JVP,Threads diffusion,16384,Float64,1,Mooncake,14625.0,25916.0,19833.0,265440,63,10000,1,ok
+JVP,Threads diffusion,16384,Float64,1,ForwardDiff,14625.0,19833.0,18125.0,263760,26,10000,1,ok
+JVP,Threads diffusion,262144,Float64,1,IRDiff,90750.0,165833.0,150292.0,4196048,29,1555,1,ok
+JVP,Threads diffusion,262144,Float64,1,Enzyme,90750.0,140958.0,125333.0,4196016,29,1884,1,ok
+JVP,Threads diffusion,262144,Float64,1,Mooncake,90750.0,182209.0,164833.0,4197600,63,1508,1,ok
+JVP,Threads diffusion,262144,Float64,1,ForwardDiff,90750.0,187000.0,174208.0,4195920,26,1536,1,ok
+JVP,Threads time steps,16384,Float64,1,IRDiff,256000.0,395917.0,327416.0,556864,472,840,1,ok
+JVP,Threads time steps,16384,Float64,1,Enzyme,256000.0,306000.0,293250.0,556224,472,1046,1,ok
+JVP,Threads time steps,16384,Float64,1,Mooncake,256000.0,487792.0,397333.0,586384,1076,688,1,ok
+JVP,Threads time steps,16384,Float64,1,ForwardDiff,256000.0,272416.0,250833.0,555456,466,1157,1,ok
+JVP,Threads time steps,262144,Float64,1,IRDiff,1.478229e6,2.439166e6,2.227416e6,8421184,472,135,1,ok
+JVP,Threads time steps,262144,Float64,1,Enzyme,1.478229e6,2.1815205e6,1.978459e6,8420544,472,146,1,ok
+JVP,Threads time steps,262144,Float64,1,Mooncake,1.478229e6,2.518875e6,2.3085e6,8450704,1076,133,1,ok
+JVP,Threads time steps,262144,Float64,1,ForwardDiff,1.478229e6,1.6263125e6,1.54475e6,8419776,466,200,1,ok
+JVP,Threads reduction,16384,Float64,1,IRDiff,37167.0,52625.0,35833.0,1936,29,6429,1,ok
+JVP,Threads reduction,16384,Float64,1,Enzyme,37167.0,68500.0,40000.0,1904,29,4936,1,ok
+JVP,Threads reduction,16384,Float64,1,Mooncake,37167.0,50542.0,38375.0,3568,65,6334,1,ok
+JVP,Threads reduction,16384,Float64,1,ForwardDiff,37167.0,51625.0,39083.0,1808,27,6242,1,ok
+JVP,Threads reduction,262144,Float64,1,IRDiff,434292.0,675124.5,528125.0,1936,29,534,1,ok
+JVP,Threads reduction,262144,Float64,1,Enzyme,434292.0,845333.5,576917.0,1904,29,412,1,ok
+JVP,Threads reduction,262144,Float64,1,Mooncake,434292.0,571229.0,529125.0,3568,65,570,1,ok
+JVP,Threads reduction,262144,Float64,1,ForwardDiff,434292.0,722167.0,585458.0,1808,27,499,1,ok
+JVP,Threads views,16384,Float64,1,IRDiff,6658.4,6691.8,6341.8,1936,29,9674,5,ok
+JVP,Threads views,16384,Float64,1,Enzyme,6658.4,6908.4,6100.0,1904,29,8838,5,ok
+JVP,Threads views,16384,Float64,1,Mooncake,6658.4,29084.0,15291.0,13296,261,10000,1,ok
+JVP,Threads views,16384,Float64,1,ForwardDiff,6658.4,10583.0,8750.0,1808,27,10000,1,ok
+JVP,Threads views,262144,Float64,1,IRDiff,19500.0,26791.0,15583.0,1936,29,10000,1,ok
+JVP,Threads views,262144,Float64,1,Enzyme,19500.0,26667.0,16250.0,1904,29,10000,1,ok
+JVP,Threads views,262144,Float64,1,Mooncake,19500.0,212917.0,182083.0,159216,3141,1564,1,ok
+JVP,Threads views,262144,Float64,1,ForwardDiff,19500.0,93375.0,76959.0,1808,27,3688,1,ok
+JVP,Threads dense layer,512,Float64,1,IRDiff,57375.0,61209.0,49292.0,9920,29,5586,1,ok
+JVP,Threads dense layer,512,Float64,1,Enzyme,57375.0,50375.0,39000.0,9888,29,6992,1,ok
+JVP,Threads dense layer,512,Float64,1,Mooncake,57375.0,56333.0,43667.0,11472,63,6081,1,ok
+JVP,Threads dense layer,512,Float64,1,ForwardDiff,57375.0,60958.0,52125.0,9792,26,5695,1,ok
+JVP,Threads pairs,512,Float64,1,IRDiff,176917.0,195209.0,170667.0,9920,29,1726,1,ok
+JVP,Threads pairs,512,Float64,1,Enzyme,176917.0,338520.5,204792.0,9888,29,1096,1,ok
+JVP,Threads pairs,512,Float64,1,Mooncake,176917.0,197895.5,173625.0,11472,63,1696,1,ok
+JVP,Threads pairs,512,Float64,1,ForwardDiff,176917.0,199584.0,168458.0,9792,26,1413,1,ok
+JVP,Threads Newton sqrt,16384,Float64,1,IRDiff,38542.0,42542.0,28792.0,263872,29,7198,1,ok
+JVP,Threads Newton sqrt,16384,Float64,1,Enzyme,38542.0,39875.0,29541.0,263840,29,7776,1,ok
+JVP,Threads Newton sqrt,16384,Float64,1,Mooncake,38542.0,78459.0,67709.0,265424,63,4071,1,ok
+JVP,Threads Newton sqrt,16384,Float64,1,ForwardDiff,38542.0,46833.0,35167.0,263744,26,6425,1,ok
+JVP,Threads Newton sqrt,262144,Float64,1,IRDiff,781583.0,866542.0,795792.0,4196032,29,369,1,ok
+JVP,Threads Newton sqrt,262144,Float64,1,Enzyme,781583.0,833521.0,751666.0,4196000,29,386,1,ok
+JVP,Threads Newton sqrt,262144,Float64,1,Mooncake,781583.0,978875.0,933000.0,4197584,63,332,1,ok
+JVP,Threads Newton sqrt,262144,Float64,1,ForwardDiff,781583.0,934667.0,897625.0,4195904,26,347,1,ok
