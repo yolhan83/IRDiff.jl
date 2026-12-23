@@ -11,6 +11,15 @@ const _PURE_INACTIVE_CALLS = let s = _functions([
     s
 end
 
+# `argmax(x)`, `argmin(A; dims = 1)`: indices, which have no derivative. `argmax(f, xs)` gives an element of `xs`.
+function _gives_places(f::FuncRef, ts::TypeList)::Bool
+    n = length(ts)
+    g = f.f === Core.kwcall && n == 3 ? ts[2] : TypeRef(Core.Typeof(f.f))
+    return (f.f === Core.kwcall ? n == 3 : n == 1) &&
+           (g.type === typeof(argmax) || g.type === typeof(argmin)) &&
+           ts[n].type isa Type && ts[n].type <: AbstractArray{<:Number}
+end
+
 """
     is_enzyme_inactive(f, argtypes)::Bool
 
@@ -25,6 +34,7 @@ function is_enzyme_inactive(f::FuncRef, argtypes::TypeRef, inlining::Bool = fals
     _among(f.f, (floor, ceil, trunc, round, sign)) && !isempty(ts) &&
         ts[1].type === BigFloat &&
         return true
+    _gives_places(f, ts) && return true
     FT = TypeRef(Core.Typeof(f.f))
     _matches_inactive(TypeRef(typeof(EnzymeRules.inactive)), FT, ts) && return true
     # inactive_noinl only applies if the call survived normal inlining.

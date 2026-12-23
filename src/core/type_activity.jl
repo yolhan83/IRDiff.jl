@@ -153,6 +153,9 @@ end
         fc == 0 && return ACT_CONST
         return _classify_struct_fields(T)
     end
+    # Its field `tol` is a setting: only the array of the factors has a derivative
+    T <: LinearAlgebra.CholeskyPivoted && Base.isconcretetype(T) &&
+        return classify_type(fieldtype(T, :factors))
     if Base.isconcretetype(T) && isstructtype(T)
         fc = fieldcount(T)
         fc == 0 && return ACT_CONST

@@ -624,6 +624,8 @@ end
 
 # `hcat(xs...)`
 function _rewritten(::typeof(Core._apply_iterate), c::_CallSite)
+    splat = _rewritten_splat(c)
+    splat === nothing || return splat
     _nargs(c) == 3 && _resolve_fn_obj(_raw(c.args[1])).f === iterate &&
         _resolve_fn_obj(_raw(c.args[2])).f === hcat || return nothing
     xs, A = c.args[3], TypeRef(_eltype(c.types[3].type))
@@ -807,7 +809,7 @@ function _looped(::typeof(Base.Broadcast.materialize), c::_CallSite)
     B.type <: Base.Broadcast.Broadcasted{Base.Broadcast.DefaultArrayStyle{1},
             Nothing,<:Any,<:Tuple{AbstractVector,AbstractVector}} &&
         _has_value_array(B) && !_type_contains_gpu(B) &&
-        return _call(_value_vector_broadcast, c)
+        return _in_result_type(c, _value_vector_broadcast)
     R = _result_type(c)
     R.type <: AbstractArray && _runs_once_with_boxes(B, TypeRef(_eltype(R.type)), c) &&
         return Expr(:call, _broadcast_once, nothing, _raw(c.args[1]))
@@ -827,11 +829,11 @@ function _looped(::typeof(Base.Broadcast.materialize), c::_CallSite)
               !(_has_only_numbers(B, c.numbers) &&
                 _has_only_numbers(_result_type(c), c.numbers))
     active && _computes_all(B) && return _full_broadcast(c)
-    in_loop && return _call(_broadcast_loop, c)
+    in_loop && return _in_result_type(c, _broadcast_loop)
     # The code of immutable arrays is differentiated, and calls the functions once
     _runs_once(B) && !_is_immutable_array_call(c.fn, TypeRef(_tuple_type(c.types))) &&
         return Expr(:call, _broadcast_once, nothing, _raw(c.args[1]))
-    return _changes_when_repeated(B) ? _call(_broadcast_loop, c) : nothing
+    return _changes_when_repeated(B) ? _in_result_type(c, _broadcast_loop) : nothing
 end
 # `sum(f, A')` by such a function: Julia follows the order of the parent, the rules that of `A'`
 function _counted_reduction_of_parent(c::_CallSite)::Union{Nothing,Expr}
@@ -884,7 +886,10 @@ end
 function _looped(::typeof(Base.map), c::_CallSite)
     n = _nargs(c)
     return n in (2, 3) &&
-           all(T -> _is_plain_array(T) || _is_struct_array(T, c.numbers), c.types[2:n]) ?
+           all(
+        T -> _is_plain_array(T) || _is_struct_array(T, c.numbers) ||
+                 _has_type(T, TypeRef(_FloatRange)),
+        c.types[2:n]) ?
            _call(_map_loop, c) : nothing
 end
 function _is_gpu_map(c::_CallSite)::Bool
@@ -1005,6 +1010,9 @@ function _rewritten_call(c::_CallSite)::Union{Nothing,Expr,Operand}
     end
     reduced = _rewritten_gpu_reduction(c)
     reduced === nothing || return reduced
+    replaced = _rewritten_base_call(c, false)
+    replaced === nothing && (replaced = _rewritten_pairwise(c))
+    replaced === nothing || return replaced
     # Families of functions, with a condition of their own
     types = _map_types(widen_type, c.types)
     new = _rewritten_dict_call(fn, args, types, _result_type(c))

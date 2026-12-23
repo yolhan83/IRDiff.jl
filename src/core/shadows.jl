@@ -12,6 +12,9 @@
 @inline make_shadow(x::AbstractGPUArray{T}) where {T} = is_inactive_type(T) ? nothing :
                                                         fill!(similar(x), zero(T))
 @inline make_shadow(x::Array{T}) where {T} = is_inactive_type(T) ? nothing : _zero_array(x)
+# A range cannot be modified: its shadow holds the cotangent of each of its elements (`base_functions.jl`)
+const _FloatRange{T<:Base.IEEEFloat} = Union{StepRangeLen{T},LinRange{T}}
+@inline make_shadow(x::_FloatRange{T}) where {T} = zeros(T, length(x))
 @inline make_shadow(x::SubArray) = view(make_shadow(parent(x)), parentindices(x)...)
 @inline make_shadow(x::Base.ReshapedArray) = reshape(make_shadow(parent(x)), size(x))
 @inline make_shadow(x::Transpose) = transpose(make_shadow(parent(x)))

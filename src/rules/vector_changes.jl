@@ -71,23 +71,38 @@ end
 
 # An empty splat returns Any[], whereas reduce(hcat, xs) requires an element.
 _splat_hcat(xs) = isempty(xs) ? Any[] : reduce(hcat, xs)
+_splat_vcat(xs) = isempty(xs) ? Any[] : reduce(vcat, xs)
+# `vcat(x...)` for numbers
+_splat_numbers(x) = isempty(x) ? Any[] : copy(x)
+# When the arrays are supposed not to be empty, which gives the result a type (`_joined_type`)
+_joined_hcat(xs) = (isempty(xs) && _throw_empty_splat("hcat"); reduce(hcat, xs))
+_joined_vcat(xs) = (isempty(xs) && _throw_empty_splat("vcat"); reduce(vcat, xs))
+_joined_row(x) = (isempty(x) && _throw_empty_splat("hcat"); reshape(copy(x), 1, :))
+_joined_numbers(x) = (isempty(x) && _throw_empty_splat("vcat"); copy(x))
+@noinline _throw_empty_splat(name) = throw(ArgumentError(
+    "IRDiff reverse mode: `$name(xs...)` of an empty `xs` gives a `Vector{Any}`, which the rest of the function cannot \
+    be differentiated with. Use `reduce($name, xs; init)`."))
+const _SplatCat = Union{typeof(_splat_hcat),typeof(_splat_vcat),typeof(_splat_numbers),
+    typeof(_joined_hcat),typeof(_joined_vcat),typeof(_joined_row),typeof(_joined_numbers)}
 function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_splat_hcat)}, ::Type,
+        ::_ER.RevConfig, f::EnzymeCore.Const{<:_SplatCat}, ::Type,
         xs::EnzymeCore.Annotation)
     # A prepared shadow fixes each block's shape. Equal total lengths
     # alone do not guarantee that the same columns belong to each block.
     if xs isa EnzymeCore.Duplicated
         axes(xs.val) == axes(xs.dval) &&
             all(i -> axes(xs.val[i]) == axes(xs.dval[i]), eachindex(xs.val)) ||
-            throw(DimensionMismatch("hcat block sizes changed; prepare the gradient again"))
+            throw(DimensionMismatch("concatenated block sizes changed; prepare the gradient again"))
     end
-    y = _splat_hcat(xs.val)
+    y = f.val(xs.val)
     dy = xs isa EnzymeCore.Duplicated ? make_shadow(y) : nothing
     return _ER.AugmentedReturn(y, dy, dy)
 end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_splat_hcat)},
+function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{<:_SplatCat},
         ::Type, dy, xs::EnzymeCore.Annotation)
-    if xs isa EnzymeCore.Duplicated
+    if xs isa EnzymeCore.Duplicated && eltype(xs.dval) <: Number
+        isempty(xs.dval) || (xs.dval .+= vec(dy))
+    elseif xs isa EnzymeCore.Duplicated
         offset = 0
         for dx in xs.dval
             n = length(dx)

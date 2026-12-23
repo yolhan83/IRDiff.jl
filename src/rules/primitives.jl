@@ -44,7 +44,7 @@ const _UNARY_PRIMITIVES = _functions([-, abs, abs2, conj, real, imag, sincos, co
 const _BINARY_PRIMITIVES = _functions([
     Core.Intrinsics.add_float, Core.Intrinsics.sub_float, Core.Intrinsics.mul_float,
     Core.Intrinsics.div_float, Core.Intrinsics.max_float, Core.Intrinsics.min_float,
-    Core.Intrinsics.copysign_float])
+    Core.Intrinsics.copysign_float, flipsign])
 const _TERNARY_PRIMITIVES = _functions([
     muladd, fma, clamp, Core.Intrinsics.fma_float, Core.Intrinsics.muladd_float])
 # Their first argument is a type
@@ -303,6 +303,9 @@ end
     dx = ifelse(signbit(x) == signbit(y), dy, -dy)
     return (dx, zero(y))
 end
+
+@inline prim_binary_rev(::typeof(flipsign), x, y, dy) = (
+    ifelse(signbit(y), -dy, dy), zero(y))
 
 # `x - n * y`, where the integer `n` does not move; compute `n` from `rem`/`mod` to avoid rounding drift
 @inline function prim_binary_rev(::typeof(rem), x, y, dy)

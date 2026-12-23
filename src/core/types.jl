@@ -221,6 +221,8 @@ struct IRDiffConfig
     boxes::TypeRef
     # Whether a forward derivative follows the rules of the reverse mode, through their pullback (`rule_functions.jl`)
     reverse_rules::Bool
+    # Whether `hcat(xs...)` is supposed to join something: without arrays it gives an `Any[]` (`base_calls.jl`)
+    nonempty_splats::Bool
 end
 
 # The configuration `c` with other values for the fields that a compilation changes
@@ -228,10 +230,11 @@ function _derived_config(c::IRDiffConfig; numbers::TypeRef = c.numbers,
         aliased::Bool = c.aliased, discard_result::Bool = c.discard_result,
         width::Int = c.width, restore_inputs::Bool = c.restore_inputs,
         ignored_rules::TypeRef = c.ignored_rules, boxes::TypeRef = c.boxes,
-        reverse_rules::Bool = c.reverse_rules)
+        reverse_rules::Bool = c.reverse_rules,
+        nonempty_splats::Bool = c.nonempty_splats)
     return IRDiffConfig(c.checkpointing, c.chainrules_fallback, c.verify_ir, c.forward,
         numbers, aliased, discard_result, width, c.enzyme_rules, c.chainrules_warn, c.boxes_warn,
-        restore_inputs, ignored_rules, boxes, reverse_rules)
+        restore_inputs, ignored_rules, boxes, reverse_rules, nonempty_splats)
 end
 _with_numbers(c::IRDiffConfig, numbers::TypeRef) = _derived_config(c; numbers)
 function _child_config(c::IRDiffConfig, aliased::Bool, restore::Bool)
@@ -258,7 +261,7 @@ function IRDiffConfig(;
 )
     IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, forward,
         TypeRef(Union{}), false, false, width, enzyme_rules, chainrules_warn, boxes_warn, false,
-        TypeRef(Union{}), TypeRef(Union{}), false)
+        TypeRef(Union{}), TypeRef(Union{}), false, false)
 end
 
 function IRDiffConfig(backend::AutoIRDiff)

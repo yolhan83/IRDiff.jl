@@ -14,6 +14,12 @@ _Fused{Tree}(fs::F) where {Tree,F<:Tuple} = _Fused{Tree,F}(fs)
 # A type kept in a tuple would lose its value
 struct _Constructor{T} end
 @inline (::_Constructor{T})(args::Vararg{Any,N}) where {T,N} = T(args...)
+# So would one given to a function, as in `floor.(Int, x)`: `T` takes the place of the first argument
+struct _WithType{T,F}
+    f::F
+end
+_WithType{T}(f::F) where {T,F} = _WithType{T,F}(f)
+@inline (w::_WithType{T})(_, args::Vararg{Any,N}) where {T,N} = w.f(T, args...)
 @inline @generated function (k::_Fused{Tree})(args::Vararg{Any,N}) where {Tree,N}
     ex(t::Int) = :(getfield(args, $t))
     ex(t::Tuple) = Expr(:call, :(getfield(fs, $(t[1]))), map(ex, Base.tail(t))...)
@@ -25,13 +31,18 @@ end
     fs, args = Any[], Any[]
     function walk(@nospecialize(B), ex)
         F = fieldtype(B, :f)
-        push!(fs, Base.isType(F) ? :(_Constructor{$(F.parameters[1])}()) : :($ex.f))
-        i, As = length(fs), fieldtype(B, :args)
+        As = fieldtype(B, :args)
+        A = fieldcount(As) == 0 ? Nothing : fieldtype(As, 1)
+        takes_type = !Base.isType(F) && A <: Base.RefValue && Base.isType(eltype(A))
+        push!(fs,
+            Base.isType(F) ? :(_Constructor{$(F.parameters[1])}()) :
+            takes_type ? :(_WithType{$(eltype(A).parameters[1])}($ex.f)) : :($ex.f))
+        i = length(fs)
         return (i,
             map(1:fieldcount(As)) do j
                 T, a = fieldtype(As, j), :($ex.args[$j])
                 T <: Base.Broadcast.Broadcasted && return walk(T, a)
-                push!(args, a)
+                push!(args, takes_type && j == 1 ? :(Ref(nothing)) : a)
                 return length(args)
             end...)
     end

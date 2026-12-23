@@ -137,6 +137,29 @@ end
     return _ScalarDual(v, oftype(v, -q * b.deriv))
 end
 
+@inline Base.flipsign(d::_ScalarDual, y::Real) = signbit(y) ? -d : d
+@inline Base.flipsign(x::Real, d::_ScalarDual) = flipsign(x, _dual_primal(d))
+for T in (:Float16, :Float32, :Float64, :Signed)
+    @eval @inline Base.flipsign(x::$T, d::_ScalarDual) = flipsign(x, _dual_primal(d))
+end
+@inline Base.flipsign(d::_ScalarDual, y::_ScalarDual) = signbit(y) ? -d : d
+@inline Base.rem2pi(d::_ScalarDual, r::RoundingMode) = _ScalarDual(
+    rem2pi(d.val, r), d.deriv)
+@inline Base.mod2pi(d::_ScalarDual) = _ScalarDual(mod2pi(d.val), d.deriv)
+@inline Base.ldexp(d::_ScalarDual, n::Integer) = _ScalarDual(
+    ldexp(d.val, n), ldexp(d.deriv, n))
+# `round(Int, x)`, `floor(Int, x)`...
+@inline Base.round(::Type{T}, d::_ScalarDual, r::RoundingMode) where {T<:Integer} = round(
+    T, d.val, r)
+# An integer number of times: its derivative is zero, here for each type of `div`, `fld` and `cld`
+for (A, B) in ((:_ScalarDual, :_ScalarDual), (:_ScalarDual, :Real), (:Real, :_ScalarDual))
+    a = A === :Real ? :a : :(a.val)
+    b = B === :Real ? :b : :(b.val)
+    @eval @inline function Base.div(a::$A, b::$B, r::RoundingMode)
+        q = div($a, $b, r)
+        return _ScalarDual(q, zero(q))
+    end
+end
 @inline Base.floor(d::_ScalarDual) = _ScalarDual(floor(d.val), zero(d.deriv))
 @inline Base.ceil(d::_ScalarDual) = _ScalarDual(ceil(d.val), zero(d.deriv))
 @inline Base.trunc(d::_ScalarDual) = _ScalarDual(trunc(d.val), zero(d.deriv))
@@ -374,6 +397,8 @@ end
         df_dx = _extract_deriv(res_re, T)
         df_dy = _extract_deriv(res_im, T)
         return Complex{T}(real(conj(dy_el) * df_dx), real(conj(dy_el) * df_dy))
+    elseif a isa Integer
+        return zero(float(a))
     elseif a isa Real
         _has_complex_dual(dy_el, args...) && _throw_nested_complex()
         P = _dual_base(args...)
@@ -391,7 +416,8 @@ end
             return convert(T, dy_el * d)
         end
     else
-        return zero(float(typeof(a)))
+        # Such as the type in `round.(Int, x)`
+        return nothing
     end
 end
 

@@ -91,6 +91,8 @@ Base.@assume_effects :foldable function _duplicated_shadow_type(T::TypeRef)::Typ
         names = _fieldnames(T.type)
         return NamedTuple{
             names,Tuple{_raw_types(_each_duplicated_shadow_type(_raw_field_types(T.type)))...}}
+    elseif T.type <: _FloatRange && Base.isconcretetype(T.type)
+        return Vector{_eltype(T.type)}
     elseif T.type <: Real || T.type <: Complex || T.type <: AbstractArray ||
            T.type <: Base.RefValue
         return T.type

@@ -208,7 +208,9 @@ end
     dx = v isa EnzymeCore.Duplicated ? pop!(v.dval) : nothing
     v.val.ref === ref || setfield!(v.val, :ref, ref)
     v isa EnzymeCore.Duplicated && _restore_shadow_memory!(v.dval, dref)
-    return (nothing, x isa EnzymeCore.Active ? dx : nothing)
+    # Nothing comes back from a vector without derivative, such as a journal
+    x isa EnzymeCore.Active || return (nothing, nothing)
+    return (nothing, dx === nothing ? zero_rgrad(typeof(x.val)) : dx)
 end
 @inline function EnzymeCore.EnzymeRules.augmented_primal(
         cfg::EnzymeCore.EnzymeRules.RevConfig, ::EnzymeCore.Const{typeof(_pop!)}, ::Type,
@@ -547,7 +549,7 @@ end
 end
 
 @inline function prim_axpy!_rev!(dy, dx, y, α, x, saved_y, ::Val{R}) where {R}
-    dα = zero(α)
+    dα = α === nothing ? nothing : zero(α)
     aliased_primal = _root_parent(x) === _root_parent(y)
     if aliased_primal && !(x isa AbstractGPUArray || y isa AbstractGPUArray)
         # Sequential reverse loop matches BLAS/Julia forward loop for any overlap direction
@@ -649,7 +651,8 @@ end
     if R && saved_B !== nothing
         copyto!(B, saved_B)
     end
-    dα = zero(α)
+    # The factor is `nothing` when the matrix has no derivative
+    dα = α === nothing ? nothing : zero(α)
     if dB !== nothing
         if !is_inactive_type(typeof(α)) && saved_B !== nothing
             dα = convert(typeof(α), LinearAlgebra.dot(saved_B, dB))

@@ -170,6 +170,9 @@ end
 function _rewritten_qr_call(
         f::FuncRef, args::Vector{Operand}, types::TypeList)::Union{Nothing,Expr}
     n = length(args)
+    # The types may still be variables when this is asked (`should_block_inlining`), and `Union{}`, the type of a value that
+    # is never made, is below all the types
+    all(T -> T.type isa Type && T.type !== Union{}, types) || return nothing
     if n == 1 && types[1].type <: _RealSymmetric
         f.f === sqrt && return Expr(:call, _matrix_sqrt, _raw(args[1]))
         f.f === eigen && return Expr(:call, _dense_eigen, _raw(args[1]))
@@ -219,9 +222,7 @@ function _rewritten_qr_call(
        _eltype(types[1].type) === _eltype(types[2].type)
         return Expr(:call, _qr_solve_copy, _raws(args)...)
     end
-    (f.f === (*) || f.f === (\)) && n == 2 &&
-        _eltype(types[1].type) === _eltype(types[2].type) ||
-        return nothing
+    (f.f === (*) || f.f === (\)) && n == 2 || return nothing
     A, B = types
     if B.type <: _RealVecOrMat
         new = f.f === (\) ? (A.type <: _RealQR ? _qr_solve : nothing) :
@@ -231,7 +232,9 @@ function _rewritten_qr_call(
     else
         new = nothing
     end
-    return new === nothing ? nothing : Expr(:call, new, _raws(args)...)
+    # Only asked for matrices: the types of other products may have no such type (`TwicePrecision`)
+    return new === nothing || _eltype(A.type) !== _eltype(B.type) ? nothing :
+           Expr(:call, new, _raws(args)...)
 end
 # Calls that must not be inlined before
 function _is_qr_call(f::FuncRef, F::TypeRef, arg_params::TypeList)::Bool

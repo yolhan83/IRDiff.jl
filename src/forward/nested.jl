@@ -78,6 +78,15 @@ function _known_call(interp::IRDiffInterpreter, @nospecialize(f), arginfo::CC.Ar
                 CC.Const(plan), Union{}, CC.EFFECTS_TOTAL, CC.MethodResultPure()))
         end
     end
+    if f === Core._apply_iterate && interp.config.nonempty_splats &&
+       length(arginfo.argtypes) == 4
+        joined = _constant_value(arginfo.argtypes[3])
+        R = joined === nothing ? TypeRef(Union{}) :
+            _joined_type(
+            FuncRef(something(joined)), TypeRef(widen_type(arginfo.argtypes[4])))
+        R.type === Union{} ||
+            return CC.Future(CC.CallMeta(R.type, Any, CC.Effects(), CC.NoCallInfo()))
+    end
     # Reverse mode over reverse mode is refused (`_check_nested_reverse`): do not infer the whole compiler first
     if !interp.config.forward && _is_reverse_preparation(f, arginfo.argtypes)
         return CC.Future(CC.CallMeta(Any, Any, CC.Effects(), CC.NoCallInfo()))

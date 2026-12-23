@@ -63,6 +63,8 @@ function _rewritten_forward_call(c::_CallSite)::Union{Nothing,Expr,Operand}
     fn, args, types = c.fn, c.args, c.types
     reduced = _rewritten_gpu_reduction(c)
     reduced === nothing || return reduced
+    replaced = _rewritten_base_call(c, true)
+    replaced === nothing || return replaced
     # Families of functions, with a condition of their own
     _is_fwd_rewritable_dict(fn, types, _result_type(c)) &&
         return _rewritten_dict_call(fn, args, types, _result_type(c))

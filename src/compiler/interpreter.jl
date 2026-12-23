@@ -369,6 +369,8 @@ function should_block_inlining(interp::IRDiffInterpreter, mi::MethodInstance)::B
     F.type isa Type && F.type <: _ForwardClosure && return true
     (forward ? _is_fwd_dict_call(f, F, args) : _is_dict_call(f, F, args)) && return true
     _is_qr_call(f, F, args) && return true
+    G = Base.isType(F.type) ? FuncRef(_params(F.type)[1]) : f
+    _base_call(G, types, forward) === :none || return true
     # Keep dense workspace allocation as one operation, including its shadow.
     !forward && f.f === similar && length(types) == 1 &&
         types[1].type <: Array{<:Base.IEEEFloat} && return true
@@ -410,7 +412,9 @@ function _is_kept_number_operation(f::FuncRef, F::TypeRef, args::TypeList, types
                 T.type <: Union{AbstractFloat,Complex{<:AbstractFloat}}, types) &&
         return true
     _is_bigfloat_call(f, F, args, def) && return true
-    (f.f === copysign || f.f === mod && all(T -> T.type === args[1].type, args)) &&
+    f.f === fma && has_primitive_rule(f, types) && return true
+    (f.f === copysign || f.f === flipsign ||
+     f.f === mod && all(T -> T.type === args[1].type, args)) &&
         any(T -> T.type <: AbstractFloat, types) && has_primitive_rule(f, types) &&
         return true
     # `rem(x, y, RoundNearest)`

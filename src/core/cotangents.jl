@@ -121,6 +121,7 @@ tangent value for hybrid struct `T`.
                 getfield(fshadow, $i), getfield(rgrad, $i), $ft))
         end
     end
+    T <: Tuple && return Expr(:tuple, exprs...)
     return :(NamedTuple{$names}($(Expr(:tuple, exprs...))))
 end
 
@@ -136,6 +137,11 @@ const _NoDerivative = Union{Nothing,AbstractZero}
 @inline _accumulate(::_NoDerivative, b) = b
 @inline _accumulate(a::_NoDerivative, ::_NoDerivative) = a
 @inline _accumulate(a::Number, b::Number) = a + b
+# The shadow of an array of `Union{Missing,Float64}` starts from missing entries
+@inline _accumulate(::Missing, b::Number) = b
+@inline _accumulate(a, ::Missing) = a
+@inline _accumulate(::Missing, ::Missing) = missing
+@inline _accumulate(a::_NoDerivative, ::Missing) = a
 @inline _accumulate(a::AbstractArray, b::AbstractArray) = a .+ b
 @inline _accumulate(a::T, b::T) where {T<:AbstractArray} = _is_value_array(T) ?
                                                            _accumulate_fields(a, b) :
@@ -181,8 +187,13 @@ end
         for i in eachindex(dst, src)
             accumulate_tangent!(dst[i], src[i])
         end
-    else
+    elseif T <: Union{Number,AbstractArray}
         dst .+= src
+    else
+        # Structs, or elements of several types
+        for i in eachindex(dst, src)
+            dst[i] = accumulate_tangent(dst[i], src[i])
+        end
     end
     return dst
 end

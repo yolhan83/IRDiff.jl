@@ -132,10 +132,10 @@ dx::Tuple{Complex{S},Vararg{Complex{S},N}}) where {B,N,S<:AbstractFloat} = Compl
 dx::Tuple{S,Vararg{S,N}}) where {B,N,S<:Real} = Complex(
     _BatchDual(real(x), dx), _BatchDual(imag(x), ntuple(_ -> zero(imag(x)), Val(B))))
 
-@inline _pair_batch_duals(::Val{B}, ::Tuple{}, ::Tuple{}) where {B} = ()
-@inline _pair_batch_duals(::Val{B}, xs::Tuple, ds::Tuple) where {B} = (
-    _pair_batch_dual(Val(B), xs[1], ds[1]),
-    _pair_batch_duals(Val(B), Base.tail(xs), Base.tail(ds))...)
+@inline @generated function _pair_batch_duals(w::Val, xs::X, ds::Tuple) where {X<:Tuple}
+    return Expr(:tuple,
+        (:(_pair_batch_dual(w, getfield(xs, $i), getfield(ds, $i))) for i in 1:fieldcount(X))...)
+end
 @inline _pair_batch_dual(::Val{B}, x, ::Nothing) where {B} = x
 @inline _pair_batch_dual(
 ::Val{B}, x::Real, dx::Tuple{S,Vararg{S,N}}) where {B,N,S<:Real} = _mkbdual(Val(B), x, dx)

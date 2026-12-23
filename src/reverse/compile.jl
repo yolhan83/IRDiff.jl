@@ -122,9 +122,9 @@ function compile_ad_plan_by_type(
         config::IRDiffConfig = IRDiffConfig();
         world::UInt = get_world_counter(),
         f::FuncRef = FuncRef(_params(tt)[1]),
-        @nospecialize(argtypes=_tuple_type(_params_from(tt, 2)))
+        @nospecialize(argtypes=_tuple_type(_params_from(tt, 2))),
+        outer_config::IRDiffConfig = config
 )::CompiledADPlan
-    outer_config = config
     discard = config.discard_result
     config = _with_discarded_result(config, false)
     config = _without_own_rule(f, TypeRef(argtypes), config, world)
@@ -229,6 +229,27 @@ function get_or_compile_plan(
     end
 end
 
+# `hcat(xs...)` may join nothing, which leaves the rest of the code without types. When this code cannot be differentiated,
+# the call is supposed to join something, and throws when it runs otherwise.
+function _compile_joined_splats(
+        tt::TypeRef, acts::Vector{ActivityKind}, config::IRDiffConfig,
+        world::UInt, f::FuncRef, argtypes::TypeRef)::CompiledADPlan
+    try
+        return compile_ad_plan_by_type(
+            tt.type::Type{<:Tuple}, Tuple(acts), config; world, f)
+    catch
+        _rethrow_interrupt()
+        config.nonempty_splats && rethrow()
+        _, sci = _capture_reverse(tt, config, world, f, argtypes)
+        _joins_splats(sci) || rethrow()
+        # The plan keeps the configuration that was asked for, which identifies it
+        return compile_ad_plan_by_type(
+            tt.type::Type{<:Tuple}, Tuple(acts), _derived_config(
+                config; nonempty_splats = true);
+            world, f, outer_config = config)
+    end
+end
+
 function get_or_compile_plan_by_type(
         @nospecialize(tt::Type{<:Tuple}),
         @nospecialize(full_acts::Tuple),
@@ -243,8 +264,8 @@ function get_or_compile_plan_by_type(
     stack = _start_compilation!(_Key((mi, full_acts)), mi)
     try
         cis = Core.CodeInstance[]
-        plan = @_collect_cis cis compile_ad_plan_by_type(
-            tt, full_acts, config; world, f, argtypes)
+        plan = @_collect_cis cis _compile_joined_splats(TypeRef(tt),
+            ActivityKind[a for a in full_acts], config, world, f, TypeRef(argtypes))
         store_plan!(plan, cis)
         _propagate_cis!(cis)
         return plan

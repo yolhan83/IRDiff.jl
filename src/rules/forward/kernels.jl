@@ -33,9 +33,11 @@ end
 @inline _nest_dual(::Type{P}, x, ::Nothing) where {P} = _nest(P, x, false)
 @inline _nest_dual(::Type{P}, x::Union{AbstractFloat,_ScalarDual}, dx::Real) where {P} = _ScalarDual(
     convert(P, x), convert(P, dx))
-@inline _pair_duals(::Tuple{}, ::Tuple{}) = ()
-@inline _pair_duals(xs::Tuple, ds::Tuple) = (
-    _pair_dual(xs[1], ds[1]), _pair_duals(Base.tail(xs), Base.tail(ds))...)
+# Written out for each argument: a recursion loses the types among the arguments, as in `floor.(Int, x)`
+@inline @generated function _pair_duals(xs::X, ds::Tuple) where {X<:Tuple}
+    return Expr(:tuple,
+        (:(_pair_dual(getfield(xs, $i), getfield(ds, $i))) for i in 1:fieldcount(X))...)
+end
 @inline _pair_dual(x, ::Nothing) = x
 @inline _pair_dual(x, dx) = _mkdual(x, dx)
 @inline _pair_dual(x::AbstractArray, dx::AbstractArray) = _DualArray(x, dx)

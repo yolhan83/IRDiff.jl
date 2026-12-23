@@ -25,11 +25,15 @@ function _is_dict_write(f::FuncRef)
     f.f === _dict_set! || f.f === _dict_delete! || f.f === _dict_empty!
 end
 
+const _BASE_READERS = _functions([
+    _float_range, _range_through, _cumulate, _splat_hypot, _cat_along, _sorted_slices, _lu_unchecked,
+    _cholesky_pivoted, _solve_pivoted, _dense_sqrt, _sqrt_equation])
 # Functions of IRDiff with an `EnzymeRules` rule that only read their arguments. The rule of a package may modify them.
 function _only_reads(f::FuncRef)::Bool
     return f.f === _solve || f.f === _rsolve || f.f === _logdet || f.f === _pinv_mul ||
            f.f === _pinv_adj_mul || f.f === _qr || f.f === _qmul || f.f === _qtmul ||
-           f.f === _gpu_reduce || f.f === _prod || f.f === _spectral_map
+           f.f === _gpu_reduce || f.f === _prod || f.f === _spectral_map ||
+           f in _BASE_READERS
 end
 
 function _is_memory_arg(T::TypeRef)

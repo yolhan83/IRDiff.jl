@@ -14,6 +14,8 @@ const _EXTENSION_INTERFACE = (
     :_call_ad,                   # runs a closure of a plan
     :_fit_dret,                  # the cotangent that the reverse pass takes, from that of the caller
     :_can_reverse_again,         # whether the reverse pass can run several times after one forward pass
+    :_check_input,               # throws for an argument that has no derivative, such as an integer
+    :cotangent_type,             # type of the gradient with respect to an argument of this type
     :_input_activity,            # activity of the argument to differentiate
     :_with_discarded_result,     # configuration of a plan whose caller does not use the result of the function
     :_extract_arg_grad,          # gradient of an argument, from its cotangent and its shadow
@@ -21,6 +23,8 @@ const _EXTENSION_INTERFACE = (
     # Forward mode: rules can be added to `jvp` and `jvp_batch`
     :jvp, :jvp_batch,
     :zero_tangent, :zero_tangent_batch,
+    :_is_fwd_inactive,           # whether a type has no derivative
+    :_new_from_components,       # an object like another one, with other fields
     :_tangent_prep,              # preparation that computes the tangent without the value
     :_copy_tangent!,             # writes a derivative in an array of the caller, zeros when there is none
     :_AUTO_FORWARD_LIMIT,        # largest number of directions chosen automatically

@@ -230,6 +230,32 @@ end
 @inline Base.mod(a::_BatchDual, b::_ScalarDual) = _bd_mod_r(a, b)
 @inline Base.mod(a::_ScalarDual, b::_BatchDual) = _bd_r_mod(a, b)
 
+@inline Base.flipsign(d::_BatchDual, y::Real) = signbit(y) ? -d : d
+@inline Base.flipsign(x::Real, d::_BatchDual) = flipsign(x, _dual_primal(d))
+for T in (:Float16, :Float32, :Float64, :Signed)
+    @eval @inline Base.flipsign(x::$T, d::_BatchDual) = flipsign(x, _dual_primal(d))
+end
+for A in (:_BatchDual, :_ScalarDual), B in (:_BatchDual, :_ScalarDual)
+    A === B === :_ScalarDual && continue
+    @eval @inline Base.flipsign(d::$A, y::$B) = signbit(y) ? -d : d
+end
+@inline Base.rem2pi(d::_BatchDual, r::RoundingMode) = _BatchDual(rem2pi(d.val, r), d.derivs)
+@inline Base.mod2pi(d::_BatchDual) = _BatchDual(mod2pi(d.val), d.derivs)
+@inline Base.ldexp(d::_BatchDual, n::Integer) = _BatchDual(
+    ldexp(d.val, n), map(x -> ldexp(x, n), d.derivs))
+@inline Base.round(::Type{T}, d::_BatchDual, r::RoundingMode) where {T<:Integer} = round(
+    T, d.val, r)
+@inline _constant_dual(::Val{B}, q) where {B} = _BatchDual(q, ntuple(_ -> zero(q), Val(B)))
+@inline Base.div(a::_BatchDual{B}, b::_BatchDual{B}, r::RoundingMode) where {B} = _constant_dual(
+    Val(B), div(a.val, b.val, r))
+@inline Base.div(a::_BatchDual{B1}, b::_BatchDual{B2}, ::RoundingMode) where {B1,B2} = _throw_batch_mismatch(
+    B1, B2)
+for S in (:Real, :_ScalarDual)
+    @eval @inline Base.div(a::_BatchDual{B}, b::$S, r::RoundingMode) where {B} = _constant_dual(
+        Val(B), div(a.val, b, r))
+    @eval @inline Base.div(a::$S, b::_BatchDual{B}, r::RoundingMode) where {B} = _constant_dual(
+        Val(B), div(a, b.val, r))
+end
 @inline Base.floor(d::_BatchDual{B,T}) where {B,T<:Real} = _BatchDual{B,T}(
     floor(d.val), ntuple(_ -> zero(T), Val(B)))
 @inline Base.ceil(d::_BatchDual{B,T}) where {B,T<:Real} = _BatchDual{B,T}(

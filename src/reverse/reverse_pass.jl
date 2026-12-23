@@ -768,8 +768,8 @@ function _reverse_primitive!(::typeof(LinearAlgebra.axpy!), s::_RevStmt,
         Expr(:call, prim_axpy!_rev!, _raw(get_shadow(s, y)), _raw(get_shadow(s, x)),
             _raw(resolve_val(s, y)), _raw(resolve_val(s, α)), _raw(resolve_val(s, x)),
             _raws(_overwritten_arguments!(s))...),
-        _orig_type(s, α))
-    _is_active(s, α) && accum_adj!(s, α, Operand(dα))
+        _is_nothing(get_shadow(s, y)) ? TypeRef(Any) : _orig_type(s, α))
+    _is_active(s, α) && !_is_nothing(get_shadow(s, y)) && accum_adj!(s, α, Operand(dα))
     return true
 end
 function _reverse_primitive!(::typeof(LinearAlgebra.axpby!), s::_RevStmt,
@@ -797,8 +797,9 @@ function _reverse_scaling!(s::_RevStmt, rule!::R, A::Operand, α::Operand)::Bool
     dα = emit!(s,
         Expr(:call, rule!, _raw(get_shadow(s, A)), _raw(resolve_val(s, A)),
             _raw(resolve_val(s, α)), _raws(_overwritten_arguments!(s))...),
-        _orig_type(s, α))
-    _is_active(s, α) && accum_adj!(s, α, Operand(dα))
+        _is_nothing(get_shadow(s, A)) ? TypeRef(Any) : _orig_type(s, α))
+    # Nothing comes back from a matrix without derivative
+    _is_active(s, α) && !_is_nothing(get_shadow(s, A)) && accum_adj!(s, α, Operand(dα))
     return true
 end
 function _reverse_primitive!(
