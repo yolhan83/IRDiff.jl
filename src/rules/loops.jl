@@ -125,15 +125,22 @@ function _broadcast_loop(bc::Base.Broadcast.Broadcasted{Base.Broadcast.Style{Tup
         i -> Base.Broadcast._broadcast_getindex(bc, i), Val(length(Base.Broadcast.combine_axes(bc.args...)[1])))
 end
 
+# A new array for the results of a loop over `x`, of the type that Base chooses: that of `x` for the dense arrays of
+# packages, `Array` otherwise
+_new_array(::Array, ::Type{T}, dims::Dims{N}) where {T,N} = Array{T,N}(undef, dims)
+_new_array(x::DenseArray, ::Type{T}, dims::Dims) where {T} = similar(x, T, dims)
+_new_array(::AbstractArray, ::Type{T}, dims::Dims{N}) where {T,N} = Array{T,N}(undef, dims)
+
 # Type of the elements that `map` gives to its result
 _map_eltype(f::F, Ts...) where {F} = Base.promote_typejoin_union(Base.promote_op(f, Ts...))
 function _map_loop(f::F, x::AbstractArray) where {F}
-    y = Array{_map_eltype(f, eltype(x))}(undef, size(x))
+    y = _new_array(x, _map_eltype(f, eltype(x)), size(x))
     for i in 1:length(x)
         y[i] = f(x[i])
     end
     return y
 end
+# Base gives an `Array` for several arrays, whatever their types
 function _map_loop(f::F, x1::AbstractArray, x2::AbstractArray) where {F}
     size(x1) == size(x2) || throw(DimensionMismatch("`map` needs arrays of the same size"))
     y = Array{_map_eltype(f, eltype(x1), eltype(x2))}(undef, size(x1))
@@ -394,7 +401,7 @@ function _reduce_loop(kw::@NamedTuple{dims::D}, ::typeof(mapreduce), f::F, op::O
     # The type of the values once reduced: `add_sum` widens the small integers
     E = Base.promote_op(f, T)
     R = Base.promote_op(op, E, E)
-    y = Array{R}(undef, ntuple(d -> reduced[d] ? 1 : size(x, d), Val(N)))
+    y = _new_array(x, R, ntuple(d -> reduced[d] ? 1 : size(x, d), Val(N)))
     if all(reduced)
         v = _mapreduce_loop(f, op, x)
         # Base starts the sums over `dims` from zero, those of a whole array from their first element

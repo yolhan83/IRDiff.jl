@@ -6,7 +6,9 @@
  of IRDiff answer for the functions of Base and LinearAlgebra; for any other function, its own code is read.
 =============================================================================#
 
-const _CallParams = @NamedTuple{mutated::Vector{Int}, returned::Vector{Int}}
+# `closed`: those of `mutated` that receive nothing of the other arguments. They hold a derivative only if they already did.
+const _CallParams = @NamedTuple{
+    mutated::Vector{Int}, returned::Vector{Int}, closed::Vector{Int}}
 const _CALL_PARAMS_CACHE = Dict{_Key,_CallParams}()
 _clear_call_effects!() = (empty!(_CALL_PARAMS_CACHE); nothing)
 
@@ -36,17 +38,37 @@ function _is_memory_arg(T::TypeRef)
         !(T.type <: Function && fieldcount(T.type) == 0))
 end
 
-"""
-    collect_call_effects(sci, arg_types, config, world) -> (; mutated_args, returned_args)
+# A pointer gives access to the memory of the array that it comes from
+_reaches_memory(T::TypeRef) = widen_type(T.type) <: Ptr || _is_memory_arg(T)
 
-For each call (the known functions aside), the arguments that it may modify and those whose memory may be in its
-result.
+# Foreign calls that write only through their first argument, and those that write nothing
+const _FOREIGN_COPIES = (:memcpy, :memmove, :memset, :jl_genericmemory_copyto)
+const _FOREIGN_READS = (:jl_genericmemory_copy_slice, :memchr, :strlen, :memhash_seed,
+    :memhash32_seed, :jl_ptr_to_array_1d, :jl_ptr_to_array)
+# The memory that a statement writes directly, through a pointer or in foreign code. What foreign code does is unknown:
+# it may write everything that it receives.
+function _raw_writes(@nospecialize(stmt::Statement), f::FuncRef, args::Vector{Operand})
+    f.f === Core.Intrinsics.pointerset && return args[1:1]
+    (_is_unknown_foreign_call(stmt) || _is_llvmcall(stmt)) || return Operand[]
+    _is_llvmcall(stmt) && return args[4:end]
+    name = _foreigncall_name(stmt)
+    name in _FOREIGN_READS && return Operand[]
+    values = _operands((stmt::Expr).args[6:end])
+    return name in _FOREIGN_COPIES ? values[1:1] : values
+end
+
+"""
+    collect_call_effects(sci, arg_types, config, world) -> (; mutated_args, returned_args, closed_args)
+
+For each call (the known functions aside), the arguments that it may modify, those whose memory may be in its result, and
+those that it modifies without giving them anything of the other arguments.
 """
 function collect_call_effects(
         sci::StructuredIRCode, arg_types::TypeList, config::IRDiffConfig, world::UInt,
         ssa_types::TypeMap = _collect_ssa_types(sci))
     out = (mutated_args = Dict{Int,Vector{Operand}}(),
-        returned_args = Dict{Int,Vector{Operand}}())
+        returned_args = Dict{Int,Vector{Operand}}(),
+        closed_args = Dict{Int,Vector{Operand}}())
     _collect_call_effects!(out, sci.entry, arg_types, ssa_types, config, world)
     return out
 end
@@ -80,7 +102,7 @@ function _collect_call_effects!(
         if _hides_callee(f, callee, arg_types, ssa_types)
             # The code that runs is not known: any array that it receives may be modified
             hidden = filter(
-                a -> _is_memory_arg(_orig_type(a, arg_types, ssa_types)), args)
+                a -> _reaches_memory(_orig_type(a, arg_types, ssa_types)), args)
             isempty(hidden) || (out.mutated_args[inst.ssa_idx] = hidden)
             continue
         end
@@ -98,7 +120,7 @@ function _collect_call_effects!(
         via_value = f.f === _call_value || f.f === _with_precision
         types = _map_types(
             (a) -> _orig_type(a, arg_types, ssa_types).type, callees)
-        any(_is_memory_arg, types) || continue
+        any(_reaches_memory, types) || continue
         all(T -> T.type isa Type, types) || continue
         rule = try
             resolve_call_rule(
@@ -110,6 +132,7 @@ function _collect_call_effects!(
         params = if rule === :recurse
             p = _call_params(TypeRef(Tuple{_raw_types(types)...}), config, world)
             out.returned_args[inst.ssa_idx] = callees[p.returned]
+            isempty(p.closed) || (out.closed_args[inst.ssa_idx] = callees[p.closed])
             p.mutated
         elseif rule === :enzyme && !_only_reads(f)
             findall(_is_memory_arg, types)
@@ -124,7 +147,7 @@ end
 # Positions of the arguments of the call `tt` that its code may modify, and of those that it may return
 function _call_params(tt::TypeRef, config::IRDiffConfig, world::UInt)::_CallParams
     types = _params_from(tt.type, 1)
-    every = findall(_is_memory_arg, types)
+    every = findall(_reaches_memory, types)
     key = _Key((tt.type, world, config))
     cached = lock(
         () -> get(_CALL_PARAMS_CACHE, key, nothing), _PLAN_CACHE_LOCK)
@@ -138,7 +161,8 @@ function _call_params(tt::TypeRef, config::IRDiffConfig, world::UInt)::_CallPara
         false
     end
     in_progress = get!(() -> _Key[], task_local_storage(), :IRDiff_reading)::Vector{_Key}
-    key in in_progress && return (mutated = effects ? Int[] : every, returned = every)
+    key in in_progress && return (
+        mutated = effects ? Int[] : every, returned = every, closed = Int[])
     push!(in_progress, key)
     params = try
         _, sci, ret_type = capture_structured_ir_by_type(tt.type, config; world)
@@ -146,18 +170,32 @@ function _call_params(tt::TypeRef, config::IRDiffConfig, world::UInt)::_CallPara
         rewrite_calls!(sci, arg_types, TypeRef(config.numbers.type), config.verify_ir)
         defs = IRStructurizer.defs(sci)
         ssa_types = _collect_ssa_types(sci)
-        calls, returns = collect_call_effects(sci, arg_types, config, world, ssa_types)
-        found = Set{Int}()
+        calls, returns, closed_calls = collect_call_effects(
+            sci, arg_types, config, world, ssa_types)
+        found, closed = Set{Int}(), Set{Int}()
         effects || for idx in keys(ssa_types)
             stmt = _statement(IRStructurizer.def(defs, SSAValue(idx))::Instruction)
             call = _extract_call(stmt)
             f, args = call.fn, call.args
             targets = if haskey(calls, idx)
-                calls[idx]
-            elseif f.f !== nothing && _has_known_targets(f) && !isempty(args)
-                args[1:1]
+                own = get(closed_calls, idx, Operand[])
+                for t in own
+                    _collect_closed!(closed, found, Operand[t], t, defs, arg_types,
+                        ssa_types, returns, every)
+                end
+                filter(t -> !any(o -> _raw(o) === _raw(t), own), calls[idx])
+            elseif f.f !== nothing && _has_known_targets(f)
+                _known_target(f, args)
             else
-                continue
+                writes = _raw_writes(stmt, f, args)
+                if stmt isa Expr && stmt.head === :foreigncall
+                    for t in writes
+                        _collect_closed!(closed, found, _operands(stmt.args[6:end]), t,
+                            defs, arg_types, ssa_types, returns, every)
+                    end
+                    continue
+                end
+                writes
             end
             for t in targets
                 _collect_origins!(
@@ -165,15 +203,17 @@ function _call_params(tt::TypeRef, config::IRDiffConfig, world::UInt)::_CallPara
             end
         end
         returned = Set{Int}()
-        _is_memory_arg(ret_type) && for v in _returned_values!(Operand[], sci.entry)
+        _reaches_memory(ret_type) && for v in _returned_values!(Operand[], sci.entry)
             _collect_origins!(
                 returned, v, defs, arg_types, ssa_types, returns, every, Set{Int}())
         end
-        (mutated = sort!(filter(in(every), collect(found))),
-            returned = sort!(filter(in(every), collect(returned))))
+        setdiff!(closed, found)
+        (mutated = sort!(filter(in(every), collect(union(found, closed)))),
+            returned = sort!(filter(in(every), collect(returned))),
+            closed = sort!(filter(in(every), collect(closed))))
     catch e
         e isa InterruptException && rethrow()
-        (mutated = effects ? Int[] : every, returned = every)
+        (mutated = effects ? Int[] : every, returned = every, closed = Int[])
     finally
         pop!(in_progress)
     end
@@ -210,6 +250,57 @@ function _passed_values(block::Block)::Vector{Operand}
            term isa ConditionOp ? _operands(term.args) : Operand[]
 end
 
+# The arguments that `target` may be are modified from `values` alone: `closed` when these come from one argument and from
+# nothing else that may hold a derivative, `found` otherwise
+function _collect_closed!(
+        closed::Set{Int}, found::Set{Int}, values::Vector{Operand}, target::Operand, defs,
+        arg_types::TypeList, ssa_types, returns, every)
+    from = Set{Int}()
+    seen = Set{Int}()
+    alone = all(v -> _only_arguments!(from, v, defs, arg_types, ssa_types, seen), values) &&
+            length(from) <= 1
+    _collect_origins!(alone ? closed : found, target, defs, arg_types, ssa_types,
+        returns, every, Set{Int}())
+    return nothing
+end
+
+# Whether what `v` holds with a derivative is known to come from arguments only, which are added to `from`. An object of
+# the function may have received anything: only addresses and parts of the arguments are followed.
+function _only_arguments!(from::Set{Int}, v::Operand, defs, arg_types::TypeList,
+        ssa_types, seen::Set{Int})::Bool
+    _carries_derivative(_orig_type(v, arg_types, ssa_types)) || return true
+    _raw(v) isa Argument && (push!(from, _id(v)); return true)
+    _raw(v) isa SSAValue || return !(_raw(v) isa Union{BlockArgument,GlobalRef})
+    _id(v) in seen && return true
+    push!(seen, _id(v))
+    inst = IRStructurizer.def(defs, SSAValue(_id(v)))
+    inst === nothing && return false
+    stmt = _statement(inst)
+    stmt isa Operand &&
+        return _only_arguments!(from, stmt, defs, arg_types, ssa_types, seen)
+    stmt isa PiNode && return _only_arguments!(
+        from, Operand(stmt.val), defs, arg_types, ssa_types, seen)
+    stmt isa Expr || return false
+    call = _extract_call(stmt)
+    f, args = call.fn, call.args
+    if stmt.head === :foreigncall
+        _foreigncall_name(stmt) in _SAME_MEMORY || return false
+        args = _operands(stmt.args[6:end])
+        # The address of a reference made for a number without derivative, as those of the sizes given to BLAS
+        length(args) >= 1 &&
+            !_carries_derivative(_orig_type(args[1], arg_types, ssa_types)) && return true
+    elseif !(f.f === Core.getfield || f.f === Core.memoryrefnew ||
+             f.f === Core.Intrinsics.bitcast || f.f === Core.Intrinsics.add_ptr ||
+             f.f === Core.Intrinsics.sub_ptr || f.f === Base.pointer)
+        return false
+    end
+    # The first argument of `bitcast` is a type, without derivative
+    return all(a -> _only_arguments!(from, a, defs, arg_types, ssa_types, seen), args)
+end
+
+# Foreign calls whose result is the address of what they receive, or an array at this address
+const _SAME_MEMORY = (:jl_value_ptr, :jl_array_ptr, :jl_ptr_to_array_1d, :jl_ptr_to_array)
+
 # Arguments whose memory the value `v` may be, or be part of
 function _collect_origins!(
         found::Set{Int}, v::Operand, defs, arg_types::TypeList, ssa_types, returns, every, seen::Set{Int})
@@ -220,7 +311,8 @@ function _collect_origins!(
     elseif _raw(v) isa SSAValue
         _id(v) in seen && return nothing
         push!(seen, _id(v))
-        _holds_memory(TypeRef(widen_type(get(ssa_types, _id(v), Any)))) || return nothing
+        T = TypeRef(widen_type(get(ssa_types, _id(v), Any)))
+        T.type <: Ptr || _holds_memory(T) || return nothing
         inst = IRStructurizer.def(defs, SSAValue(_id(v)))
         inst === nothing && return nothing
         stmt = _statement(inst)
@@ -244,7 +336,9 @@ function _collect_origins!(
         elseif stmt isa Expr
             call = _extract_call(stmt)
             f, args = call.fn, call.args
-            vals = stmt.head === :new ? _operands(stmt.args[2:end]) : args
+            vals = stmt.head === :new ? _operands(stmt.args[2:end]) :
+                   stmt.head === :foreigncall && _foreigncall_name(stmt) in _SAME_MEMORY ?
+                   _operands(stmt.args[6:end]) : args
             # The rules of IRDiff return new arrays
             f.f === nothing || f.f isa Core.Builtin || _is_alias_call(f, args) ||
                 f.f === Base.getindex || _is_dict_read(f) ||

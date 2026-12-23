@@ -24,11 +24,14 @@ function differentiate_structured_ir(
         shadow_types::TypeList,
         ret_type::Type,
         config::IRDiffConfig;
-        world::UInt = get_world_counter(), index::_AnalysisIndex = _analysis_index(sci)
+        world::UInt = get_world_counter(), index::_AnalysisIndex = _analysis_index(sci),
+        mutated_args::Dict{Int,Vector{Operand}} = Dict{Int,Vector{Operand}}(),
+        closed_args::Dict{Int,Vector{Operand}} = Dict{Int,Vector{Operand}}()
 )
     _check_index(index, sci)
     ctx = DiffContext(sci, analysis, arg_types, shadow_types, config, world, index)
-    _check_lost_derivatives(sci, analysis, arg_activities, arg_types, ctx.ssa_types)
+    _check_lost_derivatives(sci, analysis, arg_activities, arg_types, ctx.ssa_types,
+        mutated_args, closed_args)
     _check_constant_writes(sci, arg_activities, arg_types, config, world, index)
 
     # Both passes add slots to the same tape

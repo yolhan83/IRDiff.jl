@@ -214,6 +214,13 @@ function _mutation(
     Operand[sources...]
 end
 
+# The argument that a call of a known function modifies: not always the first one, as in `lmul!(a, x)`
+function _known_target(callee::FuncRef, args::Vector{Operand})::Vector{Operand}
+    _, kind = _is_mutating_call(callee)
+    target, _ = _mutating_target_and_sources(kind, args)
+    return _raw(target) === nothing ? Operand[] : Operand[target]
+end
+
 @inline function _mutating_target_and_sources(kind::Symbol, args::Vector{Operand})
     isempty(args) && return Operand(nothing), Operand[]
     if kind === :setindex!

@@ -10,6 +10,7 @@ function analyze_structured_ir(
         @nospecialize(numbers::Type) = Union{};
         mutated_args::Dict{Int,Vector{Operand}} = Dict{Int,Vector{Operand}}(),
         returned_args::Dict{Int,Vector{Operand}} = Dict{Int,Vector{Operand}}(),
+        closed_args::Dict{Int,Vector{Operand}} = Dict{Int,Vector{Operand}}(),
         aliased::Bool = false, restore_inputs::Bool = false,
         index::_AnalysisIndex = _analysis_index(sci)
 )::AnalysisResult
@@ -25,7 +26,7 @@ function analyze_structured_ir(
     _solve!(roots, sci.entry)
 
     _memory_dependencies!(roots, mutated_args)
-    acts = _Activities(roots, arg_acts, TypeRef(numbers), mutated_args)
+    acts = _Activities(roots, arg_acts, TypeRef(numbers), mutated_args, closed_args)
     _solve!(acts, sci.entry)
 
     useful = _Usefulness(acts)

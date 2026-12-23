@@ -89,12 +89,13 @@ struct _Activities <: _ForwardFact
     outputs::Dict{Int,Vector{ActivityKind}}      # of branches and loops
     numbers::TypeRef                             # see `_type_activity`
     mutated_args::Dict{Int,Vector{Operand}}      # arguments that a call modifies, when that is not known by its name
+    closed_args::Dict{Int,Vector{Operand}}       # those that receive nothing of the other arguments
 end
 function _Activities(roots::_MemoryRoots, args::Vector{ActivityKind}, numbers::TypeRef,
-        mutated_args::Dict{Int,Vector{Operand}})
+        mutated_args::Dict{Int,Vector{Operand}}, closed_args::Dict{Int,Vector{Operand}})
     p = _Activities(roots.work, roots, args, Dict{Int,ActivityKind}(),
         Dict{Int,ActivityKind}(), Dict{IRKey,ActivityKind}(),
-        Dict{Int,Vector{ActivityKind}}(), numbers, mutated_args)
+        Dict{Int,Vector{ActivityKind}}(), numbers, mutated_args, closed_args)
     for (k, act) in enumerate(args)
         _has_shadow(act) && (p.memory[_arg_key(k)] = act)
     end
@@ -195,7 +196,7 @@ function _call_activity!(p::_Activities, idx::Int, stmt::Expr)::ActivityKind
     callee, args = extract_call_target(stmt)
     is_mut, kind, targets, sources = _mutation(callee, args, idx, p.mutated_args)
     if is_mut
-        _activate_targets!(p, kind, targets, sources)
+        _activate_targets!(p, kind, _open_targets(p.closed_args, idx, targets), sources)
         # The builtins return the value that they store
         kind === :memoryrefset! &&
             return length(args) >= 2 ? _known(p, args[2]) : ACT_CONST
@@ -219,6 +220,13 @@ function _call_activity!(p::_Activities, idx::Int, stmt::Expr)::ActivityKind
         return _known_or_memory(p, args[1])
     end
     return join_activity(_own_memory(p, idx), _any_activity(p, args))
+end
+# The targets of a call that may receive a derivative from its other arguments
+function _open_targets(closed_args::Dict{Int,Vector{Operand}}, idx::Int,
+        targets::Vector{Operand})::Vector{Operand}
+    haskey(closed_args, idx) || return targets
+    closed = closed_args[idx]
+    return filter(t -> !any(c -> _raw(c) === _raw(t), closed), targets)
 end
 function _activate_targets!(p::_Activities, kind::Symbol, targets::Vector{Operand},
         sources::Vector{Operand})

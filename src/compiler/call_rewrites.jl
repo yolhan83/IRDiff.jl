@@ -56,6 +56,28 @@ function _has_active_function(T::TypeRef)::Bool
     return A.type isa DataType && any(_has_active_function, _type_params(A))
 end
 
+# Whether a broadcast over tuples, or its result, is made of numbers only, which the rule of broadcast needs. The elements
+# of a tuple may be anything, such as arrays: `sum.((x, y))`, `parent.((x',))`.
+function _has_only_numbers(T::TypeRef, numbers::TypeRef)::Bool
+    T.type isa DataType || return false
+    args = if T.type <: Base.Broadcast.Broadcasted
+        _type_params(TypeRef(_type_params(T)[4].type))
+    elseif T.type <: Tuple
+        _type_params(T)
+    else
+        return _is_number(T, numbers)
+    end
+    return all(args) do A
+        A.type isa Type || return false
+        # Integers, and the constants of a power such as `t .^ 2`, have no derivative
+        _is_number(A, numbers) || _inactive(A.type) && !(A.type <: AbstractArray) ||
+            A.type isa DataType &&
+                T.type <: Base.Broadcast.Broadcasted &&
+                    A.type <: Union{Tuple,Base.Broadcast.Broadcasted} &&
+                    _has_only_numbers(A, numbers)
+    end
+end
+
 # Whether the elements of a broadcast hold several numbers: tuples, static arrays, dual numbers made from floats...
 function _has_struct_elements(T::TypeRef, numbers::TypeRef)::Bool
     T.type isa DataType &&
@@ -520,8 +542,11 @@ function _looped(::typeof(Base.Broadcast.materialize), c::_CallSite)
             Nothing,<:Any,<:Tuple{AbstractVector,AbstractVector}} &&
         _has_value_array(B) && !_type_contains_gpu(B) &&
         return _call(_value_vector_broadcast, c)
-    return _has_active_function(B) || _has_struct_elements(B, c.numbers) ?
-           _call(_broadcast_loop, c) : nothing
+    in_loop = _has_active_function(B) || _has_struct_elements(B, c.numbers) ||
+              B.type <: Base.Broadcast.Broadcasted{Base.Broadcast.Style{Tuple}} &&
+              !(_has_only_numbers(B, c.numbers) &&
+                _has_only_numbers(_result_type(c), c.numbers))
+    return in_loop ? _call(_broadcast_loop, c) : nothing
 end
 function _looped(::typeof(Core.kwcall), c::_CallSite)
     n, types = _nargs(c), c.types

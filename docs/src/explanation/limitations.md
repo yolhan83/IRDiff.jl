@@ -148,6 +148,8 @@ DI.gradient(with_ref, AutoIRDiff(), [1.0, 2.0])
 - **Large reductions** (`sum`, `mapreduce`) of the differentiated function are computed from left to right, not pairwise:
   the last bits of the value may differ from those of Base.
 - **A wrong rule** gives a wrong derivative.
+- **Your own methods of Base functions** (`size`, `similar`, `==`, `copyto!`...) must keep the meaning of those of Julia: a
+  `size` that modifies its argument, or a `similar` whose content is used, gives a wrong derivative.
 - **A prepared object** holds memory that is reused: do not share it between tasks, and
   do not run it again inside the function that it differentiates. Plain arrays returned by
   [`value_and_gradient`](@ref) are copied (use [`value_and_gradient!`](@ref) to avoid allocating), but mutable fields

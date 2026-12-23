@@ -42,6 +42,56 @@ const HIDDEN = (x -> (y = zero(x); ANY_FUNCTION[](y, x); sum(y)),
     x -> (y = zero(x); write!(y, x, ANY_TUPLE[]...); sum(y)),
     x -> +(x[1]^2, x[2]^2, ANY_TUPLE[]...), boxed_variable())
 
+# Writes that a called function makes, elsewhere than in its first argument or without `setindex!`
+@noinline in_lmul!(s, v) = (lmul!(v, s); nothing)
+@noinline in_axpy!(s, v) = (axpy!(v, [1.0, 2.0, 3.0], s); nothing)
+@noinline in_axpby!(s, v) = (axpby!(v, [1.0, 2.0, 3.0], v, s); nothing)
+@noinline in_two_calls!(s, v) = (in_lmul!(s, v); nothing)
+@noinline by_pointer!(s, v) = (GC.@preserve s unsafe_store!(pointer(s, 2), v); nothing)
+@noinline through_pointer!(p::Ptr, v) = (unsafe_store!(p, v); nothing)
+@noinline by_wrapper!(s, v) = (GC.@preserve s (unsafe_wrap(Array, pointer(s), 3)[1]=v); nothing)
+@noinline by_blas!(s, v) = (BLAS.axpy!(v, [1.0, 2.0, 3.0], s); nothing)
+written_by(f!) = x -> (s = ones(3); f!(s, x[1]^2 + x[2]); sum(abs2, s))
+const KNOWN_WRITES = (in_lmul!, in_axpy!, in_axpby!, in_two_calls!)
+const RAW_WRITES = (by_pointer!, by_wrapper!, by_blas!,
+    (s, v) -> GC.@preserve(s, through_pointer!(pointer(s), v)),
+    (s, v) -> copy_bits!(s, Ref(v)), (s, v) -> BLAS.scal!(v, s),
+    (s, v) -> BLAS.axpy!(v, [1.0, 2.0, 3.0], s),
+    (s, v) -> BLAS.gemv!('N', v, M, [1.0, 2.0, 3.0], 1.0, s),
+    (s, v) -> BLAS.gemv!('N', 1.0, M, [v, 2.0, 3.0], 1.0, s))
+
+# Foreign code reads a constant array in a function that also receives a differentiated number, which it does not get
+@noinline largest(s) = GC.@preserve s BLAS.iamax(length(s), pointer(s), 1)
+@noinline scaled_largest(s, v) = largest(s) * v
+@noinline scaled_largest!(y, s, v) = (y[1] = v * largest(s); nothing)
+const FOREIGN_READS = (x -> (s = [1.0, 5.0, 2.0]; scaled_largest(s, x[1]^2) * sum(s)),
+    x -> (s = [1.0, 5.0, 2.0];
+    y = zeros(2);
+    scaled_largest!(y, s, x[1]^2);
+    sum(abs2, y) *
+    s[2]))
+# The number reaches foreign code through a reference, then a pointer
+@noinline function copy_bits!(s, r)
+    GC.@preserve s r ccall(:memcpy, Ptr{Cvoid}, (Ptr{Cvoid}, Ptr{Cvoid}, Csize_t),
+        pointer(s), Base.unsafe_convert(Ptr{Float64}, r), 8)
+    return nothing
+end
+
+# Broadcasts over tuples, whose elements may be arrays, and `map` over `x'`, which uses one
+function written_in_tuple(x)
+    y = copy(x)
+    z = identity.((y,))
+    z[1][1] = x[2]^2
+    return sum(abs2, y)
+end
+const TUPLE_BROADCASTS = (x -> prod(sum.((x, x .^ 2))), x -> sum(parent.((x',))[1]),
+    x -> sum(sum.(broadcast(*, (x, 2x), (x[1], x[2])))),
+    x -> sum(sum.(broadcast(*, (x, 2x), x[3]))),
+    x -> sum(sum.(broadcast((a, b) -> a .* b, (1.0, 2.0), Ref(x)))),
+    x -> sum(first.(((x[1]^2, 1.0), (x[2], 2.0)))), written_in_tuple,
+    x -> sum((x[1], x[2]) .^ 2 .* 3 .+ sin.((x[2], x[3]))),
+    x -> sum(map(sin, x')), x -> sum(abs2, map(*, transpose(x), transpose(x))))
+
 foreign_number(x) = ccall(:sin, Float64, (Float64,), x[1]) + x[2]
 function foreign_pointer(x)
     y = 2 .* x
@@ -191,6 +241,22 @@ end
         for b in (REV, FWD), w in (() -> [zeros(3)], () -> (zeros(3),))
             @test check(x -> with_buffer(through_buffer!, w(), x), b)
             @test check(x -> with_buffer(broadcast_buffer!, w(), x), b)
+        end
+    end
+    @testset "Broadcasts over tuples" begin
+        for f in TUPLE_BROADCASTS, b in (REV, FWD)
+            @test check(f, b)
+        end
+    end
+    @testset "Memory that a called function writes" begin
+        for f in KNOWN_WRITES, b in (REV, FWD)
+            @test check(written_by(f), b)
+        end
+        for f in RAW_WRITES
+            @test_throws "cannot differentiate" DI.gradient(written_by(f), REV, X)
+        end
+        for f in FOREIGN_READS
+            @test check(f, REV)
         end
     end
     @testset "Functions and arguments known when the program runs" begin

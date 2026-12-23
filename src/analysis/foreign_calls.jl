@@ -22,10 +22,13 @@ The statements that lose a derivative, with their description: foreign calls on 
 arguments, numbers rebuilt from the bits of such values and, in `reverse` mode, accesses through a pointer and calls of functions that are only known when the program runs. `seeds` are statements already known to be active.
 """
 function _lost_derivatives(sci::StructuredIRCode, active_args, seeds, dead::Set{Int},
-        arg_types::TypeList, ssa_types::TypeMap; reverse::Bool = false)
+        arg_types::TypeList, ssa_types::TypeMap; reverse::Bool = false,
+        mutated_args::Dict{Int,Vector{Operand}} = Dict{Int,Vector{Operand}}(),
+        closed_args::Dict{Int,Vector{Operand}} = Dict{Int,Vector{Operand}}())
     lost = Dict{Int,String}()
     s = _LossSearch(Bool[a for a in active_args], Set{Int}(seeds),
-        _collect_defs!(Dict{Int,Statement}(), sci.entry), arg_types, ssa_types, reverse)
+        _collect_defs!(Dict{Int,Statement}(), sci.entry), arg_types, ssa_types, reverse,
+        mutated_args, closed_args)
     suspects = Int[id for (id, stmt) in s.defs
                    if !(id in dead) && _may_lose(s, id, stmt)]
     isempty(suspects) && return lost
@@ -44,6 +47,8 @@ struct _LossSearch
     arg_types::TypeList
     ssa_types::TypeMap
     reverse::Bool
+    mutated_args::Dict{Int,Vector{Operand}}     # see `collect_call_effects`
+    closed_args::Dict{Int,Vector{Operand}}
 end
 _orig_type(s::_LossSearch, a::Operand) = _orig_type(a, s.arg_types, s.ssa_types)
 _type_of_result(s::_LossSearch, id::Int) = TypeRef(get(s.ssa_types, id, Any))
@@ -85,8 +90,13 @@ function _find_dependents!(s::_LossSearch, dead::Set{Int})
             any(a -> _is_active(s, a), vals) || continue
             _passes_on(s, id, fn, args) && push!(s.depends, id)
             # Writing an active value in an array makes it active, and what it is a part of
-            fn.f !== nothing && !isempty(args) && _has_known_targets(fn) &&
-                _mark_memory!(s.depends, args[1], s.defs, s.ssa_types)
+            targets = haskey(s.mutated_args, id) ?
+                      _open_targets(s.closed_args, id, s.mutated_args[id]) :
+                      fn.f !== nothing && _has_known_targets(fn) ? _known_target(fn, args) :
+                      continue
+            for t in targets
+                _mark_memory!(s.depends, t, s.defs, s.ssa_types)
+            end
         end
     end
     return nothing
@@ -129,11 +139,14 @@ function _loss_message(
     end
     llvm = _is_llvmcall(stmt)
     if llvm || stmt.head === :foreigncall
-        active = active_types(_operands(stmt.args[(llvm ? 5 : 6):end]))
-        # Numbers passed by value to a call that returns no number: no derivative
+        values = _operands(stmt.args[(llvm ? 5 : 6):end])
+        active = active_types(values)
+        # Numbers passed by value to a call that returns no number and receives no memory where it could write one: no
+        # derivative
         !isempty(active) &&
             (_carries_derivative(R) ||
-             any(A -> !isbitstype(A.type) || A.type <: Ptr, active)) || return nothing
+             any(a -> _reaches_memory(_orig_type(s, a)), values) ||
+             any(A -> !isbitstype(A.type), active)) || return nothing
         return llvm ? "a `llvmcall`" : "the foreign call `$(_foreigncall_name(stmt))`"
     elseif _is_hidden_call(stmt, s.arg_types, s.ssa_types)
         return any(_carries_derivative, active_types(_operands(stmt.args))) ?
@@ -244,10 +257,12 @@ function _rebuilds_number(@nospecialize(stmt::Statement), @nospecialize(T))
 end
 
 function _check_lost_derivatives(sci::StructuredIRCode, analysis::AnalysisResult,
-        arg_activities, arg_types::TypeList, ssa_types::TypeMap)
+        arg_activities, arg_types::TypeList, ssa_types::TypeMap,
+        mutated_args::Dict{Int,Vector{Operand}}, closed_args::Dict{Int,Vector{Operand}})
     seeds = Int[idx for (idx, act) in analysis.ssa_activities if act != ACT_CONST]
     lost = _lost_derivatives(sci, Bool[act != ACT_CONST for act in arg_activities], seeds,
-        analysis.dead_throw_ssas, arg_types, ssa_types; reverse = true)
+        analysis.dead_throw_ssas, arg_types, ssa_types; reverse = true, mutated_args,
+        closed_args)
     isempty(lost) && return nothing
     # The first one of the code: the others may be its consequences
     throw(ArgumentError("IRDiff reverse mode cannot differentiate $(lost[minimum(keys(lost))]). Define an \

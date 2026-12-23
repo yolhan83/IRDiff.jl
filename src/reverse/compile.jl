@@ -142,12 +142,12 @@ function compile_ad_plan_by_type(
         _hoist_invariants!(sci, config.verify_ir, true)
     end
     index = _analysis_index(sci)
+    effects = collect_call_effects(sci, arg_types, config, world, index.types)
     analysis = analyze_structured_ir(
         sci, ActivityKind[a for a in full_acts],
         _active_numbers(
             TypeRef(config.numbers.type), TypeRef(tt), full_acts);
-        collect_call_effects(
-            sci, arg_types, config, world, index.types)...,
+        effects...,
         config.aliased, config.restore_inputs, index)
 
     N = length(sci.argtypes)
@@ -162,7 +162,8 @@ function compile_ad_plan_by_type(
         shadow_types,
         ret_type.type,
         config;
-        world = world, index = index
+        world = world, index = index, effects.mutated_args,
+        effects.closed_args
     )
 
     ir_fwd = lower_to_ir(sci_fwd, config.verify_ir)
