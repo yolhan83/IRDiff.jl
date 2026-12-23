@@ -268,7 +268,14 @@ end
 end
 
 @inline _copy_tangent!(dst::AbstractArray, ::Nothing) = fill!(dst, zero(eltype(dst)))
-@inline _copy_tangent!(dst::AbstractArray, src::AbstractArray) = copyto!(dst, src)
+@inline function _copy_tangent!(dst::AbstractArray, src::AbstractArray)
+    # `copyto!` accepts a shorter source: the end of `dst` would silently keep old values
+    length(dst) == length(src) || _throw_tangent_length(length(dst), length(src))
+    return copyto!(dst, src)
+end
+@noinline _throw_tangent_length(dst::Int, src::Int) = throw(DimensionMismatch(
+    "the derivative has $src elements, but its destination has $dst. If the size of the output changed since the \
+     preparation, prepare again."))
 @inline _copy_tangent!(dst::Base.RefValue, src) = (dst[] = src; dst)
 @inline _copy_tangent!(dst::Base.RefValue, src::Base.RefValue) = (dst[] = src[]; dst)
 @inline _copy_tangent!(dst::Union{Tuple,NamedTuple}, src) = (map(_copy_tangent!, dst, src); dst)

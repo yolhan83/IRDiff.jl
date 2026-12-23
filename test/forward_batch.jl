@@ -1007,4 +1007,42 @@ end
     end
 end
 
+# `jacobian!` writes the columns without the buffers of the preparation when it can: it must agree with `jacobian`
+@testset "jacobian! writes the columns directly" begin
+    fs = (x -> x, x -> x .* sum(x), x -> x * x', x -> view(x .* x, 2:3),
+        x -> transpose(x .* x), x -> x[1:2:end],
+        x -> ones(3), x -> [1, 2, 3], x -> Float32.(x), x -> big.(x))
+    for f in fs, n in (3, 13), chunksize in (nothing, 1, 5)
+        backend = AutoIRDiffForward(; chunksize)
+        x = collect(range(0.1, 1.3; length = n))
+        prep = DI.prepare_jacobian(f, backend, x)
+        J = reduce(hcat,
+            [vec(collect(Float64,
+                 only(DI.pushforward!(f, (fill!(similar(f(x)), 0),),
+                     AutoIRDiffForward(), x, (Float64.(1:n .== j),))))) for j in 1:n])
+        for out in (
+            fill(NaN, size(J)), fill(NaN32, size(J)), view(fill(NaN, size(J)), :, :))
+            @test DI.jacobian!(f, out, prep, backend, x) === out
+            @test out ≈ J
+        end
+    end
+    f!(y, x) = (y .= x .* sum(x); nothing)
+    for n in (3, 13)
+        x = collect(range(0.1, 1.3; length = n))
+        y, J = zeros(n), fill(NaN, n, n)
+        prep = DI.prepare_jacobian(f!, y, AutoIRDiffForward(), x)
+        DI.value_and_jacobian!(f!, y, J, prep, AutoIRDiffForward(), x)
+        @test y ≈ x .* sum(x)
+        @test J ≈ sum(x) * [i == j for i in 1:n, j in 1:n] .+ x
+    end
+    # A size of the output that changed: the last rows kept old values, without an error
+    positive(x) = x[x .> 0]
+    x = ones(4)
+    prep = DI.prepare_jacobian(positive, AutoIRDiffForward(), x)
+    @test_throws DimensionMismatch DI.jacobian!(
+        positive, zeros(4, 4), prep, AutoIRDiffForward(), [-1.0, 1.0, 1.0, 1.0])
+    @test_throws DimensionMismatch DI.pushforward!(
+        positive, (zeros(4),), AutoIRDiffForward(), [-1.0, 1.0, 1.0, 1.0], (x,))
+end
+
 end # module ForwardBatchTests

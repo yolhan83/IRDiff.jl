@@ -22,6 +22,7 @@ const _EXTENSION_INTERFACE = (
     :jvp, :jvp_batch,
     :zero_tangent, :zero_tangent_batch,
     :_tangent_prep,              # preparation that computes the tangent without the value
+    :_copy_tangent!,             # writes a derivative in an array of the caller, zeros when there is none
     :_AUTO_FORWARD_LIMIT,        # largest number of directions chosen automatically
     :EnzymeWidthError,           # a rule of `EnzymeRules` does not take this number of directions
     # Binaries made by `juliac`

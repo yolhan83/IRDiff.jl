@@ -421,3 +421,69 @@ function DI.pushforward!(
 ) where {F,C}
     return DI.value_and_pushforward!(f!, y, ty, prep, backend, x, tx, contexts...)[2]
 end
+
+#=============================================================================
+ In-place Jacobian: DI's generic method copies each column twice, which costs more than a small function
+=============================================================================#
+
+# Columns of batch `a`. An ordinary array is written at once; anything else (no tangent, another array type) goes
+# through the buffer of the preparation.
+@inline function _set_columns!(
+        jac, dys::NTuple{B,Any}, results::NTuple{B,Any}, a::Int, N::Int) where {B}
+    for b in 1:B
+        col = (a - 1) * B + b
+        col > N && break # The last batch is filled with columns already written
+        _set_column!(jac, dys[b], results[b], col)
+    end
+    return nothing
+end
+@inline function _set_column!(
+        jac::Matrix{T}, dy::Array{T}, result, col::Int) where {T<:Base.IEEEFloat}
+    length(dy) == length(result) && size(jac, 1) == length(dy) && col <= size(jac, 2) ||
+        return _set_column_checked!(jac, dy, result, col)
+    @inbounds @simd ivdep for i in 1:length(dy)
+        jac[i, col] = dy[i]
+    end
+    return nothing
+end
+@inline _set_column!(jac, dy, result, col::Int) = _set_column_checked!(jac, dy, result, col)
+@noinline function _set_column_checked!(jac, dy, result, col::Int)
+    dy === result || IRDiff._copy_tangent!(result, dy)
+    copyto!(view(jac, :, col), vec(result))
+    return nothing
+end
+
+# Without the copy in the buffers for an ordinary array. Otherwise as DI does: `pushforward` refuses an output without
+# tangent (integers), while the buffers of `pushforward!` are filled with zeros.
+@inline function _jacobian_lanes!(
+        ::NTuple{B,Array{<:Base.IEEEFloat}}, f::F, prep, backend, x, seeds, ctx) where {B,F}
+    return DI.pushforward(f, prep.pushforward_prep, backend, x, seeds, ctx...)
+end
+@inline function _jacobian_lanes!(
+        results::Tuple, f::F, prep, backend, x, seeds, ctx) where {F}
+    return DI.pushforward!(f, results, prep.pushforward_prep, backend, x, seeds, ctx...)
+end
+
+function DI.jacobian!(
+        f::F, jac, prep::DI.PushforwardJacobianPrep, backend::IRDiff.AutoIRDiffForward,
+        x, contexts::Vararg{DI.Context,C}) where {F,C}
+    DI.check_prep(f, prep, backend, x, contexts...)
+    for a in eachindex(prep.batched_seeds, prep.batched_results)
+        dys = _jacobian_lanes!(
+            prep.batched_results[a], f, prep, backend, x, prep.batched_seeds[a], contexts)
+        _set_columns!(jac, dys, prep.batched_results[a], a, prep.batch_size_settings.N)
+    end
+    return jac
+end
+function DI.jacobian!(
+        f!::F, y, jac, prep::DI.PushforwardJacobianPrep, backend::IRDiff.AutoIRDiffForward,
+        x, contexts::Vararg{DI.Context,C}) where {F,C}
+    DI.check_prep(f!, y, prep, backend, x, contexts...)
+    for a in eachindex(prep.batched_seeds, prep.batched_results)
+        dys = prep.batched_results[a]
+        DI.pushforward!(f!, y, dys, prep.pushforward_prep, backend,
+            x, prep.batched_seeds[a], contexts...)
+        _set_columns!(jac, dys, dys, a, prep.batch_size_settings.N)
+    end
+    return jac
+end
