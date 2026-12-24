@@ -44,6 +44,7 @@ const _EXTENSION_INTERFACE = (
     :kernel_passes, :device_passes, :kernel_call, Symbol("@kernel_rules"), :record_kernel,
     :atomic_add!, :device_atomic_add!, :_linear_index, :device_array,
     :_may_alias,
+    :scatter!, :has_scatter, :is_gpu_array, # `dx[idx...] .+= dy` on a GPU, see `rules/arrays/indexing.jl`
     :_is_ignored_rule,           # a function whose rules of other packages are not used
     :modifies, :reads_back, :is_opaque,
     # Forward mode

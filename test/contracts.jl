@@ -343,11 +343,35 @@ _ct_through(x, b) = (b .= x; sum(abs2, b))
         X = [1.0 2 3; 4 5 6]
         for inds in (
                 (Bool[1, 0], :), (:, Bool[1, 0, 1]), (Bool[1 0 1; 0 1 0],), ([1, 1], 2),
-                ([1, 1], [3, 3, 1]), (Bool[1, 0], [2, 2])), to in (identity, JLArray)
+                ([1, 1], [3, 3, 1]), (Bool[1, 0], [2, 2]), ([6, 1, 1],), ([6 1; 1 2],), (
+                    :, [3, 3]),
+                (2:-1:1, [1, 1]), (Int[], :), (falses(2, 3),)), to in (identity, JLArray)
             f(x) = sum(abs2, x[inds...])
             dX = to(zero(X))
             IRDiff.gpu_getindex_gather_rev!(dX, to(2 .* X[inds...]), inds...)
             @test vec(Array(dX))≈_ct_fd(f, X) rtol=1e-6
+            # Two real numbers for each complex one, and the products where no kernel adds these numbers
+            for T in (ComplexF64, Float16)
+                Y = T.(X[inds...] ./ 8)
+                dZ, dW = to(zeros(T, 2, 3)), zeros(T, 2, 3)
+                IRDiff.gpu_getindex_gather_rev!(dZ, to(T <: Complex ? Y .* im : Y), inds...)
+                IRDiff.gpu_getindex_gather_rev!(dW, T <: Complex ? Y .* im : Y, inds...)
+                @test Array(dZ) ≈ dW
+            end
+        end
+        @test IRDiff.has_scatter(JLArray(X), JLArray(X))
+        @test !IRDiff.has_scatter(JLArray(Float16.(X)), JLArray(Float16.(X)))
+        # The size of the indices times that of the array would be 80 GB here
+        long = JLArray(ones(100_000))
+        idx = JLArray(repeat(1:50_000, 2))
+        g = DI.gradient(x -> sum(abs2, x[idx]), _CT_R, long)
+        @test Array(g) == [fill(4.0, 50_000); zeros(50_000)]
+        x = [0.3, 0.9, 1.4]
+        cubes(i) = x -> sum(x[i] .^ 3)
+        i = [2, 2, 3]
+        for inner in (_CT_R, _CT_F)
+            H = DI.hessian(cubes(JLArray(i)), DI.SecondOrder(_CT_F, inner), JLArray(x))
+            @test Array(H) ≈ [0 0 0; 0 12x[2] 0; 0 0 6x[3]]
         end
         for A in ([1.0 2; 3 4], [1.0 2; 3 4; 5 7], [1.0 3 5; 2 4 7]),
             B in ([1.0, 2, 4][1:size(A, 1)], [1.0 2; 2 -1; 4 3][1:size(A, 1), :])

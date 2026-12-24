@@ -430,6 +430,30 @@ end
         @inbounds y[i] = x[i]^3 * x[1]
     end
 end
+# The rule of `x[idx]` launches a kernel. `test/contracts.jl` checks it with the older versions of these packages.
+@testset "Reads of an array with repeated indices" begin
+    X = [0.3 0.7 1.1; 0.9 0.4 1.3]
+    @test IRDiff.has_scatter(JLArray(X), JLArray(X))
+    for inds in (
+        ([6, 1, 1],), (:, [3, 3]), ([1, 1], :), ([1, 1], [3, 3, 1]), (2:-1:1, [1, 1]))
+        on = map(i -> i isa Vector ? JLArray(i) : i, inds)
+        cubes(x) = sum(x[on...] .^ 3)
+        expected = zero(X)
+        foreach(p -> expected[p] += 3X[p]^2, LinearIndices(X)[inds...])
+        @test Array(DI.gradient(cubes, REV, JLArray(X))) ≈ expected
+        t = JLArray(one.(X))
+        expected = zero(X)
+        foreach(p -> expected[p] += 6X[p], LinearIndices(X)[inds...])
+        @test Array(DI.hvp(cubes, DI.SecondOrder(FWD, REV), JLArray(X), (t,))[1]) ≈
+              expected
+        dZ, dW = JLArray(zeros(ComplexF64, 2, 3)), zeros(ComplexF64, 2, 3)
+        dy = (1 + 2im) .* X[inds...]
+        IRDiff.gpu_getindex_gather_rev!(dZ, JLArray(dy), on...)
+        IRDiff.gpu_getindex_gather_rev!(dW, dy, inds...)
+        @test Array(dZ) ≈ dW
+    end
+end
+
 @testset "Options of a kernel" begin
     x10 = X[1:10]
     @test check(x -> (y = zeros_like(x, 3);
@@ -749,7 +773,8 @@ include("../jet/extensions.jl")
                                       IRDiff.classify_type;
                                       IRDiff.is_inactive_type; IRDiff.KernelArray],
         :IRDiffKernelAbstractionsExt => [rules; IRDiff._is_ignored_rule;
-                                         IRDiff.is_inactive_type])
+                                         IRDiff.is_inactive_type],
+        :IRDiffScatterExt => [IRDiff.scatter!, IRDiff.has_scatter])
         ext = Base.get_extension(IRDiff, name)
         Aqua.test_piracies(ext; treat_as_own = own)
         Aqua.test_ambiguities(ext)
