@@ -42,6 +42,14 @@ for N in 0:_STATIC_MAX_ARGS
         $(Expr(:meta, :generated, _static_gen))
     end
 end
+# These closures call each other, never themselves, but are methods of one function. Where one calls another with as many
+# arguments, inference would see a recursion that may not end, and give up: `juliac --trim` then finds a call without code
+# (`dict_hessian` in test/juliac.jl).
+let closure = _StaticClosure{UInt(0),Tuple{},Nothing}()
+    for f in (closure, _StaticForwardClosure(closure)), m in methods(f)
+        m.recursion_relation = Returns(true)
+    end
+end
 
 """
     StaticADPlan{F, G, R, TL}
