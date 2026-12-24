@@ -23,7 +23,9 @@ const _RULE_NOTES = Base.ScopedValues.ScopedValue{Union{Nothing,_RuleNotes}}(not
 
 function _note_call!(f::FuncRef, argtypes::TypeRef, kind::Symbol)
     notes = _RULE_NOTES[]
+    # A broadcast whose functions have their derivatives is already noted (`compiler/derived_functions.jl`)
     notes === nothing || kind === :const || f.f === nothing ||
+        kind === :rule && _holds_rule_function(argtypes) ||
         f.f isa Union{Core.Builtin,Core.IntrinsicFunction} ||
         _note_call!(notes, f, argtypes, kind)
     return nothing

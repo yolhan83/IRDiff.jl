@@ -329,7 +329,9 @@ end
 # Types and values defined by packages
 _convert(@nospecialize(T), @nospecialize(x)) = Base.invokelatest(convert, T, x)
 _zero_of(@nospecialize(T)) = Base.invokelatest(zero, T)
-_promote_op(@nospecialize(f), @nospecialize(T)) = Base.invokelatest(Base.promote_op, f, T)
+function _promote_op(@nospecialize(f), @nospecialize(Ts...))
+    Base.invokelatest(Base.promote_op, f, Ts...)
+end
 _show_string(@nospecialize(x))::String = Base.invokelatest(repr, x)::String
 # A rule of ChainRules of another package, taken without `@import_chainrule`: IRDiff may differentiate the code of the
 # function, which is often faster. One warning for each function and types of arguments.

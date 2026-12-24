@@ -125,6 +125,19 @@ function _kernel_name(@nospecialize(signature))::String
     return isdefined(F, :instance) ? string(F.instance) : string(nameof(F))
 end
 
+# The types of the function and of the arguments of a call, `nothing` for another statement
+function _called_types(ir::IRCode, @nospecialize(stmt::Statement))::Union{Nothing,TypeRef}
+    stmt isa Expr && (stmt.head === :invoke || stmt.head === :call) || return nothing
+    types = TypeList()
+    for a in _operands(stmt.args[(stmt.head === :invoke ? 2 : 1):end])
+        T = _argument_type(ir, a)
+        T.type isa Type || return nothing
+        push!(types, T.type)
+    end
+    return TypeRef(_tuple_type(types))
+end
+_argument_type(ir::IRCode, a::Operand)::TypeRef = TypeRef(widen_type(CC.argextype(
+    _raw(a), ir)))
 # The first call that `unsupported` names, among those that the call `tt` reaches
 function _find_call(unsupported::FuncRef, tt::TypeRef, config::IRDiffConfig,
         world::UInt, seen::Set{TypeRef})::Union{Nothing,TypeRef}

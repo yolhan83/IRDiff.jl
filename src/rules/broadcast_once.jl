@@ -68,23 +68,9 @@ end
         !any(_is_stored, vals))
 end
 
-# A complex argument has two directions, its real and its imaginary part
-function _n_partials(@nospecialize(T))
-    T <: AbstractFloat ? 1 : T <: Complex{<:AbstractFloat} ? 2 : 0
-end
-# For each argument the place of its first partial, or 0
-function _partial_places(@nospecialize(As))
-    places, n = Int[], 0
-    for T in fieldtypes(As)
-        k = _n_partials(T)
-        push!(places, k == 0 ? 0 : n + 1)
-        n += k
-    end
-    return places, n
-end
-# With at least `Min` directions
+# One direction for each partial, at least `Min`
 @generated function _partial_seeds(::Type{As}, ::Val{Min}) where {As<:Tuple,Min}
-    places, n = _partial_places(As)
+    places, n = _partial_places(TypeRef(As))
     n = max(n, Min)
     seeds = Expr(:tuple)
     for (T, at) in zip(fieldtypes(As), places)
@@ -92,7 +78,7 @@ end
         push!(seeds.args,
             Expr(:tuple,
                 (b == at ? :(one($T)) :
-                 b == at + 1 && _n_partials(T) == 2 ? :($T(im)) : :(zero($T))
+                 b == at + 1 && _n_partials(TypeRef(T)) == 2 ? :($T(im)) : :(zero($T))
                 for b in 1:n)...))
     end
     return :((Val($n), Val($(Tuple(at != 0 for at in places))), $seeds))
@@ -104,10 +90,10 @@ end
 end
 @inline function _record_kernel(f::F, args::Tuple) where {F}
     As = Tuple{map(_bc_eltype, args)...}
-    w, mask, seeds = _partial_seeds(As, Val(0))
-    k = _batch_dual_kernel(w, f, mask)
-    T = Base.promote_op(k, map(_bc_eltype, args)..., map(typeof, seeds)...)
-    T <: _BatchDualResult && T !== Union{} && return _new_record_kernel(w, k, seeds)
+    if _all_derived(f) && _all_numbers(f, args)
+        w, mask, seeds = _partial_seeds(As, Val(1))
+        return _new_record_kernel(w, _tangent_kernel(mask, f), seeds)
+    end
     # The plan of a function has another form for a single direction
     w2, mask, seeds2 = _partial_seeds(As, Val(2))
     return _new_record_kernel(
@@ -120,7 +106,7 @@ end
 @inline _run_once(::Nothing, bc::_BC) = Base.Broadcast.materialize(bc)
 @inline _run_once(dest::AbstractArray, bc::_BC) = Base.Broadcast.materialize!(
     similar(dest, Base.Broadcast.combine_eltypes(bc.f, bc.args)), bc)
-_broadcast_once(dest, bc) = _run_once(dest, bc)
+_broadcast_once(dest, bc) = _run_once(dest, _plain(bc))
 
 @inline function _recorded_broadcast(dest, bc::_BC{S}) where {S}
     flat = _flatten(bc)
@@ -157,10 +143,10 @@ end
 end
 @inline @generated function _pull_records!(
         dargs::Tuple, dy, records, args::A) where {A<:Tuple}
-    places, _ = _partial_places(Tuple{map(_bc_eltype_type, fieldtypes(A))...})
+    places, _ = _partial_places(TypeRef(Tuple{map(_bc_eltype_type, fieldtypes(A))...}))
     return Expr(:block,
         (:(_pull_record!(getfield(dargs, $i), dy, records,
-             _PullPartial{$at,$(_n_partials(_bc_eltype_type(fieldtype(A, i))))}()))
+             _PullPartial{$at,$(_n_partials(TypeRef(_bc_eltype_type(fieldtype(A, i)))))}()))
         for (i, at) in enumerate(places) if at != 0)..., :nothing)
 end
 struct _PullPartial{At,N} end
@@ -194,8 +180,9 @@ struct _PushPartials{Places} end
     return Expr(:block, Expr(:meta, :inline), :(convert(T, $ex)))
 end
 @generated function _push_kernel(args::A, ds::D) where {A<:Tuple,D<:Tuple}
-    places, _ = _partial_places(Tuple{map(_bc_eltype_type, fieldtypes(A))...})
-    return _PushPartials{Tuple((places[i], _n_partials(_bc_eltype_type(fieldtype(A, i))))
+    places, _ = _partial_places(TypeRef(Tuple{map(_bc_eltype_type, fieldtypes(A))...}))
+    return _PushPartials{Tuple((places[i],
+                                   _n_partials(TypeRef(_bc_eltype_type(fieldtype(A, i)))))
     for i in eachindex(places) if fieldtype(D, i) !== Nothing)}()
 end
 @inline function _push_records(y, records, args::Tuple, ds::Tuple)
@@ -205,7 +192,7 @@ end
 @inline function forward_rule(::typeof(_broadcast_once), xs::Tuple{Any,_BC}, dxs::Tuple)
     dest, bc = xs
     d = dxs[2]
-    d === nothing && return (_run_once(dest, bc), nothing)
+    d === nothing && return (_broadcast_once(dest, bc), nothing)
     records = _recorded_broadcast(dest, bc)
     y = _recorded_value.(records)
     return (y,
@@ -216,7 +203,7 @@ end
         w::Val{B}, ::typeof(_broadcast_once), xs::Tuple{Any,_BC}, dxs::Tuple) where {B}
     dest, bc = xs
     d = dxs[2]
-    d === nothing && return (_run_once(dest, bc), nothing)
+    d === nothing && return (_broadcast_once(dest, bc), nothing)
     records = _recorded_broadcast(dest, bc)
     y, args = _recorded_value.(records), _flatten(bc).args
     dys = ntuple(w) do b

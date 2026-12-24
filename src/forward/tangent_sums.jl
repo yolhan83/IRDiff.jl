@@ -15,6 +15,12 @@ for (T, name) in ((Float64, "double"), (Float32, "float"), (Float16, "half"))
 end
 @inline _sub_any_order(a::T, b::T) where {T} = _add_any_order(a, -b)
 
+# The derivative of a function given to a broadcast is differentiated again from its compiled code
+@inline forward_rule(::typeof(_add_any_order), xs::Tuple{T,T}, dxs::Tuple) where {T<:Base.IEEEFloat} = (
+    _add_any_order(xs...), last(forward_rule(+, xs, dxs)))
+@inline forward_rule(w::Val, ::typeof(_add_any_order), xs::Tuple{T,T}, dxs::Tuple) where {T<:Base.IEEEFloat} = (
+    _add_any_order(xs...), last(forward_rule(w, +, xs, dxs)))
+
 # Statements of the body of a loop that add a term to one of its variables, between its value at the start of the
 # iteration and the one that it passes on
 function _loop_sums(index::_AnalysisIndex)::Set{Int}

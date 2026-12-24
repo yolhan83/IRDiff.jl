@@ -251,6 +251,13 @@ end
 @inline function _mixed_binary_rev(::Type{C}, f, x, y, dy) where {C<:Tuple}
     return _project_numbers(C, prim_binary_rev(f, x, y, dy))
 end
+# A real and a complex operand: the cotangent of the real one is real. That of a constant is not used, and may be of another type.
+@inline function _real_and_complex_rev(::Type{C}, f, x, y, dy) where {C<:Tuple}
+    dx1, dx2 = prim_binary_rev(f, x, y, dy)
+    return (_real_cotangent(fieldtype(C, 1), dx1), _real_cotangent(fieldtype(C, 2), dx2))
+end
+@inline _real_cotangent(::Type, d) = d
+@inline _real_cotangent(::Type{<:Real}, d::Complex) = real(d)
 @inline _project_numbers(::Type{C}, ds::Tuple) where {C<:Tuple} = ntuple(
     i -> _project_number(fieldtype(C, i), ds[i]), Val(fieldcount(C)))
 @inline _project_number(::Type{Nothing}, d) = nothing

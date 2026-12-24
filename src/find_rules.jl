@@ -115,7 +115,10 @@ function _call_rules(
     return _call_rules(noted.f, noted.argtypes, noted.kind, config, calls,
         length(all) - length(calls))
 end
-_has_only_own_rule(c::CallRules) = length(c.rules) == 1 && c.rules[1].source === :IRDiff
+function _has_only_own_rule(c::CallRules)
+    isempty(c.calls) && length(c.rules) == 1 &&
+        c.rules[1].source === :IRDiff
+end
 function _call_rules(f::FuncRef, argtypes::TypeRef, kind::Symbol, config::IRDiffConfig,
         calls::Vector{CallRules}, hidden::Int)::CallRules
     used = _RULE_SOURCES[kind]
@@ -188,6 +191,7 @@ end
 function _short_type(@nospecialize(T))
     if T isa DataType && T <: Base.Broadcast.Broadcasted
         F = fieldtype(T, :f)
+        F <: _Derived && (F = fieldtype(F, :f))
         return string(Base.issingletontype(F) ? _function_name(F.instance) : "f", ".(…)")
     end
     T isa DataType && T <: Function && Base.issingletontype(T) &&

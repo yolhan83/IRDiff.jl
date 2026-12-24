@@ -5,7 +5,6 @@ function clear_plan_cache!()
     try
         _clear_plans!()
         _clear_call_effects!()
-        _clear_own_rules!()
         _clear_called_effects!()
         _clear_memory_summaries!()
         _clear_forward_plans!()

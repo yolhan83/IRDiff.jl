@@ -57,6 +57,12 @@ function _emit_prim_binary_rev!(
             Expr(:call, GlobalRef(IRDiff, :_mixed_binary_rev),
                 out_t.type, fn.f, _raw(rx1), _raw(rx2), _raw(dy)), out_t)
     end
+    if (t1.type <: Real && t2.type <: Complex || t1.type <: Complex && t2.type <: Real) &&
+       hasmethod(pbr, Tuple{Core.Typeof(fn.f),widen_type(t1.type),widen_type(t2.type),Any})
+        return emit!(rev_b, rev_block,
+            Expr(:call, GlobalRef(IRDiff, :_real_and_complex_rev),
+                out_t.type, fn.f, _raw(rx1), _raw(rx2), _raw(dy)), out_t)
+    end
     # Prefer 4-arg (fn, x1, x2, dy) if method matches
     if hasmethod(pbr, Tuple{Core.Typeof(fn.f),widen_type(t1.type),widen_type(t2.type),Any})
         return emit!(rev_b, rev_block,

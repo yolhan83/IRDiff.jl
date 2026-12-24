@@ -2,20 +2,11 @@
  Single-Pass Reverse Kernel for CPU Fused Broadcasts (O(1) kernel evals)
 =============================================================================#
 
-@inline function _node_pullback(
-        ::typeof(Base.literal_pow), dy, ::typeof(^), x, ::Val{P}) where {P}
-    return (nothing, prim_binary_rev(^, x, P, dy)[1], nothing)
-end
-@inline _node_pullback(f::F, dy, args::Vararg{Any,N}) where {F,N} = scalar_pullback(
-    f, dy, args...)
-
 @inline _bc_elem(a::AbstractArray, i) = @inbounds a[i]
 @inline _bc_elem(a::Base.RefValue, i) = a[]
 @inline _bc_elem(a, i) = a
 
-@inline _can_fused_rev_arg(::Type{T}) where {T} = !(T <: _ScalarDual ||
-                                                    T <: AbstractArray{<:_ScalarDual} ||
-                                                    T <: Complex ||
+@inline _can_fused_rev_arg(::Type{T}) where {T} = !(T <: Complex || T <: Tuple ||
                                                     T <: AbstractArray{<:Complex} ||
                                                     T <: AbstractGPUArray ||
                                                     T <: PartialMatrix)
@@ -29,7 +20,7 @@ end
 @generated function _can_use_fused_rev(
         ::Type{D}, ::Type{DY}, ::Type{F}, ::Type{A}) where {D<:Tuple,DY,F,A<:Tuple}
     (DY <: AbstractArray && !(DY <: AbstractGPUArray) && !(DY <: PartialMatrix) &&
-     eltype(DY) <: AbstractFloat && !(eltype(DY) <: _ScalarDual)) || return false
+     eltype(DY) <: AbstractFloat) || return false
     F <: _Fused || return false
     N = fieldcount(A)
     fieldcount(D) == N || return false
@@ -45,119 +36,6 @@ end
     h = t[1]
     ok = !(h isa AbstractArray) || axes(h) == ax
     return ok && _same_axes_all(ax, Base.tail(t))
-end
-
-struct _BCRef
-    kind::Symbol
-    index::Int
-    active::Bool
-    value::Union{Expr,Symbol}
-end
-
-@generated function _fused_pullback_kernel(
-        k::_Fused{Tree,Fs}, ::Val{ActMask}, dy, args::Vararg{Any,N}) where {
-        Tree,Fs,ActMask,N}
-    fwd_stmts = Expr[]
-    rev_stmts = Expr[]
-    leaf_grad = Dict{Int,Symbol}()
-
-    # Post-order walk: emit forward SSA values for non-root internal nodes, track active subtrees
-    node_counter = Ref(0)
-    node_info = Dict{Int,Tuple{Int,Vector{_BCRef},Bool,Symbol}}()
-    node_deriv = Dict{Int,Tuple{Symbol,Bool}}() # nid => (deriv_sym, is_singular) for fused unary nodes
-    node_order = Int[]
-
-    function walk(t, is_root::Bool)::_BCRef
-        if t isa Int
-            return _BCRef(:leaf, t, ActMask[t], :(getfield(args, $t)))
-        end
-        fn_idx = t[1]::Int
-        children = Base.tail(t)
-        child_refs = _BCRef[]
-        sub_act = false
-        for c in children
-            r = walk(c, false)::_BCRef
-            push!(child_refs, r)
-            sub_act |= r.active
-        end
-        node_counter[] += 1
-        nid = node_counter[]
-        vsym = Symbol(:v_, nid)
-        if !is_root
-            cvals = Union{Expr,Symbol}[r.value for r in child_refs]
-            FT = fieldtype(Fs, fn_idx)
-            if sub_act && length(cvals) == 1 && FT isa DataType &&
-               Base.issingletontype(FT) &&
-               _is_scalar_unary_func(FT.instance)
-                psym = Symbol(:vd_, nid)
-                dfsym = Symbol(:df_, nid)
-                push!(fwd_stmts,
-                    :($psym = value_and_deriv(getfield(fs, $fn_idx), $(cvals[1]))))
-                push!(fwd_stmts, :($vsym = getfield($psym, 1)))
-                push!(fwd_stmts, :($dfsym = getfield($psym, 2)))
-                node_deriv[nid] = (dfsym, FT.instance in _SCALAR_SINGULAR_UNARY_FUNCS)
-            else
-                push!(fwd_stmts, :($vsym = getfield(fs, $fn_idx)($(cvals...))))
-            end
-        end
-        node_info[nid] = (fn_idx, child_refs, sub_act, vsym)
-        push!(node_order, nid)
-        return _BCRef(:node, nid, sub_act, vsym)
-    end
-
-    root_ref = walk(Tree, true)
-    if root_ref.kind === :leaf
-        if ActMask[root_ref.index]
-            leaf_grad[root_ref.index] = :dy
-        end
-    else
-        root_nid = root_ref.index
-        d_syms = Dict{Int,Symbol}(root_nid => :dy)
-        for nid in reverse(node_order)
-            fn_idx, child_refs, sub_act, _ = node_info[nid]
-            sub_act || continue
-            dsym = d_syms[nid]
-            cvals = Union{Expr,Symbol}[r.value for r in child_refs]
-            if haskey(node_deriv, nid)
-                dfsym, is_sing = node_deriv[nid]
-                r = child_refs[1]
-                ck_sym = Symbol(:d_, nid, :_1)
-                if is_sing
-                    push!(rev_stmts,
-                        :($ck_sym = _singular_product(conj($dfsym), $dsym)))
-                else
-                    push!(rev_stmts, :($ck_sym = conj($dfsym) * $dsym))
-                end
-                if r.kind === :node
-                    d_syms[r.index] = ck_sym
-                else
-                    leaf_grad[r.index] = ck_sym
-                end
-            else
-                gsym = Symbol(:g_, nid)
-                push!(rev_stmts,
-                    :($gsym = _node_pullback(getfield(fs, $fn_idx), $dsym, $(cvals...))))
-                for (k_i, r) in enumerate(child_refs)
-                    r.active || continue
-                    ck_sym = Symbol(:d_, nid, :_, k_i)
-                    push!(rev_stmts, :($ck_sym = getfield($gsym, $k_i)))
-                    if r.kind === :node
-                        d_syms[r.index] = ck_sym
-                    else
-                        leaf_grad[r.index] = ck_sym
-                    end
-                end
-            end
-        end
-    end
-
-    ret_elems = Any[haskey(leaf_grad, j) ? leaf_grad[j] : :nothing for j in 1:N]
-    return Expr(:block,
-        Expr(:meta, :inline),
-        :(fs = getfield(k, :fs)),
-        fwd_stmts...,
-        rev_stmts...,
-        Expr(:tuple, ret_elems...))
 end
 
 @generated function _bc_fused_rev!(
@@ -189,7 +67,7 @@ end
             push!(init_stmts, :($dsym = getfield(dargs, $i)))
             push!(arr_types, DT)
             push!(accum_stmts,
-                :(@inbounds $dsym[idx] += convert(eltype($dsym), getfield(gs, $i))))
+                :(@inbounds $dsym[idx] += _project_number(eltype($dsym), getfield(gs, $i))))
             push!(ret_elems, dsym)
         elseif DT <: Base.RefValue
             dsym = Symbol(:dr_, i)
@@ -197,13 +75,13 @@ end
             ET = eltype(DT)
             push!(init_stmts, :($dsym = getfield(dargs, $i)))
             push!(init_stmts, :($ssym = zero($ET)))
-            push!(accum_stmts, :($ssym += convert($ET, getfield(gs, $i))))
+            push!(accum_stmts, :($ssym += _project_number($ET, getfield(gs, $i))))
             push!(fin_stmts, :($dsym[] += $ssym))
             push!(ret_elems, dsym)
         else
             ssym = Symbol(:sn_, i)
             push!(init_stmts, :($ssym = getfield(dargs, $i)))
-            push!(accum_stmts, :($ssym += convert($DT, getfield(gs, $i))))
+            push!(accum_stmts, :($ssym += _project_number($DT, getfield(gs, $i))))
             push!(ret_elems, ssym)
         end
     end
@@ -211,8 +89,7 @@ end
     # Avoid multi-arg `eachindex(a1, a2, ...)` which pulls in Base's dynamic `_join_comma_and` error path.
     use_linear = all(T -> IndexStyle(T) === IndexLinear(), arr_types)
     iter_ex = use_linear ? :(eachindex(IndexLinear(), dy)) : :(CartesianIndices(axes(dy)))
-    call_ex = Expr(:call, :_fused_pullback_kernel, :f, :(Val{$act_mask}()), :(dy[idx]),
-        elem_exprs...)
+    call_ex = :(_Cotangents{$act_mask}(f)(dy[idx], $(elem_exprs...)))
     loop_ex = quote
         @inbounds for idx in $iter_ex
             gs = $call_ex
@@ -226,26 +103,6 @@ end
         Expr(:tuple, ret_elems...))
 end
 
-@inline function _is_dual_safe_bc_fn_type(@nospecialize(F))::Bool
-    F isa DataType && Base.issingletontype(F) || return false
-    f = F.instance
-    return _is_scalar_unary_func(f) ||
-           f === Base.:+ || f === Base.:- || f === Base.:* ||
-           f === Base.:/ || f === Base.:\ || f === Base.:^ ||
-           f === Base.literal_pow || f === abs2 || f === conj ||
-           f === atan || f === hypot
-end
-
-@inline @generated function _all_dual_safe_bc(::Type{_Fused{Tree,Fs}}) where {Tree,Fs}
-    return all(i -> _is_dual_safe_bc_fn_type(fieldtype(Fs, i)), 1:fieldcount(Fs))
-end
-@inline _all_dual_safe_bc(::Type) = false
-
-# Alias for primitive-only CPU fused reverse loops: inlined in 1st-order reverse mode,
-# intercepted by fused `_ScalarDual`/`_BatchDual` rules in 2nd-order forward-over-reverse.
-@inline _bc_fused_rev_prim!(dargs::Tuple, dy::AbstractArray, f::_Fused, flat_args::Tuple) = _bc_fused_rev!(
-    dargs, dy, f, flat_args)
-
 """
     gpu_materialize_rev!(dargs, dy, bc)
 
@@ -255,25 +112,21 @@ fused reverse loop (`O(1)` kernel evaluations regardless of argument count); oth
 executes a fused GPU broadcast per active argument in `dargs` with `unbroadcast_add!`.
 """
 function gpu_materialize_rev!(dargs::Tuple, dy, bc::Base.Broadcast.Broadcasted)
-    flat = _flatten(bc)
+    flat = _flatten_derived(bc)
     if _can_use_fused_rev(typeof(dargs), typeof(dy), typeof(flat.f), typeof(flat.args)) &&
        _same_axes_all(axes(dy), flat.args) && _same_axes_all(axes(dy), dargs)
-        return eltype(dy) <: Base.IEEEFloat && _all_dual_safe_bc(typeof(flat.f)) ?
-               _bc_fused_rev_prim!(dargs, dy, flat.f, flat.args) :
-               _bc_fused_rev!(dargs, dy, flat.f, flat.args)
+        return _bc_fused_rev!(dargs, dy, flat.f, flat.args)
     end
     return _bc_rev_steps(dargs, dy, flat.f, flat.args)
 end
 
 function gpu_materialize_rev!(::Nothing, dy, bc::Base.Broadcast.Broadcasted)
-    flat = _flatten(bc)
+    flat = _flatten_derived(bc)
     N = length(flat.args)
     dargs = _default_bc_dargs(Val(1), Val(N), flat.args)
     if _can_use_fused_rev(typeof(dargs), typeof(dy), typeof(flat.f), typeof(flat.args)) &&
        _same_axes_all(axes(dy), flat.args) && _same_axes_all(axes(dy), dargs)
-        return eltype(dy) <: Base.IEEEFloat && _all_dual_safe_bc(typeof(flat.f)) ?
-               _bc_fused_rev_prim!(dargs, dy, flat.f, flat.args) :
-               _bc_fused_rev!(dargs, dy, flat.f, flat.args)
+        return _bc_fused_rev!(dargs, dy, flat.f, flat.args)
     end
     return _bc_rev_steps(dargs, dy, flat.f, flat.args)
 end
@@ -296,7 +149,7 @@ Saves `copy(dest)` only when `NeedSave == true`.
 @inline function gpu_materialize_inplace_fwd!(
         dest, bc::Base.Broadcast.Broadcasted, ::Val{NeedSave}) where {NeedSave}
     saved = NeedSave ? copy(dest) : nothing
-    Base.Broadcast.materialize!(dest, bc)
+    Base.Broadcast.materialize!(dest, _plain(bc))
     return (dest, saved)
 end
 

@@ -252,7 +252,7 @@ function _type_contains_gpu(T::TypeRef)::Bool
             _type_contains_gpu(p) && return true
         end
     end
-    if T.type <: Base.Broadcast.Broadcasted
+    if T.type <: Union{Base.Broadcast.Broadcasted,Base.RefValue}
         for p in _type_params(T)
             _type_contains_gpu(p) && return true
         end

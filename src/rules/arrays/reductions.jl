@@ -108,21 +108,22 @@ Supports `op === +`, `op === max`, `op === min`, and `op === *`.
 """
 function gpu_mapreduce_rev!(dx, f::F, op, x, y, dy; dims = Colon()) where {F}
     dx === nothing && return nothing
+    k = _flatten_derived(Base.Broadcast.broadcasted(f, x)).f
     if op === Base.:+ || op === Base.add_sum
-        dx .+= _BwdSeeded{F,1}(f).(dy, x)
+        dx .+= _bc_arg_deriv(k, Val(1), dy, (x,))
         return dx
     elseif op === max || op === Base.max || op === min || op === Base.min
         fx = f.(x)
         mask = (fx .== y)
         counts = max.(sum(mask; dims = dims), 1)
         dfx = ifelse.(mask, dy ./ counts, zero(eltype(fx)))
-        dx .+= _BwdSeeded{F,1}(f).(dfx, x)
+        dx .+= _bc_arg_deriv(k, Val(1), dfx, (x,))
         return dx
     elseif op === Base.:* || op === Base.mul_prod
         fx = f.(x)
         dfx = fill!(similar(fx), zero(eltype(fx)))
         gpu_prod_rev!(dfx, fx, y, dy; dims = dims)
-        dx .+= _BwdSeeded{F,1}(f).(dfx, x)
+        dx .+= _bc_arg_deriv(k, Val(1), dfx, (x,))
         return dx
     else
         throw(ArgumentError("Unsupported GPU mapreduce operator: $op"))

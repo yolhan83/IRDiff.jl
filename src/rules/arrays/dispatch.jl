@@ -74,8 +74,13 @@ end
     end
     return similar(bc, eltype(A))
 end
+@inline function _call_and_keep(config::ReverseConfig,
+        f::typeof(Base.Broadcast.materialize), bc::Base.Broadcast.Broadcasted)
+    y = f(_plain(bc))
+    return (y, keep(config, f, y, (bc,)))
+end
 @inline function _buffered_broadcast(s, bc)
-    ibc = Base.Broadcast.instantiate(bc)
+    ibc = Base.Broadcast.instantiate(_plain(bc))
     return (copyto!(_broadcast_buffer(s, ibc), ibc), nothing)
 end
 

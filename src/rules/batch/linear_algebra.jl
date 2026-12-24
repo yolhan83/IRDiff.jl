@@ -398,8 +398,12 @@ end
     y = norm(x, p)
     dx === nothing && return (y, nothing)
     if isinf(p)
-        _, da = _jvp_mapreduce_batch(Val(B), abs, nothing, p > 0 ? max : min, x, dx, (;))
-        return (y, _btas_type(y, da))
+        a = abs.(x)
+        return (y,
+            TangentBatch(ntuple(
+                b -> _reduced_tangent(
+                    p > 0 ? max : min, a, _abs_tangent(x, _lane(dx, b)), y, (;), nothing),
+                Val(B))))
     end
     z = iszero(y)
     scale = z ? zero(y) : y^(1 - p)

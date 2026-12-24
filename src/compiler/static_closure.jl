@@ -374,6 +374,12 @@ function _to_static_closure(
     end
 end
 
+# The derivative of a function given to a broadcast is called at a single place, in a loop that is only vectorized without calls
+function _always_inline!(::_StaticClosure{ID}) where {ID}
+    @lock _STATIC_LOCK _STATIC_SRCS[ID].inlining=0x01
+    return nothing
+end
+
 """
     static_prep(prep::ADPrep) -> ADPrep
     static_prep(prep::ForwardADPrep) -> ForwardADPrep

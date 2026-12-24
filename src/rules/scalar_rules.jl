@@ -1,7 +1,6 @@
 # Single source of truth for scalar derivatives in IRDiff.jl.
 # Used by:
 #   - `src/rules/primitives.jl` (`prim_unary_rev`, `prim_binary_rev`, `has_primitive_rule`)
-#   - `src/rules/arrays/scalar_dual.jl` (`_ScalarDual` math methods, `_is_known_prim_unary`, `_is_known_prim_binary`)
 #   - `src/rules/forward/scalars.jl` (`value_and_deriv`, `forward_rule` unary & binary)
 
 #=============================================================================
@@ -33,7 +32,6 @@
 @inline _tz(::Nothing, y) = zero(y)
 @inline _tz(dx, y) = dx
 
-# Extended in `arrays/scalar_dual.jl` for `_ScalarDual` (supports nested duals cleanly).
 @inline _dual_primal(x) = x
 @inline _is_zero_deriv(x) = iszero(x)
 @inline _is_finite_deriv(x) = isfinite(x)
@@ -48,7 +46,7 @@
 @inline _tscale_singular(J, dx) = _singular_product(J, dx)
 
 # Type- and precision-preserving real floating constant (works for Float16/32/64, BigFloat,
-# Complex, Int, _ScalarDual, and ForwardDiff.Dual without recursion or Float64 truncation).
+# Complex, Int, and ForwardDiff.Dual without recursion or Float64 truncation).
 @inline _real_float_const(x, c) = oftype(float(real(_dual_primal(x))), c)
 
 #=============================================================================
@@ -91,7 +89,7 @@ const _SCALAR_BINARY_FUNCS = (
     value_and_deriv(f, x) -> (f(x), f'(x))
 
 Compute primal value and holomorphic/real derivative of scalar unary function `f` at `x`.
-Used by forward-mode `forward_rule` and `_ScalarDual` arithmetic.
+Used by forward-mode `forward_rule`.
 """
 function value_and_deriv end
 

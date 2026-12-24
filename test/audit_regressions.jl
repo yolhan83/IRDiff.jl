@@ -362,7 +362,7 @@ EnzymeCore.EnzymeRules.inactive_type(::Type{_AuditInactiveCfg}) = true
     end
 
     @testset "Unified scalar table, Float32 accuracy, and world-age cache" begin
-        # Unary functions unified across reverse, forward, and _ScalarDual
+        # Unary functions unified across reverse and forward
         for fn in (sinpi, cospi, tanpi, rad2deg, deg2rad)
             ref_d = _AUDIT_FDM(fn, 0.37)
             ref_g = FiniteDifferences.grad(_AUDIT_FDM, v -> sum(fn.(v)), [0.23, 0.41])[1]
@@ -1329,7 +1329,5 @@ end
                 @test DI.hessian(f, DI.SecondOrder(outer, backend), x) ≈ H
             end
         end
-        d = IRDiff._ScalarDual(0.3, 1.0)
-        @test_throws ArgumentError IRDiff._bwd_eval_arg(abs2, 1.0, Val(1), complex(d, d))
     end
 end

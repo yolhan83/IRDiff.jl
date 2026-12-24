@@ -201,13 +201,15 @@ end
     p == 2 && return forward_rule(norm, (x,), (dx,))
     y = norm(x, p)
     if isinf(p)
-        a, da = _jvp_mapreduce(abs, nothing, p > 0 ? max : min, x, dx, (;))
-        return (y, convert(typeof(y), da))
+        return (y,
+            _reduced_tangent(
+                p > 0 ? max : min, abs.(x), _abs_tangent(x, dx), y, (;), nothing))
     end
     # d‖x‖ₚ = ‖x‖ₚ^(1-p) Σ |xᵢ|^(p-2) Re(conj(xᵢ) dxᵢ)
     s = sum(Base.Broadcast.instantiate(Base.Broadcast.broadcasted(_NormTerm(p), x, dx)))
     return (y, iszero(y) ? zero(y) : convert(typeof(y), y^(1 - p) * s))
 end
+@inline _abs_tangent(x, dx) = real.(conj.(sign.(x)) .* dx)
 struct _NormTerm{P}
     p::P
 end

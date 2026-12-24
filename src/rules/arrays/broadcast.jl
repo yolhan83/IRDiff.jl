@@ -26,8 +26,6 @@ _WithType{T}(f::F) where {T,F} = _WithType{T,F}(f)
     return Expr(:block, Expr(:meta, :inline), :(fs = getfield(k, :fs)), ex(Tree))
 end
 @inline @generated function _flatten(bc::BC) where {S,BC<:Base.Broadcast.Broadcasted{S}}
-    any(T -> T <: Base.Broadcast.Broadcasted, fieldtypes(fieldtype(BC, :args))) ||
-        return :(bc)
     fs, args = Any[], Any[]
     function walk(@nospecialize(B), ex)
         F = fieldtype(B, :f)
@@ -58,120 +56,21 @@ Forward pass for out-of-place `Base.Broadcast.materialize(bc)`.
 Returns `(y, bc)` where `y = Base.Broadcast.materialize(bc)`.
 """
 @inline function gpu_materialize_fwd(bc::Base.Broadcast.Broadcasted)
-    y = Base.Broadcast.materialize(bc)
+    y = Base.Broadcast.materialize(_plain(bc))
     return (y, bc)
 end
 
-# Fast single-arg fused pullback kernel using prim_unary_rev when possible
-@inline function _bc_arg_deriv(f::F, ::Val{I}, dy, flat_args::Tuple) where {F,I}
-    if length(flat_args) == 1 && _is_known_prim_unary(f)
-        return _bc_prim_unary_rev.(f, flat_args[1], dy)
-    else
-        return _BwdSeeded{F,I}(f).(dy, flat_args...)
-    end
+# The cotangent of the argument `I`
+@inline @generated function _bc_arg_deriv(
+        f::F, ::Val{I}, dy, flat_args::A) where {F,I,A<:Tuple}
+    mask = ntuple(==(I), fieldcount(A))
+    return :(_Cotangent{I}(_Cotangents{$mask}(f)).(dy, flat_args...))
 end
-
 @inline function _bc_arg_add_inplace!(
-        dx::AbstractArray, f::F, ::Val{I}, dy, flat_args::Tuple) where {F,I}
-    dx isa PartialMatrix &&
-        return _accumulate_broadcast!(dx, _bc_arg_deriv(f, Val(I), dy, flat_args))
-    if size(dx) == size(dy)
-        if length(flat_args) == 1 && _is_known_prim_unary(f)
-            dx .+= _bc_prim_unary_rev.(f, flat_args[1], dy)
-        else
-            dx .+= _BwdSeeded{F,I}(f).(dy, flat_args...)
-        end
-        return dx
-    else
-        dval = _bc_arg_deriv(f, Val(I), dy, flat_args)
-        return unbroadcast_add!(dx, dval)
-    end
-end
-
-# Multi-argument bitmask seeding for aliased broadcast operands (100% type-stable:
-# `mask::UInt64` is a runtime value field so zero dynamic dispatch & zero recompilation,
-# while all AbstractFloat args uniformly become `_ScalarDual{T}` and Integer/other args stay untouched).
-@inline _seed_mask(mask::UInt64, ::Val{J}) where {J} = ()
-@inline function _seed_mask(mask::UInt64, ::Val{J}, a, rest...) where {J}
-    head = if a isa AbstractFloat
-        bit = ((mask >> (J - 1)) & UInt64(1)) != UInt64(0)
-        _ScalarDual(a, ifelse(bit, one(a), zero(a)))
-    else
-        a
-    end
-    return (head, _seed_mask(mask, Val(J + 1), rest...)...)
-end
-
-# Written out for each argument: their types differ
-@inline @generated function _nest_mask(::Type{P}, mask::UInt64, args::A) where {P,A<:Tuple}
-    return Expr(:tuple,
-        (:(_nest(P, args[$j], (mask >> $(j - 1)) & UInt64(1) != UInt64(0)))
-        for j in 1:fieldcount(A))...)
-end
-
-struct _BwdSeededMask{F}
-    f::F
-    mask::UInt64
-end
-
-@inline function (b::_BwdSeededMask{F})(dy_el, args::Vararg{Any,N}) where {F,N}
-    P = _dual_base(args...)
-    if dy_el === nothing
-        return P === Union{} ? nothing : zero(P)
-    end
-    if P <: _ScalarDual
-        xs = _nest_mask(P, b.mask, args)
-        return dy_el * _extract_deriv(b.f(xs...), P)
-    end
-    res = b.f(_seed_mask(b.mask, Val(1), args...)...)
-    d = _extract_deriv(res, typeof(float(dy_el)))
-    return convert(typeof(dy_el), dy_el * d)
-end
-
-@inline _is_noncomplex_bc_arg(a) = !(a isa Complex || a isa AbstractArray{<:Complex})
-@inline _all_real_bc_args(::Tuple{}) = true
-@inline _all_real_bc_args(t::Tuple) = _is_noncomplex_bc_arg(t[1]) &&
-                                      _all_real_bc_args(Base.tail(t))
-
-@inline @generated function _already_seen_alias(
-        ::Val{I}, dargs::D, flat_args::A)::Bool where {I,D<:Tuple,A<:Tuple}
-    I <= 1 && return false
-    ex = :(getfield(dargs, 1) === getfield(dargs, $I) &&
-           getfield(flat_args, 1) === getfield(flat_args, $I))
-    for j in 2:(I - 1)
-        ex = :($ex || (getfield(dargs, $j) === getfield(dargs, $I) &&
-                getfield(flat_args, $j) === getfield(flat_args, $I)))
-    end
-    return ex
-end
-
-@inline @generated function _alias_mask(
-        ::Val{I}, darg_ref, arg_ref, dargs::D, flat_args::A)::UInt64 where {
-        I,D<:Tuple,A<:Tuple}
-    N = fieldcount(A)
-    (I::Int) > N && return UInt64(0)
-    ex = :((getfield(dargs, $I) === darg_ref && getfield(flat_args, $I) === arg_ref) ?
-           $(UInt64(1) << (I - 1)) : UInt64(0))
-    for k in (I + 1):N
-        bit = :((getfield(dargs, $k) === darg_ref && getfield(flat_args, $k) === arg_ref) ?
-                $(UInt64(1) << (k - 1)) : UInt64(0))
-        ex = :($ex | $bit)
-    end
-    return ex
-end
-
-@inline function _bc_arg_add_inplace_mask!(
-        dx::AbstractArray, f::F, mask::UInt64, dy, flat_args::Tuple) where {F}
-    kern = _BwdSeededMask{F}(f, mask)
-    dx isa PartialMatrix &&
-        return _accumulate_broadcast!(dx, kern.(dy, flat_args...))
-    if size(dx) == size(dy)
-        dx .+= kern.(dy, flat_args...)
-        return dx
-    else
-        dval = kern.(dy, flat_args...)
-        return unbroadcast_add!(dx, dval)
-    end
+        dx::AbstractArray, f::F, i::Val, dy, flat_args::Tuple) where {F}
+    dval = _bc_arg_deriv(f, i, dy, flat_args)
+    return dx isa PartialMatrix ? _accumulate_broadcast!(dx, dval) :
+           unbroadcast_add!(dx, dval)
 end
 
 # Written out for each argument: inference gives up on the types of a recursion over `Val`
@@ -187,21 +86,7 @@ end
     return if darg === nothing
         nothing
     elseif darg isa AbstractArray
-        if N <= 64 && eltype(darg) <: AbstractFloat &&
-           eltype(dy) <: AbstractFloat && _all_real_bc_args(flat_args)
-            if _already_seen_alias(Val(I), dargs, flat_args)
-                darg
-            else
-                mask = _alias_mask(Val(I), darg, flat_args[I], dargs, flat_args)
-                if count_ones(mask) > 1
-                    _bc_arg_add_inplace_mask!(darg, f, mask, dy, flat_args)
-                else
-                    _bc_arg_add_inplace!(darg, f, Val(I), dy, flat_args)
-                end
-            end
-        else
-            _bc_arg_add_inplace!(darg, f, Val(I), dy, flat_args)
-        end
+        _bc_arg_add_inplace!(darg, f, Val(I), dy, flat_args)
     elseif darg isa Base.RefValue
         dval = _bc_arg_deriv(f, Val(I), dy, flat_args)
         if darg[] isa Tuple

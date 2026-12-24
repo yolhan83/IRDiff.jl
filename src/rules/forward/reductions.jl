@@ -2,70 +2,104 @@
  Reductions
 =============================================================================#
 
-@inline Base.typemax(::Type{_ScalarDual{T}}) where {T<:Real} = _ScalarDual{T}(
-    typemax(T), zero(T))
-@inline Base.typemin(::Type{_ScalarDual{T}}) where {T<:Real} = _ScalarDual{T}(
-    typemin(T), zero(T))
+# The values are reduced as Base does. The tangent of the result is a sum over the elements, whose weights depend on the operator.
 
-# Reduce the two fields independently so LLVM can vectorize the mapped sum.
-@inline function _sum_dual_kernel(k, x, dx)
-    y = dy = zero(eltype(x))
+# The values of `f` over `x`, and their tangents
+@inline _mapped(::typeof(identity), ::Nothing, x, dx) = (x, dx)
+@inline function _mapped(f::F, df, x, dx) where {F}
+    bc = Base.Broadcast.broadcasted(f, x)
+    d = StructTangent{_BC}((nothing, df, (dx,), nothing))
+    is_gpu_array(x) && dx !== nothing || return _jvp_materialize(bc, d)
+    # A single call for each element: `f` may draw random numbers
+    pairs = Base.Broadcast.materialize(_kernel_broadcast(bc, d))
+    return (map(_dual_val, pairs), map(_dual_deriv, pairs))
+end
+
+@inline function _jvp_mapreduce(
+        f::F, df, op::O, x, dx, nt::NamedTuple, dinit = nothing) where {F,O}
+    if _is_sum(op) && isempty(nt) && df === nothing && dx !== nothing && f isa _Derived &&
+       _is_host_array(typeof(x)) && x isa StridedArray{<:Base.IEEEFloat} &&
+       dx isa StridedArray{eltype(x)}
+        return _sum_products(_tangent_kernel(Val((true,)), _as_fused(f, Val(1))), x, dx)
+    end
+    isempty(x) && return _reduced_nothing(f, op, x, nt, dinit)
+    v, dv = _mapped(f, df, x, dx)
+    y = mapreduce(identity, op, v; nt...)
+    return (y, _reduced_tangent(op, v, dv, y, nt, dinit))
+end
+# Base has its own answer, or error, without elements
+@inline function _reduced_nothing(f, op, x, nt::NamedTuple, dinit)
+    y = mapreduce(_plain_function(f), op, x; nt...)
+    return (y, to_tangent(y, dinit === nothing ? zero(y) : zero(y) .+ dinit))
+end
+# A single loop, without an array for the values. `dx` gives a tangent, or a tuple of tangents.
+@inline function _sum_products(k::K, x, dx) where {K}
+    T = Base.promote_op(k.f, eltype(x))
+    y = zero(T)
+    dy = _zero_sum(T, eltype(dx))
     @inbounds @simd for i in eachindex(x, dx)
-        v = k(x[i], dx[i])
-        y += v.val
-        dy += v.deriv
+        r = k(x[i], dx[i])
+        y += _dual_val(r)
+        dy = _add_sum(dy, r.deriv)
     end
-    return y, dy
+    return y, _tangent_batch(dy)
 end
+@inline _zero_sum(::Type{T}, ::Type) where {T} = zero(T)
+@inline _zero_sum(::Type{T}, ::Type{<:NTuple{B,Any}}) where {T,B} = ntuple(
+    Returns(zero(T)), Val(B))
+@inline _add_sum(a, d) = a + d
+@inline _add_sum(a, ::Nothing) = a
+@inline _add_sum(a::Tuple, d::TangentBatch) = map(+, a, d.vals)
 
-# Elements carry both value and derivative through the reduction operator
-#
-# `dinit`: the tangent of the keyword `init`
-@inline function _jvp_mapreduce(f, df, op, x, dx, nt::NamedTuple, dinit = nothing)
-    k = elementwise_kernel(f, df, (x,), (dx,))
-    # StridedVector also includes device arrays that forbid scalar indexing.
-    if (op === Base.add_sum || op === (+)) && isempty(nt) && k isa _DualKernel &&
-       x isa StridedVector{<:Union{Float32,Float64}} && dx isa StridedVector{eltype(x)} &&
-       _is_host_array(typeof(x)) && _is_host_array(typeof(dx)) &&
-       Base.promote_op(k, eltype(x), eltype(dx)) === _ScalarDual{eltype(x)}
-        return _sum_dual_kernel(k, x, dx)
-    end
-    bc = Base.Broadcast.instantiate(Base.Broadcast.broadcasted(
-        k, x, _drop_nothing((dx,))...))
-    return _reduce_duals(op, bc, nt, dinit)
-end
+@inline _is_sum(op) = op === (+) || op === Base.add_sum || op === Base.FastMath.add_fast
+@inline _is_product(op) = op === (*) || op === Base.mul_prod ||
+                          op === Base.FastMath.mul_fast
+@inline _is_extremum(op) = op === max || op === min || op === Base.FastMath.max_fast ||
+                           op === Base.FastMath.min_fast
 @inline _init_tangent(nt::NamedTuple, dnt) = haskey(nt, :init) ?
                                              tangent_getfield(nt.init, dnt, :init) : nothing
-# The operators of `FastMath` on dual numbers: Base gives the array of the result of a reduction the type of a number
-@inline _plain_op(op) = op
-@inline _plain_op(::typeof(Base.FastMath.max_fast)) = max
-@inline _plain_op(::typeof(Base.FastMath.min_fast)) = min
-@inline _plain_op(::typeof(Base.FastMath.add_fast)) = +
-@inline _plain_op(::typeof(Base.FastMath.mul_fast)) = *
-@inline _reduce_duals(op, bc, nt::NamedTuple, dinit) = _reduce_plain_duals(
-    _plain_op(op), bc, _dual_init(nt, dinit))
-# An `init` of the type of the numbers: the reduction gives dual numbers, and Base types its result after `init`
-@inline _dual_init(nt::NamedTuple, ::Nothing) = haskey(nt, :init) && nt.init isa Real ?
-                                                merge(
-    nt, (init = _ScalarDual(nt.init, zero(nt.init)),)) : nt
-@inline _dual_init(nt::NamedTuple, dinit) = merge(
-    nt, (init = _dual_number(nt.init, dinit),))
-@inline _dual_number(x::Real, dx) = _ScalarDual(x, convert(typeof(x), dx))
-@inline _dual_number(x::Complex, dx) = Complex(
-    _dual_number(real(x), real(dx)), _dual_number(imag(x), imag(dx)))
-@inline _dual_number(x::Tuple, dx::Tuple) = map(_dual_number, x, dx)
-_dual_number(x, dx) = _throw_active_init(x)
+@inline _dims_only(nt::NamedTuple) = haskey(nt, :dims) ? (dims = nt.dims,) : (;)
+@inline _result_type(y::Number) = typeof(y)
+@inline _result_type(y::AbstractArray) = eltype(y)
+
+"""
+    _reduced_tangent(op, v, dv, y, nt, dinit)
+
+Tangent of `y = reduce(op, v; nt...)`, where `dinit` is that of the keyword `init`.
+"""
+@inline _reduced_tangent(op, v, ::Nothing, y, nt::NamedTuple, ::Nothing) = nothing
+@inline function _reduced_tangent(op::O, v, dv, y, nt::NamedTuple, dinit) where {O}
+    dinit === nothing || dinit isa Number || _throw_active_init(nt.init)
+    dims = _dims_only(nt)
+    d = dv === nothing ? zero(v) : dv
+    if _is_sum(op)
+        dy = _tadd.(sum(d; dims...), dinit)
+    elseif _is_extremum(op)
+        # Equal elements share the derivative, as in reverse mode
+        m = v .== y
+        n = sum(m; dims...) .+ (haskey(nt, :init) ? nt.init .== y : false)
+        dy = sum(ifelse.(m, d, zero(eltype(d))); dims...) ./ max.(n, 1)
+        dinit === nothing ||
+            (dy = dy .+ ifelse.(nt.init .== y, dinit, zero(dinit)) ./ max.(n, 1))
+    elseif _is_product(op)
+        p = prod(v; dims...)
+        others = fill!(similar(v), zero(eltype(v)))
+        gpu_prod_rev!(
+            others, v, p, p isa Number ? one(p) : fill!(similar(p), one(eltype(p)));
+            dims = get(nt, :dims, Colon()))
+        dy = sum(others .* d; dims...)
+        haskey(nt, :init) && (dy = nt.init .* dy)
+        dinit === nothing || (dy = dy .+ p .* dinit)
+    else
+        _throw_unsupported_forward("a reduction by `$op`")
+    end
+    return to_tangent(y, _of_type.(_result_type(y), dy))
+end
+@inline _of_type(::Type{T}, d) where {T} = convert(T, d)
+@inline _of_type(::Type{T}, d::Complex) where {T<:Real} = convert(T, real(d))
 @noinline _throw_active_init(x) = throw(ArgumentError(
     "IRDiff forward mode cannot differentiate a reduction whose `init`, a `$(typeof(x))`, depends on the \
     differentiated arguments. Add it to the result of the reduction instead."))
-@inline function _reduce_plain_duals(op, bc, nt::NamedTuple)
-    if haskey(nt, :dims) && !(nt.dims isa Colon)
-        r = mapreduce(identity, op, Base.Broadcast.materialize(bc); nt...)
-        return (map(_dual_val, r), map(_dual_deriv, r))
-    end
-    r = mapreduce(identity, op, bc; nt...)
-    return (_dual_val(r), _dual_deriv(r))
-end
 
 const _NumArray = AbstractArray{<:Union{AbstractFloat,Complex{<:AbstractFloat}}}
 
@@ -105,27 +139,26 @@ const _Reduction = Union{typeof(sum),typeof(prod),typeof(maximum),typeof(minimum
 xs::Tuple{NamedTuple,typeof(mapreduce),Any,Any,_NumArray}, dxs::Tuple) = _jvp_mapreduce(
     xs[3], dxs[3], xs[4], xs[5], dxs[5], xs[1], _init_tangent(xs[1], dxs[1]))
 
-@inline function _jvp_extrema(f, df, x, dx, nt::NamedTuple, dinit = nothing)
-    k = elementwise_kernel(f, df, (x,), (dx,))
-    bc = Base.Broadcast.instantiate(Base.Broadcast.broadcasted(
-        k, x, _drop_nothing((dx,))...))
-    return _reduce_extrema(bc, dinit === nothing ? nt : _dual_init(nt, dinit))
+@inline function _jvp_extrema(f::F, df, x, dx, nt::NamedTuple, dinit = nothing) where {F}
+    v, dv = _mapped(f, df, x, dx)
+    y = extrema(v; nt...)
+    return (y, _extrema_tangent(v, dv, y, nt, dinit))
 end
 @inline function _jvp_mapreduce(
         f::Base.ExtremaMap, df, ::typeof(Base._extrema_rf), x, dx, nt::NamedTuple,
         dinit = nothing)
     return _jvp_extrema(f.f, tangent_getfield(f.f, df, :f), x, dx, nt, dinit)
 end
-@inline function _reduce_extrema(bc, nt::NamedTuple)
-    if haskey(nt, :dims) && !(nt.dims isa Colon)
-        r = extrema(Base.Broadcast.materialize(bc); nt...)
-        return (map(_extrema_val, r), map(_extrema_deriv, r))
+@inline _extrema_tangent(v, ::Nothing, y, nt::NamedTuple, ::Nothing) = nothing
+@inline function _extrema_tangent(v, dv, y, nt::NamedTuple, dinit)
+    function part(op, k)
+        _reduced_tangent(op, v, dv, y isa Tuple ? y[k] : map(t -> t[k], y),
+            haskey(nt, :init) ? merge(nt, (init = nt.init[k],)) : nt,
+            dinit === nothing ? nothing : dinit[k])
     end
-    r = extrema(bc; nt...)
-    return (_extrema_val(r), _extrema_deriv(r))
+    lo, hi = part(min, 1), part(max, 2)
+    return y isa Tuple ? (lo, hi) : map(tuple, lo, hi)
 end
-@inline _extrema_val(t::Tuple{Any,Any}) = (_dual_val(t[1]), _dual_val(t[2]))
-@inline _extrema_deriv(t::Tuple{Any,Any}) = (_dual_deriv(t[1]), _dual_deriv(t[2]))
 
 @inline forward_rule(::typeof(extrema), xs::Tuple{_NumArray}, dxs::Tuple) = _jvp_extrema(
     identity, nothing, xs[1], dxs[1], (;))

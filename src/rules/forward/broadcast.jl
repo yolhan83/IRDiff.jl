@@ -195,7 +195,7 @@ end
 @inline _kernel_values(kbc::_BC, value::V) where {V} = value.(Base.Broadcast.materialize(kbc))
 @inline _inactive_values(bc::_BC, d) = _may_write_tangents(bc, d) ?
                                        _kernel_values(_kernel_broadcast(bc, d), _dual_val) :
-                                       Base.Broadcast.materialize(bc)
+                                       Base.Broadcast.materialize(_plain(bc))
 
 @inline function _jvp_materialize(bc::_BC, d)
     R = Base.Broadcast.combine_eltypes(bc.f, bc.args)
@@ -252,7 +252,7 @@ end
     _tuple_bc_eval(bc, d, Val(N - 1))..., _jvp_tuple_bc_at(bc, d, Val(N)))
 
 @inline function _jvp_materialize(bc::_BC{Base.Broadcast.Style{Tuple}}, d)
-    d === nothing && return (Base.Broadcast.materialize(bc), nothing)
+    d === nothing && return (Base.Broadcast.materialize(_plain(bc)), nothing)
     return _jvp_materialize_tuple(bc, d, _tuple_bc_val_len(bc))
 end
 @inline _jvp_materialize_tuple(::_BC, d, ::Val{0}) = ((), nothing)
@@ -297,32 +297,16 @@ end
     a, da === nothing ? nothing : _component_tangent(a, da))
 
 @inline function _jvp_tuple_call(f::F, df::DF, vals::Tuple, dvals::Tuple) where {F,DF}
-    mask = _tangent_mask(dvals)
-    k = _dual_kernel(f, mask)
-    _any_host_array_val(dvals...) && return _jvp_tuple_plan_call(f, df, vals, dvals)
-    T = Base.promote_op(
-        k, map(Core.Typeof, vals)..., map(Core.Typeof, _drop_nothing(dvals))...)
-    return _select_tuple_call(T, k, f, df, vals, dvals)
-end
-@inline function _jvp_tuple_call(::Type{T}, df::DF, vals::Tuple, dvals::Tuple) where {T,DF}
-    mask = _tangent_mask(dvals)
-    k = _dual_kernel(T, mask)
-    _any_host_array_val(dvals...) && return _jvp_tuple_plan_call(T, df, vals, dvals)
-    R = Base.promote_op(
-        k, map(Core.Typeof, vals)..., map(Core.Typeof, _drop_nothing(dvals))...)
-    return _select_tuple_call(R, k, T, df, vals, dvals)
+    k = _as_fused(f, Val(length(vals)))
+    df === nothing && _all_derived(k) && _takes(f, vals) &&
+        _all_numbers(k, map(Ref, vals)) ||
+        return _jvp_tuple_plan_call(_plain_function(f), df, vals, dvals)
+    r = _tangent_kernel(_tangent_mask(dvals), k)(vals..., _drop_nothing(dvals)...)
+    return (_dual_val(r), r.deriv)
 end
 
-@inline function _select_tuple_call(
-        ::Type{T}, k, f, ::Nothing, vals, dvals) where {T<:_DualResult}
-    r = _apply_kernel(k, vals, dvals)
-    return (_dual_val(r), _dual_deriv(r))
-end
-@inline _select_tuple_call(::Type{Union{}}, k, f, ::Nothing, vals, dvals) = _jvp_tuple_plan_call(
-    f, nothing, vals, dvals)
-@inline _select_tuple_call(::Type{T}, k, f, df, vals, dvals) where {T} = _jvp_tuple_plan_call(
-    f, df, vals, dvals)
-
+@inline _takes(f, vals::Tuple) = true
+@inline _takes(::_Derived{T}, vals::Tuple) where {T} = vals isa T
 @inline @generated function _tuple_call_tt(::F, ::V) where {F,V<:Tuple}
     return Tuple{F,V.parameters...}
 end
@@ -367,7 +351,7 @@ end
         y = map(_dual_val, pairs)
         return (y, to_tangent(y, map(_dual_deriv, pairs)))
     end
-    y = Base.Broadcast.materialize(bc)
+    y = Base.Broadcast.materialize(_plain(bc))
     return (y, to_tangent(y, _broadcast_deriv(kbc)))
 end
 @inline _broadcast_deriv(kbc::_BC{S}) where {S} = Base.Broadcast.materialize(
@@ -386,7 +370,7 @@ end
     if !isconcretetype(R)
         # The elements decide the type of the array
         pairs = Base.Broadcast.materialize(kbc)
-        y = isempty(pairs) ? Base.Broadcast.materialize(bc) : _dual_val.(pairs)
+        y = isempty(pairs) ? Base.Broadcast.materialize(_plain(bc)) : _dual_val.(pairs)
         return (y, to_tangent(y, _dual_deriv.(pairs)))
     end
     y = similar(kbc, R)
@@ -410,7 +394,7 @@ end
     dest, bc = xs
     ddest, d = dxs
     if d === nothing
-        Base.Broadcast.materialize!(dest, bc)
+        Base.Broadcast.materialize!(dest, _plain(bc))
         ddest === nothing || fill!(ddest, zero(eltype(ddest)))
         return (dest, ddest)
     end
@@ -441,7 +425,7 @@ end
 # The derivative is written first: it still reads the old primal when `dest` appears in `bc`
 @inline function _run_broadcast!(style, dest, ddest, bc, k, args)
     Base.Broadcast.materialize!(ddest, Base.Broadcast.broadcasted(_KernelDeriv(k), args...))
-    Base.Broadcast.materialize!(dest, bc)
+    Base.Broadcast.materialize!(dest, _plain(bc))
     return nothing
 end
 @inline function _run_broadcast!(
@@ -450,245 +434,6 @@ end
         _BC{Base.Broadcast.DefaultArrayStyle{ndims(dest)}}(k, args, axes(dest)))
     _broadcast_loop!(dest, ddest, kbc)
     return nothing
-end
-
-@inline _bc_dual_el(x::T, ::Nothing) where {T} = x
-@inline _bc_dual_el(x::T, dx::T) where {T<:AbstractFloat} = _ScalarDual{T}(x, dx)
-@inline _bc_dual_el(x::Real, dx::Real) = _ScalarDual(x, dx)
-
-@generated function _bc_fused_rev_dual!(
-        dargs::D, ddargs::DD, dy::DY, ddy::DDY, f::F, flat_args::A,
-        dflat_args::DA) where {
-        D<:Tuple,DD,DY<:AbstractArray,DDY,F<:_Fused,A<:Tuple,DA}
-    N = fieldcount(A)
-    act_mask = ntuple(i -> fieldtype(D, i) !== Nothing, N)
-    init_stmts = Expr[]
-    elem_exprs = Any[]
-    dedup_elem_exprs = Any[]
-    arr_types = Type[DY]
-    DDY !== Nothing && push!(arr_types, DDY)
-    accum_stmts = Expr[]
-    dedup_accum_stmts = Expr[]
-    fin_stmts = Expr[]
-    ret_elems = Any[]
-    dret_elems = Any[]
-
-    act_in_arrs = Int[]
-    act_out_arrs = Int[]
-    for i in 1:N
-        AT = fieldtype(A, i)
-        DAT = DA === Nothing ? Nothing : fieldtype(DA, i)
-        if AT <: AbstractArray && eltype(AT) <: AbstractFloat && DAT !== Nothing &&
-           DAT <: AbstractArray && eltype(DAT) <: Real
-            push!(act_in_arrs, i)
-        end
-        DT = fieldtype(D, i)
-        DDT = DD === Nothing ? Nothing : fieldtype(DD, i)
-        if DT <: AbstractArray && DDT !== Nothing && DDT <: AbstractArray
-            push!(act_out_arrs, i)
-        end
-    end
-    can_dedup = length(act_in_arrs) >= 2 || length(act_out_arrs) >= 2
-    first_in = isempty(act_in_arrs) ? 0 : act_in_arrs[1]
-    first_out = isempty(act_out_arrs) ? 0 : act_out_arrs[1]
-
-    for i in 1:N
-        AT = fieldtype(A, i)
-        DAT = DA === Nothing ? Nothing : fieldtype(DA, i)
-        if AT <: AbstractArray
-            asym = Symbol(:a_, i)
-            push!(init_stmts, :($asym = getfield(flat_args, $i)))
-            push!(arr_types, AT)
-            if eltype(AT) <: AbstractFloat && DAT !== Nothing && DAT <: AbstractArray &&
-               eltype(DAT) <: Real
-                dasym = Symbol(:da_src_, i)
-                push!(init_stmts, :($dasym = getfield(dflat_args, $i)))
-                push!(arr_types, DAT)
-                push!(elem_exprs,
-                    :(_bc_dual_el(@inbounds($asym[idx]), @inbounds($dasym[idx]))))
-                push!(dedup_elem_exprs, :x_shared)
-            else
-                push!(elem_exprs, :(@inbounds $asym[idx]))
-                push!(dedup_elem_exprs, :(@inbounds $asym[idx]))
-            end
-        elseif AT <: Base.RefValue
-            if eltype(AT) <: AbstractFloat && DAT !== Nothing && DAT <: Base.RefValue &&
-               eltype(DAT) <: Real
-                rsym = Symbol(:r_, i)
-                push!(init_stmts,
-                    :($rsym = _bc_dual_el(
-                        getfield(flat_args, $i)[], getfield(dflat_args, $i)[])))
-                push!(elem_exprs, rsym)
-                push!(dedup_elem_exprs, rsym)
-            else
-                ex = :(_bc_elem(getfield(flat_args, $i), idx))
-                push!(elem_exprs, ex)
-                push!(dedup_elem_exprs, ex)
-            end
-        elseif AT <: AbstractFloat && DAT !== Nothing
-            ssym = Symbol(:s_, i)
-            push!(init_stmts,
-                :($ssym = _bc_dual_el(getfield(flat_args, $i), getfield(dflat_args, $i))))
-            push!(elem_exprs, ssym)
-            push!(dedup_elem_exprs, ssym)
-        else
-            ex = :(_bc_elem(getfield(flat_args, $i), idx))
-            push!(elem_exprs, ex)
-            push!(dedup_elem_exprs, ex)
-        end
-        DT = fieldtype(D, i)
-        DDT = DD === Nothing ? Nothing : fieldtype(DD, i)
-        if DT === Nothing
-            push!(ret_elems, :nothing)
-            push!(dret_elems, :nothing)
-        elseif DT <: AbstractArray
-            dsym = Symbol(:da_, i)
-            gsym = Symbol(:g_, i)
-            push!(init_stmts, :($dsym = getfield(dargs, $i)))
-            push!(arr_types, DT)
-            push!(accum_stmts, :($gsym = getfield(gs, $i)))
-            push!(accum_stmts,
-                :(@inbounds $dsym[idx] += convert(eltype($dsym), _dual_val($gsym))))
-            push!(ret_elems, dsym)
-            if DDT !== Nothing && DDT <: AbstractArray
-                ddsym = Symbol(:dda_, i)
-                push!(init_stmts, :($ddsym = getfield(ddargs, $i)))
-                push!(arr_types, DDT)
-                push!(accum_stmts,
-                    :(@inbounds $ddsym[idx] += convert(eltype($ddsym), _dual_deriv($gsym))))
-                push!(dret_elems, ddsym)
-            else
-                st = :(!_is_zero_deriv(_dual_deriv($gsym)) && _throw_const_write())
-                push!(accum_stmts, st)
-                push!(dedup_accum_stmts, :($gsym = getfield(gs, $i)))
-                push!(dedup_accum_stmts,
-                    :(@inbounds $dsym[idx] += convert(eltype($dsym), _dual_val($gsym))))
-                push!(dedup_accum_stmts, st)
-                push!(dret_elems, :nothing)
-            end
-        elseif DT <: Base.RefValue
-            dsym = Symbol(:dr_, i)
-            ssym = Symbol(:sr_, i)
-            gsym = Symbol(:g_, i)
-            ET = eltype(DT)
-            push!(init_stmts, :($dsym = getfield(dargs, $i)))
-            push!(init_stmts, :($ssym = zero($ET)))
-            for target in (accum_stmts, dedup_accum_stmts)
-                push!(target, :($gsym = getfield(gs, $i)))
-                push!(target, :($ssym += convert($ET, _dual_val($gsym))))
-            end
-            push!(fin_stmts, :($dsym[] += $ssym))
-            push!(ret_elems, dsym)
-            if DDT !== Nothing && DDT <: Base.RefValue
-                ddsym = Symbol(:ddr_, i)
-                dssym = Symbol(:dsr_, i)
-                DET = eltype(DDT)
-                push!(init_stmts, :($ddsym = getfield(ddargs, $i)))
-                push!(init_stmts, :($dssym = zero($DET)))
-                for target in (accum_stmts, dedup_accum_stmts)
-                    push!(target, :($dssym += convert($DET, _dual_deriv($gsym))))
-                end
-                push!(fin_stmts, :($ddsym[] += $dssym))
-                push!(dret_elems, ddsym)
-            else
-                push!(dret_elems, :nothing)
-            end
-        else
-            ssym = Symbol(:sn_, i)
-            gsym = Symbol(:g_, i)
-            push!(init_stmts, :($ssym = getfield(dargs, $i)))
-            for target in (accum_stmts, dedup_accum_stmts)
-                push!(target, :($gsym = getfield(gs, $i)))
-                push!(target, :($ssym += convert($DT, _dual_val($gsym))))
-            end
-            push!(ret_elems, ssym)
-            if DDT !== Nothing
-                dssym = Symbol(:dsn_, i)
-                push!(init_stmts, :($dssym = getfield(ddargs, $i)))
-                for target in (accum_stmts, dedup_accum_stmts)
-                    push!(target, :($dssym += convert($DDT, _dual_deriv($gsym))))
-                end
-                push!(dret_elems, dssym)
-            else
-                dssym = Symbol(:dsn_, i)
-                push!(init_stmts, :($dssym = zero($DT)))
-                for target in (accum_stmts, dedup_accum_stmts)
-                    push!(target, :($dssym += convert($DT, _dual_deriv($gsym))))
-                end
-                push!(dret_elems, dssym)
-            end
-        end
-    end
-    use_linear = all(T -> IndexStyle(T) === IndexLinear(), arr_types)
-    iter_ex = use_linear ? :(eachindex(IndexLinear(), dy)) : :(CartesianIndices(axes(dy)))
-    dy_ex = DDY === Nothing ? :(@inbounds dy[idx]) :
-            :(_bc_dual_el(@inbounds(dy[idx]), @inbounds(ddy[idx])))
-    call_ex = Expr(
-        :call, :_fused_pullback_kernel, :f, :(Val{$act_mask}()), dy_ex, elem_exprs...)
-    gen_loop = quote
-        @inbounds for idx in $iter_ex
-            gs = $call_ex
-            $(accum_stmts...)
-        end
-    end
-    loop_ex = if can_dedup
-        conds = Expr[]
-        for k in act_in_arrs[2:end]
-            push!(conds, :($(Symbol(:a_, k)) === $(Symbol(:a_, first_in))))
-            push!(conds, :($(Symbol(:da_src_, k)) === $(Symbol(:da_src_, first_in))))
-        end
-        for k in act_out_arrs[2:end]
-            push!(conds, :($(Symbol(:da_, k)) === $(Symbol(:da_, first_out))))
-            push!(conds, :($(Symbol(:dda_, k)) === $(Symbol(:dda_, first_out))))
-        end
-        cond_ex = foldl((a, b) -> :($a && $b), conds)
-        dedup_in_stmt = first_in == 0 ? :nothing :
-                        :(x_shared = _bc_dual_el(
-            @inbounds($(Symbol(:a_, first_in))[idx]),
-            @inbounds($(Symbol(:da_src_, first_in))[idx])))
-        dedup_call = Expr(:call, :_fused_pullback_kernel, :f, :(Val{$act_mask}()), dy_ex,
-            dedup_elem_exprs...)
-        dedup_out_stmts = Expr[]
-        if first_out != 0
-            gsum = foldl((a, b) -> :($a + $b), (:(getfield(gs, $k)) for k in act_out_arrs))
-            dsym0 = Symbol(:da_, first_out)
-            ddsym0 = Symbol(:dda_, first_out)
-            push!(dedup_out_stmts, :(g_tot = $gsum))
-            push!(dedup_out_stmts,
-                :(@inbounds $dsym0[idx] += convert(eltype($dsym0), _dual_val(g_tot))))
-            push!(dedup_out_stmts,
-                :(@inbounds $ddsym0[idx] += convert(eltype($ddsym0), _dual_deriv(g_tot))))
-        end
-        quote
-            if $cond_ex
-                @inbounds for idx in $iter_ex
-                    $dedup_in_stmt
-                    gs = $dedup_call
-                    $(dedup_out_stmts...)
-                    $(dedup_accum_stmts...)
-                end
-            else
-                $gen_loop
-            end
-        end
-    else
-        gen_loop
-    end
-    return Expr(:block,
-        init_stmts...,
-        loop_ex,
-        fin_stmts...,
-        :(($(Expr(:tuple, ret_elems...)), $(Expr(:tuple, dret_elems...)))))
-end
-
-@inline function forward_rule(::typeof(_bc_fused_rev_prim!),
-        xs::Tuple{Tuple,AbstractArray,_Fused,Tuple}, dxs::Tuple)
-    dargs, dy, f, flat_args = xs
-    ddargs, ddy, _, dflat_args = dxs
-    if ddargs === nothing && ddy === nothing && dflat_args === nothing
-        return (_bc_fused_rev!(dargs, dy, f, flat_args), nothing)
-    end
-    return _bc_fused_rev_dual!(dargs, ddargs, dy, ddy, f, flat_args, dflat_args)
 end
 
 @inline forward_rule(::typeof(map), xs::Tuple{Any,AbstractArray}, dxs::Tuple) = _jvp_map(

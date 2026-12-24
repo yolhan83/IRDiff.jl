@@ -232,6 +232,7 @@ function _has_struct_elements(T::TypeRef, numbers::TypeRef)::Bool
     T.type isa DataType &&
         T.type <: Base.Broadcast.Broadcasted{<:Base.Broadcast.DefaultArrayStyle} ||
         return false
+    _has_struct_values(T, numbers) && return true
     R = TypeRef(infer_return_type(FuncRef(Base.Broadcast.materialize), Tuple{T.type}))
     E = if R.type isa DataType && R.type <: AbstractArray
         TypeRef(_eltype(R.type))
@@ -241,8 +242,21 @@ function _has_struct_elements(T::TypeRef, numbers::TypeRef)::Bool
     else
         return false
     end
-    return Base.isconcretetype(E.type) && _activity(E.type) != ACT_CONST &&
-           !_is_number(E, numbers)
+    return _is_struct_value(E, numbers)
+end
+_is_struct_value(E::TypeRef, numbers::TypeRef)::Bool = Base.isconcretetype(E.type) &&
+                                                       _activity(E.type) != ACT_CONST &&
+                                                       !_is_number(E, numbers)
+# Whether a function of the broadcast receives such an element from another one: `first.(minmax.(x, y))`. The rules for
+# broadcasts only pass numbers between the functions.
+function _has_struct_values(T::TypeRef, numbers::TypeRef)::Bool
+    ps = _params(T.type)
+    length(ps) == 4 && ps[4] isa DataType && ps[4] <: Tuple || return false
+    return any(_type_params(TypeRef(ps[4]))) do A
+        A.type isa DataType && A.type <: Base.Broadcast.Broadcasted &&
+            (_is_struct_value(_broadcast_eltype(A), numbers) ||
+             _has_struct_values(A, numbers))
+    end
 end
 
 function _is_array_broadcast(T::TypeRef)
@@ -763,7 +777,8 @@ function _rewritten(::typeof(Base.Broadcast.materialize!), c::_CallSite)
         return _call(_indexed_broadcast!, c)
     !_is_plain_array(D) && _runs_once_with_boxes(B, TypeRef(_eltype(D.type)), c) &&
         return _rewritten_store(c, _broadcast_once)
-    active = _has_active_function(B) || _broadcast_follows_rule(B, c.config)
+    active = _has_active_function(B) ||
+             _is_array_broadcast(B) && _has_dual_numbers(B)
     if !active && !_has_struct_elements(B, c.numbers)
         # An immutable array has no shadow, where the rule would accumulate its derivative
         of_values = _has_value_array(B) && !_type_contains_gpu(B)
@@ -790,7 +805,7 @@ function _rewritten(::typeof(Base.mapreduce), c::_CallSite)
     _nargs(c) == 3 && _is_array_broadcast(c.types[3]) || return nothing
     B = c.types[3]
     in_loop = _has_struct_elements(B, c.numbers) || _has_active_function(B) ||
-              _changes_when_repeated(B) || _broadcast_follows_rule(B, c.config)
+              _changes_when_repeated(B)
     values = _broadcast_values!(
         c, 3, FuncRef(in_loop ? _broadcast_loop : Base.Broadcast.materialize))
     return Expr(
@@ -846,11 +861,11 @@ function _looped(::typeof(Base.Broadcast.materialize), c::_CallSite)
     R = _result_type(c)
     R.type <: AbstractArray && _runs_once_with_boxes(B, TypeRef(_eltype(R.type)), c) &&
         return Expr(:call, _broadcast_once, nothing, _raw(c.args[1]))
-    follows_rule = _broadcast_follows_rule(B, c.config)
-    follows_rule && B.type <: _StructuredBroadcast && R.type <: AbstractArray &&
+    passes_structs = B.type <: _StructuredBroadcast && _has_struct_values(B, c.numbers)
+    passes_structs && R.type <: AbstractArray &&
         Base.isconcretetype(_eltype(R.type)) &&
         return Expr(:call, _structured_broadcast, _eltype(R.type), _raw(c.args[1]))
-    active = follows_rule || _has_active_function(B)
+    active = passes_structs || _has_active_function(B)
     if active && !_is_array_broadcast(B) && !_computes_all(B)
         own = B.type <: _StructuredBroadcast ||
               R.type <: AbstractArray &&
@@ -858,8 +873,9 @@ function _looped(::typeof(Base.Broadcast.materialize), c::_CallSite)
         own && _refuse_own_loop(B, R, c.config)
     end
     in_loop = active || _has_struct_elements(B, c.numbers) ||
+              _is_array_broadcast(B) && _has_dual_numbers(B) ||
               B.type <: Base.Broadcast.Broadcasted{Base.Broadcast.Style{Tuple}} &&
-              !(_has_only_numbers(B, c.numbers) &&
+              !(_has_only_numbers(B, c.numbers) && !_has_struct_values(B, c.numbers) &&
                 _has_only_numbers(_result_type(c), c.numbers))
     active && _computes_all(B) && return _full_broadcast(c)
     in_loop && return _in_result_type(c, _broadcast_loop)
@@ -1102,8 +1118,8 @@ function _rewrite_calls!(
         site = _CallSite(
             block, inst, fn, args, types, numbers, config, arg_types, ssa_types)
         rebuilt = _rebuild_broadcasts!(site)
-        rebuilt = _keep_gpu_rules!(site) || rebuilt
-        new = _rewritten_call(site)
+        rebuilt = _derive_gpu_functions!(site) || rebuilt
+        new = _with_derivatives!(site, _rewritten_call(site))
         rebuilt && new === nothing && (new = Expr(:call, fn.f, _raws(args)...))
         # An argument whose type is the one of a function
         new === nothing && _resolve_fn_obj(_raw(callee)).f === nothing &&

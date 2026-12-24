@@ -1,10 +1,8 @@
-# Forward mode in several directions at once: batched tangents (`TangentBatch{B,T}`), `_BatchDual{B,T}`, and the rules
-# for several directions
+# Forward mode in several directions at once: batched tangents (`TangentBatch{B,T}`) and their rules
 #
 # Evaluates `B` directional derivatives simultaneously in a single primal pass.
 # All mutating operations mutate the primal ONCE and update all `B` tangent lanes.
-# CPU fused broadcasts and reductions use register-only `_BatchDual{B,T}` so LLVM can SIMD-vectorize
-# across the `B` lanes while evaluating transcendental/elementary primal math once per element.
+# Broadcasts and reductions compute the partial derivatives of each element once, for all the lanes (`rules/elementwise.jl`).
 # GPU operations never perform scalar indexing (`allowscalar(false)` safe).
 
 #=============================================================================
