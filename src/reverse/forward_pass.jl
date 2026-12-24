@@ -649,9 +649,9 @@ function _augment_enzyme!(s::_FwdStmt, call::CallParts)
         push!(types, x.type.type)
     end
     R = TypeRef(_return_annotation(ctx, s.act, fn, args, s.typ))
+    er_cfg = _rule_config(length(args), R)
     F = TypeRef(EnzymeCore.Const{Core.Typeof(fn.f)})
     f = emit!(s, Expr(:call, EnzymeCore.Const, _raw(resolve_val(s, call.callee))), F)
-    er_cfg = _rule_config(length(args))
     tt = TypeRef(Tuple{typeof(er_cfg),Type{R.type},F.type,_raw_types(types)...})
     inferred = TypeRef(infer_return_type(
         FuncRef(enzyme_augmented_primal), tt.type, ctx.world))

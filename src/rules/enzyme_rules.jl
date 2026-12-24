@@ -146,8 +146,10 @@ function _enzyme_rule(f::FuncRef, argtypes::TypeRef,
         params = _params(m.sig)
         length(params) >= 4 || continue
 
-        p_cfg = params[2]
-        p_func = params[3]
+        # `where {F<:Annotation{typeof(f)}}`, as in the rules of `Enzyme.@import_rrule`
+        p_cfg, p_func = params[2], params[3]
+        p_cfg isa TypeVar && (p_cfg = p_cfg.ub)
+        p_func isa TypeVar && (p_func = p_func.ub)
 
         # Must accept IRDiffRevConfig
         typeintersect(p_cfg, IRDiffRevConfig) === Union{} && continue

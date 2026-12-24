@@ -538,7 +538,10 @@ Base.@constprop :none function _forward_function!(c::_FwdCall)
             Operand[Operand(IRDiffRuleConfig(b.config)), c.f, c.df])
     elseif rule === :transposed_enzyme
         _emit_rule!(c, transposed_enzyme,
-            Operand[Operand(_rule_config(length(c.args))), Operand(c.typ.type), c.f, c.df])
+            Operand[
+                Operand(_rule_config(
+                    length(c.args), TypeRef(EnzymeCore.Active{c.typ.type}))),
+                Operand(c.typ.type), c.f, c.df])
     elseif is_concrete
         _forward_plan!(c, precision)
     elseif _is_nothing(precision) && _is_split_call(FT, c.types, b.world)

@@ -193,7 +193,9 @@ IRDiff itself.
 
 The configuration of the rule tells what it must keep: `needs_primal`, `needs_shadow`, `width`, and `overwritten`,
 one entry for the function and for each argument. IRDiff gives `true` for every argument in `overwritten`: the rule
-keeps what it reads in its `reverse`.
+keeps what it reads in its `reverse`. `needs_shadow` is `true` when the result is `Duplicated`, such as an array, and `false` for a
+number. The rules made by `Enzyme.@import_rrule` and `Enzyme.@import_frule` are
+rules of `EnzymeRules`, used as such.
 
 IRDiff passes keywords unchanged to `forward` or to both `augmented_primal` and `reverse`.
 The corresponding methods must accept the keyword names, explicitly or through `kwargs...`.

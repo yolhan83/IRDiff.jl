@@ -633,7 +633,8 @@ function _reverse_enzyme!(s::_RevStmt, call::CallParts, tape, d::Operand)
     f = emit!(s, Expr(:call, EnzymeCore.Const, _raw(resolve_val(s, call.callee))),
         _annotation_type(EnzymeCore.Const, TypeRef(Core.Typeof(fn.f))))
     res = Operand(emit!(s,
-        Expr(:call, enzyme_reverse, _rule_config(length(args)), R.type, f, _raw(d), tape,
+        Expr(
+            :call, enzyme_reverse, _rule_config(length(args), R), R.type, f, _raw(d), tape,
             _raws(Operand[x.value for x in given])...),
         TypeRef(Tuple)))
     for (k, a) in enumerate(args)

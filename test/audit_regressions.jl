@@ -789,6 +789,43 @@ end
     end
 end
 
+# Rules of the form that `Enzyme.@import_rrule` writes: every annotation is a type variable, and the rule gives a shadow in a `Ref`
+# whenever the configuration asks for one. The factor 10 tells that the rule is used.
+import EnzymeCore.EnzymeRules
+_audit_imported(x::Float64) = x^2
+_audit_imported(x::Vector{Float64}) = x .^ 2
+function EnzymeRules.augmented_primal(config, f::FA, ::Type{R}, x::AN;
+        kwargs...) where {R,FA<:EnzymeCore.Annotation{<:typeof(_audit_imported)},
+        AN<:EnzymeCore.Annotation{<:Union{Float64,Vector{Float64}}}}
+    y = f.val(x.val)
+    shadow = !EnzymeRules.needs_shadow(config) ? nothing :
+             y isa Number ? Ref(zero(y)) : zero(y)
+    tape = (shadow, copy(x.val))
+    return EnzymeRules.augmented_rule_return_type(config, R){typeof(tape)}(y, shadow, tape)
+end
+function EnzymeRules.reverse(config, ::FA, d::EnzymeCore.Active, tape, x::AN;
+        kwargs...) where {FA<:EnzymeCore.Annotation{<:typeof(_audit_imported)},
+        AN<:EnzymeCore.Annotation{Float64}}
+    return (x isa EnzymeCore.Active ? 20 * tape[2] * d.val : nothing,)
+end
+function EnzymeRules.reverse(config, ::FA, ::Type{<:EnzymeCore.Duplicated}, tape, x::AN;
+        kwargs...) where {FA<:EnzymeCore.Annotation{<:typeof(_audit_imported)},
+        AN<:EnzymeCore.Annotation{Vector{Float64}}}
+    x isa EnzymeCore.Const || (x.dval .+= 20 .* tape[2] .* tape[1])
+    return (nothing,)
+end
+
+@testset "EnzymeRules made by a macro" begin
+    x = [0.5, 0.7]
+    for (f, expected) in ((x -> _audit_imported(x[1]), [10.0, 0.0]),
+        (x -> sum(_audit_imported(x)), 20x), (x -> sum(_audit_imported.(x)), 20x),
+        (x -> _audit_imported(x[1]) * _audit_imported(3.0), [90.0, 0.0]))
+        @test DI.gradient(f, AutoIRDiff(), x) ≈ expected
+    end
+    rule = find_rules(_audit_imported, 0.5).rules[1]
+    @test rule.source === :EnzymeRules && rule.used
+end
+
 # The result of an `rrule` that shares the memory of an argument, and in which the code writes later: the rule does not
 # see the write. An explicit error, which names `@ignore_rules`; with it, the code of the function is differentiated.
 _audit_first2(x) = view(x, 1:2)
