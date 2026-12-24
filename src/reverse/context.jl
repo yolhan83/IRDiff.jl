@@ -57,6 +57,7 @@ struct DiffContext
     remat_ops::Dict{Int,_RematOp}
     remat_shadows::Dict{Int,TypeRef}                   # in a kernel, see `_is_known_shadow!`
     known_sizes::Dict{Int,Int}                         # see `_is_known!`
+    recomputed::Set{Int}                               # see `_choose_recomputed!`
     remat_seen::Vector{Int}  # scratch for a bounded walk of the expression DAG
     bc_arg_tuples::Set{Int}                            # tuples holding the arguments of a `Broadcasted`
     plain_broadcasts::Set{Int}                         # `Broadcasted` differentiated as ordinary structs

@@ -61,13 +61,15 @@ function _compute_block_primal_needs(ctx::DiffContext, block::Block,
     for id in outer_needed
         _need!(needs, id, length(insts) + 1)
     end
+    _need_sources!(needs, insts)
 
     recorded = Set{Int}()
     reads = Dict{Int,Vector{Int}}()
     for (id, pos) in needs.defined
         T = TypeRef(widen_type(get(ctx.ssa_types, id, Any)))
         _is_empty_value(T) && continue
-        if id in ctx.analysis.tbr_ssas || haskey(needs.last_use, id)
+        if haskey(needs.last_use, id) ||
+           id in ctx.analysis.tbr_ssas && !(id in ctx.recomputed)
             push!(recorded, id)
             push!(get!(reads, get(needs.last_use, id, pos), Int[]), id)
         elseif _has_shadow(_orig_activity(Operand(SSAValue(id)), ctx.analysis))

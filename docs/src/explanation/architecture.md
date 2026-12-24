@@ -20,6 +20,10 @@ Structured control flow is what makes the reverse of a loop a loop: the number o
 recorded, rather than the list of the blocks that were visited. Those that depend only on the arguments, such as the size
 of an array that is never written, are computed again instead of recorded.
 
+The numbers of a loop follow the same idea: the forward pass records as few of them as possible. It keeps those that the reverse pass
+cannot find again, such as an element of an array that is written later, and those that are expensive (`exp`, `sin`). The reverse pass
+computes the others from them, up to 32 cheap operations or 4 divisions for one recorded number.
+
 In reverse mode, `for v in x` over an array becomes a loop on the indices of `x`: the reverse pass then needs neither
 the elements nor the test of the end. The loop is kept as it is when it has a `break`, or when its body calls a function
 that may change the size of `x`.

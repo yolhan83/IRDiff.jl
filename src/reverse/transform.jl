@@ -66,6 +66,10 @@ end
 function _forward_pass(ctx::DiffContext, sci::StructuredIRCode,
         activities::Vector{ActivityKind}, layout::TapeLayout)::Tuple{StructuredIRCode,Bool}
     _is_kernel(ctx) && _record_outside_loops!(ctx, sci.entry)
+    # `Revolve` runs iterations again, from all that they read
+    _is_kernel(ctx) || ctx.config.checkpointing isa Revolve ||
+        _choose_recomputed!(
+            ctx, sci.entry, _compute_block_primal_needs(ctx, sci.entry, Set{Int}())[2])
     # Pre-scan primal needs on entry block so TBR slots are complete
     _, extra_tbr = _compute_block_primal_needs(ctx, sci.entry, Set{Int}())
     _collect_rev_needed!(ctx, sci.entry)

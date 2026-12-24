@@ -572,6 +572,7 @@ function DiffContext(
         Dict{Int,_RematOp}(),
         Dict{Int,TypeRef}(),
         Dict{Int,Int}(),
+        Set{Int}(),
         Int[],
         _collect_bc_arg_tuples!(Set{Int}(), plain, sci.entry),
         plain,

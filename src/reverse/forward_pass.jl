@@ -80,7 +80,7 @@ _needs_tbr_push(s::_FwdStmt) = s.record && _needs_tbr_push(s.ctx, s.idx, s.typ, 
 
 # On the tape if the reverse pass reads it
 function _record_value!(s::_FwdStmt)
-    _needs_tbr_push(s) || return nothing
+    _needs_tbr_push(s) && !(s.idx in s.ctx.recomputed) || return nothing
     _is_known!(s.ctx, Operand(SSAValue(s.idx))) && return nothing
     slot, et = _ensure_tbr_slot!(s.ctx, s.b, s.idx, s.typ)
     emit_push!(s, slot, et, s.am.val_map[SSAValue(s.idx)])

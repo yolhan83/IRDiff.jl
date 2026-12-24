@@ -50,14 +50,20 @@ end
 function _pop_needed!(ctx::DiffContext, b::SCIBuilder, block::Block, am::AdjointMap,
         needs::Dict{Int,Vector{Int}}, pos::Int, loads::_RematLoads)
     haskey(needs, pos) || return nothing
+    # What was recorded first: the values computed again may read it
+    for id in needs[pos]
+        haskey(ctx.remat_getfield, id) || haskey(ctx.remat_getindex, id) ||
+            haskey(ctx.remat_ops, id) || !haskey(ctx.tbr_slots, id) ||
+            haskey(am.val_map, SSAValue(id)) ||
+            (am.val_map[SSAValue(id)] = Operand(emit_pop!(
+                b, block, ctx.tbr_slots[id]...)))
+    end
     for id in reverse(needs[pos])
         val = SSAValue(id)
         if haskey(ctx.remat_getfield, id)
             _remat_getfield!(ctx, b, block, am, id)
         elseif haskey(ctx.remat_getindex, id) || haskey(ctx.remat_ops, id)
             _remat_val!(ctx, b, block, am, Operand(val), loads)
-        elseif haskey(ctx.tbr_slots, id) && !haskey(am.val_map, val)
-            am.val_map[val] = Operand(emit_pop!(b, block, ctx.tbr_slots[id]...))
         end
         if haskey(ctx.shadow_tbr_slots, id) && !haskey(am.shadows, val)
             am.shadows[val] = Operand(emit_pop!(b, block, ctx.shadow_tbr_slots[id]...))
