@@ -448,6 +448,45 @@ _ct_through(x, b) = (b .= x; sum(abs2, b))
         @test H ≈ DI.hessian(g, DI.SecondOrder(_CT_F, _CT_F), x)
     end
 
+    # The shadow of `A'` is a view of that of `A`: the product goes to the parent, without scalar indexing on a GPU array
+    @testset "Products with an adjoint or a transpose" begin
+        A = [0.3 0.7 1.1; 0.9 0.4 1.3]
+        v = [0.4, 1.2, 0.7]
+        function into(A)
+            C = similar(A, size(A, 1), size(A, 1))
+            C .= A[1, 1]
+            mul!(C, A, A', A[1, 2], A[2, 1])
+            return sum(sin, C)
+        end
+        cases = Any[
+            (A -> sum(sin, A * A'), A), (A -> sum(sin, A' * A), A),
+            (A -> sum(sin, A * transpose(A)), A), (A -> sum(sin, (A * A') * A), A),
+            (A -> sum(sin, (2 .* A)' * (A .^ 2)), A),
+            (A -> sum(sin, (A .^ 2)' * (A * A')'), A),
+            (v -> sum(sin, v * v'), v), (v -> sum(sin, v' * (v * v')), v)]
+        for (f, x) in cases, backend in _CT_BOTH
+            @test vec(DI.gradient(f, backend, x))≈_ct_fd(f, x) rtol=1e-6
+            @test Array(DI.gradient(f, backend, JLArray(x))) ≈ DI.gradient(f, backend, x)
+        end
+        for backend in _CT_BOTH
+            @test vec(DI.gradient(into, backend, A))≈_ct_fd(into, A) rtol=1e-6
+        end
+        # Complex numbers: `A'` and `transpose(A)` are not the same, nor are their shadows
+        Z = [0.2+0.5im 0.7-0.3im; 0.4+0.1im -0.6+0.9im; 1.1-0.2im 0.3+0.8im]
+        M(u) = complex.(reshape(u, 3, 2), reshape(u .^ 2, 3, 2))
+        u = [0.3, 0.7, 1.1, 0.9, 0.4, 1.3]
+        for f in (u -> sum(abs2, Z' * M(u) .+ 1im), u -> sum(abs2, M(u)' * Z .+ 1im),
+            u -> sum(abs2, transpose(M(u)) * Z .+ 1im),
+            u -> sum(abs2, transpose(Z) * M(u)'' .+ 1im),
+            u -> sum(abs2, Z' * transpose(M(u))' .+ 1im),
+            u -> sum(abs2, M(u) * M(u)' .+ 1im))
+            @test DI.gradient(f, _CT_R, u)≈_ct_fd(f, u) rtol=1e-6
+        end
+        g = A -> sum(sin, A * A')
+        @test DI.hessian(g, DI.SecondOrder(_CT_F, _CT_R), A) ≈
+              DI.hessian(g, DI.SecondOrder(_CT_F, _CT_F), A)
+    end
+
     @testset "The tape drops its references" begin
         s = Stack{Any}()
         r = Ref(1.0)

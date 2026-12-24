@@ -329,6 +329,35 @@ end
     end
     return LinearAlgebra.mul!(dst, A, B, α, true)
 end
+# In the shadow of `A'`, the product is added to that of `A`, as `B' * A'`: no fast product writes in such a view, neither on the CPU nor
+# on a GPU
+@inline function _add_product!(dst::LinearAlgebra.Adjoint{<:Any,<:AbstractMatrix}, A, B, α)
+    _add_product!(parent(dst), _adjoint_of(B), _adjoint_of(A), conj(α))
+    return dst
+end
+@inline function _add_product!(
+        dst::LinearAlgebra.Transpose{<:Any,<:AbstractMatrix}, A, B, α)
+    _add_product!(parent(dst), _transpose_of(B), _transpose_of(A), α)
+    return dst
+end
+# That of `v'`, from a row and a matrix
+const _RowVector = Union{LinearAlgebra.Adjoint{<:Any,<:AbstractVector},
+    LinearAlgebra.Transpose{<:Any,<:AbstractVector}}
+@inline function _add_product!(dst::LinearAlgebra.Adjoint{<:Any,<:AbstractVector},
+        A::_RowVector, B::AbstractMatrix, α)
+    _add_product!(parent(dst), _adjoint_of(B), _adjoint_of(A), conj(α))
+    return dst
+end
+@inline function _add_product!(dst::LinearAlgebra.Transpose{<:Any,<:AbstractVector},
+        A::_RowVector, B::AbstractMatrix, α)
+    _add_product!(parent(dst), _transpose_of(B), _transpose_of(A), α)
+    return dst
+end
+# Never a wrapper of a wrapper, for which there is no fast product either
+@inline _adjoint_of(x) = adjoint(x)
+@inline _adjoint_of(x::LinearAlgebra.Transpose{<:Complex}) = conj(parent(x))
+@inline _transpose_of(x) = transpose(x)
+@inline _transpose_of(x::LinearAlgebra.Adjoint{<:Complex}) = conj(parent(x))
 @inline _add_product!(dst::PartialMatrix, A, B, α) = accumulate_natural!(
     dst, α * (A * B))
 # The whole product would be a full matrix: only the entries that are stored are computed
