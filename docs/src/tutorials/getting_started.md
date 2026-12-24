@@ -91,8 +91,8 @@ DI.derivative(simulate, AutoIRDiff(; checkpointing = Revolve(10)), 0.5)
 ## GPU arrays
 
 Operations on whole arrays (broadcasts, reductions, products...) are differentiated as such and give kernels of the same
-kind, without scalar indexing. Nothing has to be done: pass a GPU array. The code *inside* a kernel written by hand is
-not differentiated.
+kind, without scalar indexing. Nothing has to be done: pass a GPU array. The kernels that you write are differentiated too,
+see [Kernels](kernels.md).
 
 ## Without DifferentiationInterface
 
