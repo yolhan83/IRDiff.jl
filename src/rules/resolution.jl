@@ -50,7 +50,6 @@ Select the AD rule strategy for calling `f` with `argtypes` in strict priority:
 Exceptions to this order:
 - a rule named with [`@import_chainrule`](@ref) comes before those of IRDiff for functions of packages, and before those of
   `EnzymeRules`;
-- a call with keywords that has an `EnzymeRules` rule takes it before the primitives;
 - [`@ignore_rules`](@ref) skips the rules of other packages, not the primitives;
 - calls on immutable arrays and on dual numbers of another package only take an imported or an `EnzymeRules` rule.
 """

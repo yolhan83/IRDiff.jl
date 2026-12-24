@@ -42,6 +42,7 @@ include("core/shadow_form.jl")
 include("core/cotangents.jl")
 include("core/tape.jl")
 include("core/cache.jl")
+include("core/rule_notes.jl")
 
 # Access to the compiler of Julia, and preparation of the code to differentiate
 include("compiler/compiler_compat.jl")
@@ -203,10 +204,11 @@ export AutoIRDiff, AutoIRDiffForward, Revolve, IRDiffConfig,
        reset!, push_tape!, pop_tape!, get_stack, checkpoint_ptrs, restore_ptrs!,
        clear_plan_cache!,
 # Rules & Macros
-       @import_chainrule, @ignore_rules,
+       @import_chainrule, @ignore_rules, find_rules, CallRules, AvailableRule,
 # Re-exported EnzymeCore annotations
        Const, Active, Duplicated, DuplicatedNoNeed
 
+include("find_rules.jl")
 include("clear_caches.jl")
 include("extension_interface.jl")
 include("docstrings.jl")

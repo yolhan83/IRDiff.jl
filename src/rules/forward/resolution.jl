@@ -29,9 +29,13 @@ function resolve_forward_rule(
         f::FuncRef, @nospecialize(argtypes), config::IRDiffConfig,
         world::UInt = get_world_counter())::Symbol
     (f in _INACTIVE_CALLS || is_enzyme_inactive(f, TypeRef(argtypes))) && return :inactive
-    kw_rule = config.reverse_rules ? :recurse :
-              _kw_enzyme_rule(f, TypeRef(argtypes), config, true)
-    kw_rule === :recurse || return kw_rule
+    own = (f.f !== convert || argtypes <: Tuple{Type{<:Number},Number}) &&
+          has_forward_rule(f, TypeRef(Tuple{argtypes.parameters...}))
+    # The rules of IRDiff come first, with keywords too: `sum(x; dims = 1)`
+    if !config.reverse_rules && !own
+        kw_rule = _kw_enzyme_rule(f, TypeRef(argtypes), config, true)
+        kw_rule === :recurse || return kw_rule
+    end
     # A specialized map may return a lazy array, and its broadcasted
     # counterpart need not return a Broadcasted object at all.
     if f.f === map && argtypes <: Tuple{Any,AbstractArray} &&
@@ -45,9 +49,7 @@ function resolve_forward_rule(
         end
     end
     _starts_from_object(f, TypeRef(argtypes)) && return :recurse
-    (f.f !== convert || argtypes <: Tuple{Type{<:Number},Number}) &&
-        has_forward_rule(f, TypeRef(Tuple{argtypes.parameters...})) &&
-        return :rule
+    own && return :rule
     if config.reverse_rules
         rule = resolve_call_rule(f, TypeRef(argtypes), config)
         return rule === :enzyme ? :transposed_enzyme :

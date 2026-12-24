@@ -13,7 +13,8 @@ const GROUPS = [
     ["structured.jl", "sparse.jl", "reverse.jl"],
     ["second_order.jl", "forward.jl"],
     ["forward_batch.jl", "dict_bigfloat.jl", "base_functions.jl"],
-    ["overwritten_constants.jl", "audit_regressions.jl", "contracts.jl"],
+    ["overwritten_constants.jl", "audit_regressions.jl", "contracts.jl",
+        "find_rules.jl"],
     ["silent.jl"]]
 
 const FILES = [t for g in GROUPS for t in g if t != "modules"]

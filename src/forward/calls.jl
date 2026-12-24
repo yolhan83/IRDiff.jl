@@ -514,6 +514,7 @@ Base.@constprop :none function _forward_function!(c::_FwdCall)
             _throw_unsupported_forward("`setprecision` of a function whose type is not inferred")
         rule = :recurse
     end
+    _note_call!(c.fn, argts, rule)
     if rule === :inactive
         _primal!(c)
     elseif rule === :rule

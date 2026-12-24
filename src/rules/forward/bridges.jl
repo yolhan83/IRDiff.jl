@@ -12,6 +12,10 @@ Check whether a custom `EnzymeRules.forward` method exists for `f`, ignoring gen
 function has_enzyme_forward_rule(
         f::FuncRef, argtypes::TypeRef, own_only::Bool = false,
         kw::TypeRef = TypeRef(Nothing), width::Int = 1)::Bool
+    return _enzyme_forward_rule(f, argtypes, own_only, kw, width) !== nothing
+end
+function _enzyme_forward_rule(f::FuncRef, argtypes::TypeRef, own_only::Bool,
+        kw::TypeRef, width::Int)::Union{Nothing,Method}
     ts = _type_list(argtypes.type)
     FT = Core.Typeof(f.f)
     # Type{<:Duplicated} and Type{<:BatchDuplicated} intersect at Type{Union{}}.
@@ -42,7 +46,7 @@ function has_enzyme_forward_rule(
             Tuple{cfg.type,EnzymeCore.Annotation{FT},ret.type,_raw_types(anns)...})
     catch
         _rethrow_interrupt()
-        return false
+        return nothing
     end
     for m in ms
         own_only && m.module !== IRDiff && continue
@@ -52,9 +56,9 @@ function has_enzyme_forward_rule(
         p_func = params[3]
         p_func isa TypeVar && (p_func = p_func.ub)
         EnzymeCore.Const{_IRDiffDummyCallable} <: p_func && continue
-        _enzyme_params_match_args(params, 5, ts, m.sig) && return true
+        _enzyme_params_match_args(params, 5, ts, m.sig) && return m
     end
-    return false
+    return nothing
 end
 
 # Width zero searches all widths so a mismatched rule cannot silently disappear
@@ -165,11 +169,15 @@ struct IRDiffForwardRuleConfig <: ChainRulesCore.RuleConfig{HasForwardsMode}
 end
 
 function _has_concrete_frule(sig::TypeRef, f_param_idx::Int, user_only::Bool)::Bool
+    return _concrete_frule(sig, f_param_idx, user_only) !== nothing
+end
+function _concrete_frule(
+        sig::TypeRef, f_param_idx::Int, user_only::Bool)::Union{Nothing,Method}
     ms = try
         methods(ChainRulesCore.frule, sig.type)
     catch
         _rethrow_interrupt()
-        return false
+        return nothing
     end
     for m in ms
         user_only && nameof(Base.moduleroot(m.module)) === :ChainRules && continue
@@ -178,9 +186,9 @@ function _has_concrete_frule(sig::TypeRef, f_param_idx::Int, user_only::Bool)::B
         pf = params[f_param_idx]
         Base.isvarargtype(pf) && continue
         pf isa TypeVar && (pf = pf.ub)
-        _IRDiffDummyCallable <: pf || return true
+        _IRDiffDummyCallable <: pf || return m
     end
-    return false
+    return nothing
 end
 
 """

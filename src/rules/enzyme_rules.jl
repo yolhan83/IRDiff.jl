@@ -117,6 +117,10 @@ ignoring generic fallbacks.
 """
 function has_enzyme_rule(f::FuncRef, argtypes::TypeRef,
         kw::TypeRef = TypeRef(Nothing))::Bool
+    return _enzyme_rule(f, argtypes, kw) !== nothing
+end
+function _enzyme_rule(f::FuncRef, argtypes::TypeRef,
+        kw::TypeRef = TypeRef(Nothing))::Union{Nothing,Method}
     ts = _type_list(argtypes.type)
     FT = Core.Typeof(f.f)
     arg_anns = _map_types(
@@ -132,7 +136,7 @@ function has_enzyme_rule(f::FuncRef, argtypes::TypeRef,
         methods(EnzymeCore.EnzymeRules.augmented_primal, query_sig.type)
     catch
         _rethrow_interrupt()
-        return false
+        return nothing
     end
 
     dummy_func_ann = EnzymeCore.Const{_IRDiffDummyCallable}
@@ -157,15 +161,15 @@ function has_enzyme_rule(f::FuncRef, argtypes::TypeRef,
         typeintersect(p_func, EnzymeCore.Annotation{FT}) === Union{} && continue
 
         if _enzyme_params_match_args(params, 5, ts, m.sig)
-            kw.type === Nothing && return true
+            kw.type === Nothing && return m
             # Both halves receive the same keywords, even if reverse only uses its tape.
             rev_sig = TypeRef(Tuple{IRDiffRevConfig,EnzymeCore.Const{FT},Any,Any,
                 _raw_types(arg_anns)...})
             return any(r -> _accepts_keywords(r, kw),
-                methods(EnzymeCore.EnzymeRules.reverse, rev_sig.type))
+                methods(EnzymeCore.EnzymeRules.reverse, rev_sig.type)) ? m : nothing
         end
     end
-    return false
+    return nothing
 end
 
 @inline to_enzyme_annotation(::Val{ACT_CONST}, x, sx) = EnzymeCore.Const(x)

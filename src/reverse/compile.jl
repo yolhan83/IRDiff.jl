@@ -259,13 +259,25 @@ function get_or_compile_plan_by_type(
         @nospecialize(argtypes=_tuple_type(_params_from(tt, 2)))
 )::CompiledADPlan
     mi = resolve_method_instance(tt, world)
+    notes = _RULE_NOTES[]
+    notes === nothing || return _noted_plan(
+        notes, _Key((mi, full_acts, config)), TypeRef(tt), world) do
+        _compile_and_store_plan(
+            tt, mi, full_acts, config, world, f, TypeRef(argtypes))
+    end::CompiledADPlan
     cached = lookup_plan(mi, world, full_acts, config)
     cached !== nothing && return cached
+    return _compile_and_store_plan(
+        tt, mi, full_acts, config, world, f, TypeRef(argtypes))
+end
+function _compile_and_store_plan(@nospecialize(tt::Type{<:Tuple}), mi::MethodInstance,
+        @nospecialize(full_acts::Tuple), config::IRDiffConfig, world::UInt, f::FuncRef,
+        argtypes::TypeRef)::CompiledADPlan
     stack = _start_compilation!(_Key((mi, full_acts)), mi)
     try
         cis = Core.CodeInstance[]
         plan = @_collect_cis cis _compile_joined_splats(TypeRef(tt),
-            ActivityKind[a for a in full_acts], config, world, f, TypeRef(argtypes))
+            collect(ActivityKind, full_acts), config, world, f, argtypes)
         store_plan!(plan, cis)
         _propagate_cis!(cis)
         return plan

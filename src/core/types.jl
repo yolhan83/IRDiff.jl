@@ -232,11 +232,11 @@ function _derived_config(c::IRDiffConfig; numbers::TypeRef = c.numbers,
         aliased::Bool = c.aliased, discard_result::Bool = c.discard_result,
         width::Int = c.width, restore_inputs::Bool = c.restore_inputs,
         ignored_rules::TypeRef = c.ignored_rules, boxes::TypeRef = c.boxes,
-        reverse_rules::Bool = c.reverse_rules,
+        reverse_rules::Bool = c.reverse_rules, chainrules_warn::Bool = c.chainrules_warn,
         nonempty_splats::Bool = c.nonempty_splats,
         overlay::Union{Nothing,Core.MethodTable} = c.overlay)
     return IRDiffConfig(c.checkpointing, c.chainrules_fallback, c.verify_ir, c.forward,
-        numbers, aliased, discard_result, width, c.enzyme_rules, c.chainrules_warn, c.boxes_warn,
+        numbers, aliased, discard_result, width, c.enzyme_rules, chainrules_warn, c.boxes_warn,
         restore_inputs, ignored_rules, boxes, reverse_rules, nonempty_splats, overlay)
 end
 _with_numbers(c::IRDiffConfig, numbers::TypeRef) = _derived_config(c; numbers)

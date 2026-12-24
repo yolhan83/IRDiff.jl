@@ -206,8 +206,10 @@ const ALLOWED = mergewith(union,
     allowed("analyze_structured_ir" => "numbers",
         "differentiate_structured_ir" => "ret_type",
         "compile_ad_plan_by_type" => "tt full_acts act_tup argtypes fwds_mc rev_mc",
-        "get_or_compile_plan_by_type" => "tt full_acts argtypes cached plan",
-        "compile_forward_plan" => "tt mask in_progress", "get_or_compile_forward_plan" => "tt mask in_progress cached plan",
+        "get_or_compile_plan_by_type" => "tt full_acts argtypes cached",
+        "_compile_and_store_plan" => "tt full_acts plan",
+        "compile_forward_plan" => "tt mask in_progress", "get_or_compile_forward_plan" => "tt mask in_progress cached",
+        "_compile_and_store_forward_plan" => "tt mask in_progress plan",
         "capture_structured_ir_by_type" => "tt argtypes", "_capture_with_boxes" => "tt argtypes e", "_active_numbers" => "activities"),
     # 4. Plans and closures: each has its own type, which is what makes the code that runs fast
     allowed("_CachedPlan" => "plan", "_store_plan!" => "plan",
@@ -226,9 +228,9 @@ const ALLOWED = mergewith(union,
         "_check_while_loops" => "vals", "_collect_ir_locations" => "stmt", "_resolve_static_parameters!" => "stmt",
         "_position_of_parameter" => "tv", "_has_foreigncall" => "s", "_calls_foreign_code" => "s",
         "_should_block_inlining_forward" => "u", "_call_params" => "e",
-        "_enzyme_arg_matches" => "target", "_enzyme_params_match_args" => "elem_p p sig", "_has_concrete_rrule" => "mm ms u",
-        "_is_concrete_rrule_method" => "pf", "has_enzyme_rule" => "p_cfg p_func", "_matches_inactive" => "mm ms p2",
-        "_has_concrete_frule" => "pf", "has_enzyme_forward_rule" => "p_func",
+        "_enzyme_arg_matches" => "target", "_enzyme_params_match_args" => "elem_p p sig", "_concrete_rrule" => "mm ms u",
+        "_is_concrete_rrule_method" => "pf", "_enzyme_rule" => "p_cfg p_func", "_matches_inactive" => "mm ms p2",
+        "_concrete_frule" => "pf", "_enzyme_forward_rule" => "p_func",
         "_replace_globals!" => "a args nv s stmts vals", "_resolve_gr_val" => "x", "_as_ir_value" => "v",
         "_only_method" => "match matches", "_is_unhandled_node" => "x",
         "_is_const_partition" => "x", "_resolve_nested_partitions!" => "a args",
@@ -249,8 +251,8 @@ const ALLOWED = mergewith(union,
         "_widen_forward_call_results!" => "callee stmt wide"),
     # 7. Julia 1.14 no longer infers that `Core.Typeof` gives a type
     NEW_LOWERING ?
-    allowed("has_enzyme_rule" => "FT",
-        "has_enzyme_forward_rule" => "FT", "has_chainrule" => "FT", "has_frule" => "FT") :
+    allowed("_enzyme_rule" => "FT",
+        "_enzyme_forward_rule" => "FT", "has_chainrule" => "FT", "has_frule" => "FT") :
     allowed())
 # Exceptions that Julia 1.14 does not need: it infers these types better
 const ONLY_113 = NEW_LOWERING ?
@@ -268,7 +270,8 @@ const BOUNDARY = Set(split("_activity _among _check_strict _closure _construct _
     _has_inactive_rule _inactive _is_registered_chainrule _has_ignored_rules _has_inactive_kwarg _is_type_below _is_type_kind _keytype _known_global _map_types _params \
     _params_from _promote_op _raw_field_types _return_type _show_string _type_list _type_params _valtype _widenconst _wrapper _zero_of"))
 const ALLOWED_FIELDS = Set(split("Constant.value FuncRef.f TypeRef.type IRDiffStructurizationError.func \
-    IRDiffStructurizationError.argtypes DiffContext.sub_plan_cache ForwardADPlan.mc FwdBuilder.in_progress _CachedPlan.plan _Key.parts"))
+    IRDiffStructurizationError.argtypes DiffContext.sub_plan_cache ForwardADPlan.mc FwdBuilder.in_progress _CachedPlan.plan _Key.parts \
+    CallRules.f CallRules.argtypes"))    # the last two: the result of `find_rules`, for the user
 
 # `#f#12` (body of a function with keyword arguments) and `#f##0` (closure) are parts of `f`
 base_name(name) = (m = match(r"^#([^#]+)#", name); m === nothing ? name : String(m[1]))

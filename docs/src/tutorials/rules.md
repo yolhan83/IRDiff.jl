@@ -36,6 +36,58 @@ broadcast: the rule of `g` must then be code that the GPU can run.
 
 A rule defined after a first derivative is taken into account: the derivatives already compiled are compiled again.
 
+## See which rules are used
+
+[`find_rules`](@ref) gives the rules that exist for a call, without running it. The first one is the one that IRDiff uses:
+
+```@example find
+using IRDiff, ChainRulesCore, LinearAlgebra
+find_rules(sin, 1.0)
+```
+
+Here IRDiff has its own rule, and the one of ChainRules is not used. With `recursive = true`, `find_rules` follows the code of the
+function, and shows the rule taken for each call:
+
+```@example find
+@noinline cube(x) = x^3
+ChainRulesCore.rrule(::typeof(cube), x::Float64) = cube(x), dy -> (NoTangent(), 3dy * x^2)
+
+@noinline energy(x) = norm(x) + cube(x[1])
+loss(x) = energy(x) * sin(x[2])
+find_rules(loss, [1.0, 2.0]; recursive = true)
+```
+
+- **"its code"**: no rule, IRDiff differentiates the code of the function, whose calls are below it.
+- **`ChainRules` or `EnzymeRules`**: followed by the package and the line where the rule is written.
+- **"no derivative"**: the function is marked as inactive.
+- A name such as `_broadcast_loop` is the loop of IRDiff that replaces a broadcast or a reduction.
+- The calls for which IRDiff has the only rule are hidden: `hide_irdiff = false` shows them.
+- A small function that Julia inlines does not appear, but the calls that it makes do. The rules of ChainRules.jl for such a function
+  (`sort`, `cat`) are used when it is differentiated itself, not inside other code.
+
+This derivative uses the rule of `cube`. To differentiate its code instead, ignore the rule, and check:
+
+```@example find
+IRDiff.@ignore_rules cube(::Float64)
+find_rules(cube, 1.0)
+```
+
+| You see | You want | What to do |
+| :--- | :--- | :--- |
+| `ChainRules` or `EnzymeRules` | the code of the function | [`@ignore_rules`](@ref) |
+| `EnzymeRules`, or the rule of IRDiff for a function of a package | the rule of ChainRules | [`@import_chainrule`](@ref) |
+| "its code", and an error or a slow derivative | a rule | write one, as below |
+| rules of other packages that you never want | none of them | `AutoIRDiff(chainrules_fallback = false, enzyme_rules = false)` |
+
+!!! note "A rule of `EnzymeRules` never replaces that of IRDiff"
+    When both exist, as for `sin`, `*` or `sum`, IRDiff uses its own, and there is no option to change it. This is on purpose:
+    broadcasts, GPU arrays and second derivatives rely on these rules, and loading a package that defines rules for the same
+    functions must not change them. For a function of your own, or of a package that IRDiff has no rule for, the rule of
+    `EnzymeRules` is used.
+
+`find_rules` takes the `backend` of the derivative, and leaves out the rules that its options turn off. The two modes do not have the
+same rules: `backend = AutoIRDiffForward()` gives those of the forward mode.
+
 ## ChainRules
 
 ```@example rules

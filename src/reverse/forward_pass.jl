@@ -589,6 +589,7 @@ function _augment_general!(s::_FwdStmt, call::CallParts)
         return nothing
     end
     kind = is_const ? :const : _safe_resolve_call_rule(fn, types, ctx.config)
+    _note_call!(fn, types, kind)
 
     recorded = false
     if kind === :enzyme

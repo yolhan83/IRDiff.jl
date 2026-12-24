@@ -28,24 +28,28 @@ end
 _is_from_chainrules(m::Method) = nameof(Base.moduleroot(m.module)) === :ChainRules
 
 function _has_concrete_rrule(sig::TypeRef, f_param_idx::Int, user_only::Bool)::Bool
+    return _concrete_rrule(sig, f_param_idx, user_only) !== nothing
+end
+function _concrete_rrule(
+        sig::TypeRef, f_param_idx::Int, user_only::Bool)::Union{Nothing,Method}
     full_sig = if sig.type isa DataType
         TypeRef(Tuple{typeof(ChainRulesCore.rrule),_params(sig.type)...})
     else
         u = Base.unwrap_unionall(sig.type)
         u isa DataType ? TypeRef(Tuple{typeof(ChainRulesCore.rrule),u.parameters...}) :
-        return false
+        return nothing
     end
-    full_sig.type === Union{} && return false
+    full_sig.type === Union{} && return nothing
     ms = Base._methods_by_ftype(full_sig.type, -1, Base.get_world_counter())
-    ms isa Vector || return false
+    ms isa Vector || return nothing
     for mm in ms
         match = mm::Core.MethodMatch
         match.fully_covers || continue
         cand = match.method
         user_only && _is_from_chainrules(cand) && continue
-        _is_concrete_rrule_method(cand, f_param_idx) && return true
+        _is_concrete_rrule_method(cand, f_param_idx) && return cand
     end
-    return false
+    return nothing
 end
 
 """

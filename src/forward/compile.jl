@@ -185,8 +185,18 @@ function get_or_compile_forward_plan(
         @nospecialize(tt::Type{<:Tuple}), @nospecialize(mask::_Mask), config::IRDiffConfig;
         world::UInt = get_world_counter(), in_progress::_InProgress = _InProgress())
     key = _Key((_fwd_cache_key(TypeRef(tt), world), mask, config))
+    notes = _RULE_NOTES[]
+    notes === nothing || return _noted_plan(notes, key, TypeRef(tt), world) do
+        _compile_and_store_forward_plan(
+            key, tt, mask, config, world, in_progress)
+    end::ForwardADPlan
     cached = _cached_plan(_FWD_PLAN_CACHE, key, world)
     cached === nothing || return cached::ForwardADPlan
+    return _compile_and_store_forward_plan(key, tt, mask, config, world, in_progress)
+end
+function _compile_and_store_forward_plan(
+        key::_Key, @nospecialize(tt::Type{<:Tuple}), @nospecialize(mask::_Mask),
+        config::IRDiffConfig, world::UInt, in_progress::_InProgress)::ForwardADPlan
     cis = Core.CodeInstance[]
     plan = @_collect_cis cis compile_forward_plan(
         tt, mask, config; world = world, in_progress = in_progress)

@@ -44,6 +44,9 @@ pushforward_batch!
 ## Rules
 
 ```@docs
+find_rules
+CallRules
+AvailableRule
 @import_chainrule
 @ignore_rules
 IRDiffRuleConfig
