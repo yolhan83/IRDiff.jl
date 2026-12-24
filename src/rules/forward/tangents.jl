@@ -270,8 +270,13 @@ end
 @inline _materialize_tangent(x::T, dx::T) where {T<:Tuple} = dx
 @inline _materialize_tangent(x::Tuple, dx::Tuple) = _materialize_tuple(x, dx)
 # A single method, also for tuples whose type is only known when the program runs
-@inline _materialize_tuple(x::Tuple, dx::Tuple) = dx isa typeof(x) ? dx :
-                                                  map(to_component, x, dx)
+# Written out for any length: `map` loses the types of more than 31 elements
+@inline @generated function _materialize_tuple(x::Tuple, dx::Tuple)
+    dx <: x && return :dx
+    fieldcount(x) == fieldcount(dx) || return :(map(to_component, x, dx))
+    return Expr(:tuple,
+        (:(to_component(getfield(x, $i), getfield(dx, $i))) for i in 1:fieldcount(x))...)
+end
 @inline _materialize_tangent(x::T, dx::T) where {T<:NamedTuple} = dx
 @inline _materialize_tangent(x::NamedTuple{N}, dx::NamedTuple{N}) where {N} = NamedTuple{N}(map(
     to_component, values(x), values(dx)))

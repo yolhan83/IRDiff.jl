@@ -16,6 +16,7 @@ using KernelAbstractions: KernelAbstractions, @kernel, @index, @Const, @private,
 import KernelInterface as KI
 
 const FWD = AutoIRDiffForward()
+const REV = AutoIRDiff()
 const N = 12
 const X = [0.3 + 0.1i + 0.01i^2 for i in 1:N]
 const ARRAYS = (Array, JLArray)
@@ -34,14 +35,25 @@ function differences(f, x; h = 1e-6)
         (f(up) - f(down)) / 2h
     end
 end
-# The value and the gradient of `f`, on the two kinds of arrays, and in one direction
-function check(f; x = X)
+# The value and the gradient of `f` in both modes, on the two kinds of arrays, and in one direction. `hessian`: second derivatives
+# too, forward over reverse. `modes`: what the kernel supports.
+function check(f; x = X, hessian = false, modes = (FWD, REV))
     return all(ARRAYS) do A
         g, reference = f ∘ A, differences(f ∘ A, x)
-        v, d = DI.value_and_gradient(f, FWD, A(x))
+        gradients = all(modes) do mode
+            v, d = DI.value_and_gradient(f, mode, A(x))
+            v ≈ g(x) && isapprox(Array(d), reference; rtol = 1e-6)
+        end
         one_way = DI.derivative(t -> f(A(x) .* t), FWD, 1.0)
-        v ≈ g(x) && isapprox(Array(d), reference; rtol = 1e-6) &&
-            isapprox(one_way, sum(reference .* x); rtol = 1e-6)
+        gradients && isapprox(one_way, sum(reference .* x); rtol = 1e-6) || return false
+        hessian || return true
+        H = Array(DI.hessian(f, DI.SecondOrder(FWD, REV), A(x)))
+        columns = map(1:length(x)) do i
+            e = [k == i ? 1e-5 : 0.0 for k in eachindex(x)]
+            (Array(DI.gradient(f, FWD, A(x + e))) - Array(DI.gradient(f, FWD, A(x - e)))) /
+            2e-5
+        end
+        return isapprox(H, reduce(hcat, columns); rtol = 1e-5, atol = 1e-6)
     end
 end
 
@@ -209,14 +221,17 @@ end
 
 @testset "Memory of an item, barriers and atomic sums" begin
     # Each direction has a private memory of its own: an `Array` has several directions at once
-    @test check(x -> (y = zeros_like(x, N); run!(private!, y, x); sum(y)))
+    @test check(x -> (y = zeros_like(x, N); run!(private!, y, x); sum(y)); modes = (FWD,))
     # Each item of a group reads what another one has written before the barrier
-    @test check(x -> (y = zeros_like(x, N);
-    neighbours!(KI.get_backend(y), 2)(y, x; ndrange = N);
-    sum(abs2, y)))
-    @test check(x -> (y = zeros_like(x, N);
-    KI.@launch KI.get_backend(y) numgroups=3 workgroupsize=4 sub_groups!(y, x);
-    sum(y)))
+    @test check(
+        x -> (y = zeros_like(x, N);
+        neighbours!(KI.get_backend(y), 2)(y, x; ndrange = N);
+        sum(abs2, y)); modes = (FWD,))
+    @test check(
+        x -> (y = zeros_like(x, N);
+        KI.@launch KI.get_backend(y) numgroups=3 workgroupsize=4 sub_groups!(y, x);
+        sum(y));
+        modes = (FWD,))
     @test check(x -> (y = zeros_like(x, N);
     sizes!(KI.get_backend(y), 4)(y, x; ndrange = N);
     sum(y)))
@@ -225,6 +240,140 @@ end
         run!(sums!, y, count, x; ndrange = N)
         y[1:1] .* y[2:2] .* count |> sum
     end)
+end
+
+@noinline read_square(x, i) = @inbounds x[i]^2
+@noinline write_twice!(y, v, i) = (@inbounds y[i] = 2v; nothing)
+@noinline choose(x, w, i) = isodd(i) ? x : w
+@noinline step(s, t) = s * sin(t) + t
+@kernel function functions!(y, @Const(x))
+    i = @index(Global)
+    write_twice!(y, read_square(x, i) * read_square(x, 1), i)
+end
+@kernel function views!(y, @Const(x))
+    i = @index(Global)
+    v, w = view(x, 1:3), view(y, i:i)
+    s = zero(eltype(y))
+    for k in 1:3
+        @inbounds s += v[k]^2 * x[i]
+    end
+    @inbounds w[1] = s
+    @inbounds w[1] *= w[1]
+end
+@kernel function choices!(y, @Const(x), @Const(w))
+    i = @index(Global)
+    a = i > 2 ? x : w
+    b = choose(x, w, i)
+    @inbounds y[i] = a[i]^3 * b[i]
+end
+@kernel function loops!(y, @Const(x), n)
+    i = @index(Global)
+    s = @inbounds x[i]
+    while s < 20
+        s = s * s + 1
+    end
+    for k in 1:n
+        @inbounds y[i] = s + x[i] * k
+        @inbounds s += tanh(step(y[i], x[1]))
+        k == 3 && i > 2 && break
+    end
+    @inbounds y[i] += s
+end
+@kernel function add_square!(y, @Const(x))
+    i = @index(Global)
+    @inbounds y[i] = x[i]^2 + y[i]
+end
+@kernel function indirect!(y, @Const(x), @Const(I))
+    i = @index(Global)
+    @inbounds y[i] = x[I[i]]^2 * x[i]
+end
+@kernel function products!(y, @Const(x))
+    i = @index(Global)
+    @inbounds y[i] = x[i] * x[1]
+end
+@kernel function no_keyword!(y, @Const(x))
+    i = @index(Global)
+    @inbounds y[i] = x[i]^2
+end
+
+@testset "What the reverse pass needs" begin
+    x4 = [1.1, 0.7, 1.6, 2.0]
+    @test check(x -> (y = zeros_like(x); run!(functions!, y, x); sum(abs2, y));
+        x = x4, hessian = true)
+    @test check(
+        x -> (y = zeros_like(x); run!(views!, y, x); sum(y)); x = x4, hessian = true)
+    @test check(x -> (y = zeros_like(x); run!(choices!, y, x, x .* x); sum(y));
+        x = x4, hessian = true)
+    # Loops whose number of iterations is not known, with a different one for each item
+    @test check(
+        x -> (y = zeros_like(x); run!(loops!, y, x, 5); sum(y)); x = x4, hessian = true)
+    # The content that a kernel overwrites, needed by what was computed before
+    @test check(
+        x -> (y = x .* x;
+        s = sum(abs2, y);
+        run!(add_square!, y, x);
+        run!(
+            add_square!, y, x);
+        s * sum(y));
+        x = x4, hessian = true)
+    # The program writes in the arrays that the kernel has read
+    @test check(x -> (z = 2x;
+    y = zeros_like(x);
+    run!(square!, y, z);
+    fill!(z, 0);
+    sum(
+        abs2, y)))
+    # Arguments that share their memory
+    @test check(x -> (w = 2x; run!(add_square!, view(w, 1:6), view(w, 7:12)); sum(abs2, w)))
+    @test check(x -> (w = 2x; run!(add_square!, view(w, 1:3), view(w, 1:3)); sum(abs2, w)))
+    # An array of indices, a kernel in a loop, a launch without keyword argument
+    @test check(x -> (y = zeros_like(x);
+    I = copyto!(similar(x, Int), repeat([1, 2, 1], 4));
+    run!(indirect!, y, x, I);
+    sum(abs2, y)))
+    @test check(x -> (y = zeros_like(x);
+    for k in 1:3
+        run!(add_square!, y, k .* x)
+    end;
+    sum(abs2, y)))
+    @test check(x -> (y = zeros_like(x); no_keyword!(KI.get_backend(x), 4, N)(y, x); sum(y)))
+    # The parts of an element are added one by one. The broadcast that makes the numbers does not work on a `JLArray`.
+    f(x) = (c = complex.(x, 2 .* x); y = similar(c); run!(products!, y, c); sum(abs2, y))
+    @test DI.gradient(f, REV, x4)≈differences(f, x4) rtol=1e-6
+    # Several cotangents, and a preparation used again
+    g(x) = (y = zeros_like(x); run!(loop!, y, x, 2); y)
+    for A in ARRAYS
+        @test Array(DI.jacobian(g, REV, A(x4))) ≈ Array(DI.jacobian(g, FWD, A(x4)))
+        function h(x)
+            (y = zeros_like(x);
+            sum(x) > 5 ? run!(square!, y, x) :
+            run!(add_square!, y, 2 .* x);
+            sum(y))
+        end
+        prep = DI.prepare_gradient(h, REV, A(x4))
+        @test Array(DI.gradient(h, prep, REV, A(x4))) ≈ 2x4
+        @test Array(DI.gradient(h, prep, REV, A(x4 ./ 3))) ≈ 8x4 ./ 3
+    end
+end
+
+@kernel function shared!(y, @Const(x), n)
+    i = @index(Global)
+    s = zero(eltype(y))
+    for j in 1:n
+        @inbounds s += sin(x[j] * x[i])
+    end
+    @inbounds y[i] = s
+end
+# All the items add to the derivative of the same entries: without atomic sums, a part would be lost at almost every run
+@testset "Entries read by many items" begin
+    n, m = 20_000, 50
+    x = [0.5 + mod(i, 97) / 97 for i in 1:n]
+    reference = [sum(x[1:m] .* cos.(x[1:m] .* x[i])) for i in 1:n]
+    reference[1:m] .+= [sum(x .* cos.(x[j] .* x)) for j in 1:m]
+    f(x) = (y = zeros_like(x); run!(shared!, y, x, m); sum(y))
+    for A in ARRAYS
+        @test Array(DI.gradient(f, REV, A(x))) ≈ reference
+    end
 end
 
 @testset "Second derivatives" begin
@@ -242,8 +391,10 @@ end
         H = Array(DI.hessian(with_kernel, backend, A(x)))
         second(t) = 2(2t + 1)^2 + 4(t^2 + t) + 2
         @test H ≈ [i == j ? second(x[i]) : 0 for i in 1:4, j in 1:4]
-        h = Array(DI.hvp(with_launch, backend, A(x), (A(ones(4)),))[1])
-        @test h ≈ @. 2sin(x) + 4x * cos(x) - x^2 * sin(x)
+        for b in (backend, DI.SecondOrder(FWD, REV))
+            h = Array(DI.hvp(with_launch, b, A(x), (A(ones(4)),))[1])
+            @test h ≈ @. 2sin(x) + 4x * cos(x) - x^2 * sin(x)
+        end
     end
 end
 
@@ -267,34 +418,45 @@ const GLOBAL_BUFFER = zeros(N)
 
 @testset "Clear errors, never a wrong derivative" begin
     for A in ARRAYS
-        gradient(f, args...) = DI.gradient(f, FWD, A(X), args...)
-        @test_throws "localmemory" gradient(x -> (y = zeros_like(x);
-        local!(KI.get_backend(y), 4)(y, x; ndrange = N);
-        sum(y)))
-        @test_throws "`@atomic` with `max`" gradient(x -> (y = zeros_like(x, 1);
-        run!(largest!, y, x; ndrange = N);
-        sum(y)))
-        @test_throws "sub_group_reduce" gradient(x -> (y = zeros_like(x);
-        KI.@launch KI.get_backend(y) ndrange=N reduce_group!(y, x);
-        sum(y)))
-        # The derivative would be lost in an array without derivative
-        @test_throws "DI.Cache" gradient(
-            (x, y) -> (run!(square!, y, x); sum(y)), DI.Constant(zeros_like(A(X))))
-        # Reading such an array is right
-        @test Array(gradient(
-            (x, c) -> (y = zeros_like(x); run!(square!, y, c); sum(y .* x)),
-            DI.Constant(A(X)))) ≈ X .^ 2
-        # Reverse mode
-        for f in (x -> (y = zeros_like(x); run!(square!, y, x); sum(y)),
-            x -> (y = zeros_like(x);
-            KI.@launch KI.get_backend(y) ndrange=N item!(y, x);
+        for mode in (FWD, REV)
+            gradient(f, args...) = DI.gradient(f, mode, A(X), args...)
+            @test_throws "localmemory" gradient(x -> (y = zeros_like(x);
+            local!(KI.get_backend(y), 4)(y, x; ndrange = N);
             sum(y)))
-            @test_throws "reverse mode does not differentiate kernels yet" DI.gradient(
-                f, AutoIRDiff(), A(X))
+            @test_throws "`@atomic` with `max`" gradient(x -> (y = zeros_like(x, 1);
+            run!(largest!, y, x; ndrange = N);
+            sum(y)))
+            @test_throws "sub_group_reduce" gradient(x -> (y = zeros_like(x);
+            KI.@launch KI.get_backend(y) ndrange=N reduce_group!(y, x);
+            sum(y)))
+            # The derivative would be lost in an array without derivative
+            @test_throws "DI.Cache" gradient(
+                (x, y) -> (run!(square!, y, x); sum(y)), DI.Constant(zeros_like(A(X))))
+            # Reading such an array is right
+            @test Array(gradient(
+                (x, c) -> (y = zeros_like(x); run!(square!, y, c); sum(y .* x)),
+                DI.Constant(A(X)))) ≈ X .^ 2
+        end
+        # In reverse mode only
+        for (what, f) in (
+            "private_array" => x -> (y = zeros_like(x); run!(private!, y, x); sum(y)),
+            "barrier" => x -> (y = zeros_like(x);
+            neighbours!(KI.get_backend(y), 2)(y, x; ndrange = N);
+            sum(y)))
+            @test_throws "in reverse mode yet: it calls `$what`" DI.gradient(f, REV, A(X))
         end
     end
-    @test_throws "DI.Cache" DI.gradient(
-        x -> (run!(square!, GLOBAL_BUFFER, x); sum(GLOBAL_BUFFER)), FWD, X)
+    function captured(x)
+        y, a = zeros_like(x), sum(x)
+        kernel() = (i = KI.get_global_id().x; i <= N && (@inbounds y[i] = a); nothing)
+        KI.@launch KI.get_backend(y) ndrange=N kernel()
+        return sum(y)
+    end
+    @test_throws "Pass this number as an argument" DI.gradient(captured, REV, X)
+    for mode in (FWD, REV)
+        @test_throws "DI.Cache" DI.gradient(
+            x -> (run!(square!, GLOBAL_BUFFER, x); sum(GLOBAL_BUFFER)), mode, X)
+    end
 end
 
 @testset "A function defined again" begin
@@ -304,17 +466,19 @@ end
         @inbounds y[i] = changing(x[i])
     end
     f(x) = (y = zeros_like(x); run!(follows!, y, x); sum(y))
-    @test Base.invokelatest(DI.gradient, f, FWD, X) ≈ 2X
+    @test all(m -> Base.invokelatest(DI.gradient, f, m, X) ≈ 2X, (FWD, REV))
     @eval changing(t) = t^3
-    @test Base.invokelatest(DI.gradient, f, FWD, X) ≈ 3X .^ 2
+    @test all(m -> Base.invokelatest(DI.gradient, f, m, X) ≈ 3X .^ 2, (FWD, REV))
 end
 
 include("../jet/extensions.jl")
 @testset "Quality of the extensions" begin
     rules = [IRDiff.forward_rule, IRDiff.reverse_rule, IRDiff.augmented_rule,
-        IRDiff.modifies, IRDiff.is_opaque]
+        IRDiff.modifies, IRDiff.is_opaque, IRDiff.behaves_like]
     for (name, own) in (
-        :IRDiffKernelInterfaceExt => [rules; IRDiff.device_derivative;
+        :IRDiffKernelInterfaceExt => [rules; IRDiff.device_derivative; IRDiff.device_passes;
+                                      IRDiff.device_array; IRDiff.device_atomic_add!;
+                                      IRDiff.classify_type;
                                       IRDiff.is_inactive_type; IRDiff.KernelArray],
         :IRDiffKernelAbstractionsExt => [rules; IRDiff._is_ignored_rule;
                                          IRDiff.private_array; IRDiff.zero_component])

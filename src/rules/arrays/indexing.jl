@@ -37,6 +37,11 @@ function gpu_scatter_add!(
     (N == 0 || M == 0) && return dx
 
     dx_vec = vec(dx)
+    # No entry twice. A range is not an array of the device either, which the products below need.
+    if idx isa AbstractRange && _is_unique_index(idx)
+        view(dx_vec, idx) .+= vec(dy)
+        return dx
+    end
     idx_flat = vec(idx)
     dy_flat = vec(dy)
     grid = copyto!(similar(idx, Int, N), collect(1:N))

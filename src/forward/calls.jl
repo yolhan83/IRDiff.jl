@@ -166,7 +166,10 @@ end
 # Whether a derivative can leave the call through memory, constant memory included: writing an active value into it must
 # throw
 function _may_write_numbers(c::_FwdCall)::Bool
-    holds_numbers(T::TypeRef) = !isbitstype(T.type) && _activity(T.type) != ACT_CONST
+    function holds_numbers(T::TypeRef)
+        return (!isbitstype(T.type) || _has_kernel_array(T)) &&
+               _activity(T.type) != ACT_CONST
+    end
     return holds_numbers(c.F) || any(holds_numbers, c.types.refs)
 end
 
@@ -550,6 +553,9 @@ function _check_kernel_write(c::_FwdCall)
     length(c.args) >= 2 && _is_nothing(c.ds[1]) && !all(_is_nothing, c.ds) &&
         (c.fn.f === setindex! || c.fn.f !== nothing && _declares_first_written(c)) ||
         return nothing
+    _throw_lost_in_kernel()
+end
+@noinline function _throw_lost_in_kernel()
     throw(ArgumentError("IRDiff cannot differentiate a kernel that writes a value which depends on the differentiated arguments into an \
         array without derivative: this derivative would be lost. If this array is a buffer, pass it to the differentiated \
         function as `DI.Cache` instead of a global or a `DI.Constant`."))

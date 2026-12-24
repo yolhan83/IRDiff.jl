@@ -372,6 +372,7 @@ function should_block_inlining(interp::IRDiffInterpreter, mi::MethodInstance)::B
     forward = interp.config.forward
 
     F.type isa Type && F.type <: _ForwardClosure && return true
+    !forward && _is_launch(F, args) && return true
     (forward ? _is_fwd_dict_call(f, F, args) : _is_dict_call(f, F, args)) && return true
     _is_qr_call(f, F, args) && return true
     G = Base.isType(F.type) ? FuncRef(_params(F.type)[1]) : f

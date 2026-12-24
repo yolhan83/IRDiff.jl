@@ -441,6 +441,8 @@ function _augment_call!(::typeof(Base.setindex!), s::_FwdStmt, call::CallParts):
     length(args) >= 3 || return false
     _stores_memory_element(s, args) && return _augment_memory_store!(s, call)
     _is_array(s, args[1]) || return false
+    s.ctx.config.overlay !== nothing && _raw(get_shadow(s, args[1])) === nothing &&
+        _orig_activity(s, args[2]) != ACT_CONST && _throw_lost_in_kernel()
     A, val = resolve_val(s, args[1]), resolve_val(s, args[2])
     idxs = _resolve_all(s, args[3:end])
     _record_old_element!(s, args, A, idxs, GlobalRef(Base, :getindex), s.flag)

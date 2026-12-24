@@ -476,7 +476,7 @@ end
 
 function _is_effect_free_call(types::TypeList, config::IRDiffConfig, world::UInt)::Bool
     # As in `_call_params`
-    config.boxes.type === Union{} || return false
+    config.boxes.type === Union{} && config.overlay === nothing || return false
     key = _Key((_raw_types(types)..., world))
     known = lock(() -> get(_EFFECT_FREE_CALLS, key, nothing), _PLAN_CACHE_LOCK)
     known === nothing || return known

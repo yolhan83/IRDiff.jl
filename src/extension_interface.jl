@@ -37,6 +37,9 @@ const _EXTENSION_INTERFACE = (
     :KernelArray, :zero_component, :_UNKNOWN, :kernel_arrays, Symbol("@kernel_table"),
     :_unknown, :kernel_derivative, :device_derivative,
     :ForwardKernel, :argument_tangents, :private_array,
+    :kernel_passes, :device_passes, :kernel_call, Symbol("@kernel_rules"), :record_kernel,
+    :atomic_add!, :device_atomic_add!, :_linear_index, :device_array,
+    :_may_alias,
     :_is_ignored_rule,           # a function whose rules of other packages are not used
     :modifies, :is_opaque,
     # Forward mode

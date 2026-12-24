@@ -10,7 +10,9 @@ module IRDiffKernelAbstractionsExt
 using IRDiff
 import KernelAbstractions as KA
 const KI = KA.KI
-using IRDiff: IRDiffConfig, ReverseConfig, KernelArray, kernel_arrays, ForwardKernel,
+using IRDiff: IRDiffConfig, ReverseConfig, @kernel_rules, ACT_CONST, ACT_DUPLICATED,
+              KernelArray, by_value,
+              record_kernel, kernel_arrays, ForwardKernel,
               argument_tangents, directions, from_directions
 
 # KernelAbstractions has rules of `EnzymeRules` for its launches, which need the compiler of Enzyme
@@ -72,15 +74,22 @@ function _launch(
 end
 function _derivative(
         config::IRDiffConfig, kw::NamedTuple, kernel::KA.Kernel, args::Tuple, dxs::Tuple)
+    context = _context(kernel, kw)
+    context === nothing && return nothing
+    return IRDiff.device_derivative(
+        config, _signature(kernel, context, args), map(!isnothing, dxs))
+end
+# The context of a launch, `nothing` when no item is asked
+function _context(kernel::KA.Kernel, kw::NamedTuple)
     skip, ndrange, workgroupsize, space = KA.launch_setup(
         kernel, get(kw, :ndrange, nothing), get(kw, :workgroupsize, nothing))
     skip && return nothing
-    context = _checked(KA.mkcontext(
+    return _checked(KA.mkcontext(
         kernel, ndrange, space, KA.select_launch(kernel, workgroupsize, space)))
-    backend = KA.backend(kernel)
-    on_device(x) = typeof(kernel_arrays(KI.argconvert(backend, x)))
-    signature = Tuple{on_device(kernel.f),on_device(context),map(on_device, args)...}
-    return IRDiff.device_derivative(config, signature, map(!isnothing, dxs))
+end
+function _signature(kernel::KA.Kernel, context, args::Tuple)
+    on_device(x) = typeof(kernel_arrays(KI.argconvert(KA.backend(kernel), x)))
+    return Tuple{on_device(kernel.f),on_device(context),map(on_device, args)...}
 end
 # Without derivative
 function IRDiff.forward_rule(::typeof(_derivative), xs::Tuple, dxs::Tuple)
@@ -103,14 +112,49 @@ IRDiff.modifies(::typeof(Core.kwcall), ::Type{<:_KwLaunch}) = (3, 4)
 IRDiff.is_opaque(::typeof(KA.launch_tuple), ::Type{<:_Launch}) = true
 IRDiff.is_opaque(::typeof(Core.kwcall), ::Type{<:_KwLaunch}) = true
 
-@noinline _no_reverse() = throw(ArgumentError(
-    "IRDiff reverse mode does not differentiate kernels yet. Use the forward mode, `AutoIRDiffForward()`."))
-for (F, A) in ((typeof(KA.launch_tuple), _Launch), (typeof(Core.kwcall), _KwLaunch))
-    @eval IRDiff.augmented_rule(::ReverseConfig, ::$F, args::$A, shadows::Tuple) = _no_reverse()
-    @eval function IRDiff.reverse_rule(
-            ::ReverseConfig, ::$F, dy, kept, args::$A, shadows::Tuple)
-        _no_reverse()
-    end
+#=
+ Reverse mode. The rule is on the call of the kernel itself, `kernel(args...; kw...)`: it receives the shadow of each argument.
+=#
+
+struct ContextPass{P}
+    pass::P
 end
+IRDiff.Adapt.@adapt_structure ContextPass
+@inline function (k::ContextPass)(ctx, args::Vararg{Any,N}) where {N}
+    ctx isa KA.ConstArgs && return nothing
+    context = _checked(ctx)
+    # The items out of the range have no place in the tape
+    KA.__validindex(context) || return nothing
+    return k.pass((context,), KA.__index_Global_Linear(context) % Int, args...)
+end
+
+const _KwCall = Tuple{NamedTuple,KA.Kernel,Vararg}
+function _reverse_call(config::ReverseConfig, args::Tuple, shadows::Tuple, outer...)
+    shadows[2] isa Union{Nothing,KA.Kernel} && !by_value(config, 2) || throw(ArgumentError(
+        "IRDiff reverse mode cannot differentiate a kernel whose function captures a number that depends on the differentiated arguments. Pass this number as an argument of the kernel."))
+    kw, kernel = args[1], args[2]
+    launch(pass, xs) = (similar(kernel, ContextPass(pass))(xs...; kw...); nothing)
+    function launch(pass, xs, config, dxs)
+        (_launch(
+            config, kw, similar(kernel, ContextPass(pass)), xs, nothing, dxs);
+        nothing)
+    end
+    return IRDiff.kernel_call(
+        launch, KA.backend(kernel), k -> k.f, config, args, shadows, outer...)
+end
+function _record(config::ReverseConfig, args::Tuple, call)
+    context = _context(args[2], args[1])
+    context === nothing && return nothing
+    passes = IRDiff.device_passes(config, _signature(args[2], context, call.xs),
+        (call.df === nothing ? ACT_CONST : ACT_DUPLICATED, ACT_CONST, call.activities...);
+        aliased = IRDiff._may_alias((call.f, call.xs...)))
+    return record_kernel(call, config, passes, length(KA.ndrange(context)), 1)
+end
+@kernel_rules _KwCall _reverse_call _record
+function IRDiff.modifies(::typeof(Core.kwcall), T::Type{<:_KwCall})
+    ntuple(
+        k -> k + 1, fieldcount(T) - 1)
+end
+IRDiff.is_opaque(::typeof(Core.kwcall), ::Type{<:_KwCall}) = true
 
 end

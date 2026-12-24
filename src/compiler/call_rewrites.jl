@@ -383,10 +383,42 @@ function rewrite_calls!(
         verify && _verify_structured_ir(sci, differentiated)
     end
     _narrow_results!(sci.entry, arg_types, ssa_types)
+    config.forward || _name_launches!(sci.entry, arg_types, ssa_types)
     _branch_on_memory!(sci.entry, arg_types, ssa_types)
     _rewrite_calls!(sci.entry, arg_types, ssa_types, numbers, config)
     verify && _verify_structured_ir(sci, differentiated)
     return sci
+end
+
+# `kernel(args...)` becomes a call with keyword arguments, of which there are none: the
+# rules are on the calls of named functions.
+function _name_launches!(block::Block, arg_types::TypeList, ssa_types::TypeMap)
+    for inst in collect(instructions(block))
+        stmt = _statement(inst)
+        if stmt isa ControlFlowOp
+            _walk_child_blocks(b -> _name_launches!(b, arg_types, ssa_types), stmt)
+            continue
+        end
+        call = _extract_call(stmt)
+        stmt isa Expr && stmt.head in (:call, :invoke) || continue
+        F = call.fn.f === nothing ?
+            TypeRef(widen_type(_orig_type(call.callee, arg_types, ssa_types).type)) :
+            TypeRef(Core.Typeof(call.fn.f))
+        types = _map_types(
+            a -> widen_type(_orig_type(a, arg_types, ssa_types).type), call.args)
+        _is_launch(F, types) || continue
+        _replace_statement!(block, inst.ssa_idx,
+            Expr(:call, Core.kwcall, (;), _raw(call.callee), _raws(call.args)...))
+    end
+    return nothing
+end
+function _is_launch(F::TypeRef, args::TypeList)::Bool
+    F.type isa DataType && Base.isconcretetype(F.type) && isstructtype(F.type) &&
+        !(F.type <: Union{Function,Type,Core.OpaqueClosure,_AbstractForwardClosure}) ||
+        return false
+    all(T -> T.type isa Type, args) || return false
+    return _is_opaque(FuncRef(Core.kwcall),
+        TypeRef(Tuple{@NamedTuple{},F.type,_raw_types(args)...}))
 end
 
 # After `i = c ? (:) : 2`, Julia compiles a call `x[i]` for each type of `i`, and gives to both the type of the two results

@@ -48,21 +48,29 @@ derivative. `unsupported(call)` tells whether a kernel with a call of this signa
 function kernel_derivative(
         config::IRDiffConfig, table::Core.MethodTable, unsupported::Function,
         signature::Type{<:Tuple}, active::Tuple)
+    config = _derived_config(_with_discarded_result(config, false); overlay = table)
+    _check_kernel(config, unsupported, signature)
+    plan = _checked_forward_plan(signature, active, config)
+    return _kernel_code(
+        () -> _StaticForwardClosure(_to_static_closure(plan.closure.oc, true)), signature)
+end
+function _check_kernel(
+        config::IRDiffConfig, unsupported::Function, signature::Type{<:Tuple})
     Base.isdispatchtuple(signature) || throw(ArgumentError(
         "IRDiff cannot differentiate a kernel whose arguments have types that are not known: $signature"))
-    config = _derived_config(_with_discarded_result(config, false); overlay = table)
     world = get_world_counter()
     key = _Key((signature, config, world))
-    if !lock(() -> key in _KNOWN_KERNELS, _PLAN_CACHE_LOCK)
-        found = _find_call(
-            FuncRef(unsupported), TypeRef(signature), config, world, Set{TypeRef}())
-        found === nothing || throw(ArgumentError(
-            "IRDiff cannot differentiate the kernel `$(_kernel_name(signature))` yet: it calls `$(_kernel_name(found.type))`$(_atomic_operation(found.type)). See \"Kernels\" in the documentation."))
-        lock(() -> push!(_KNOWN_KERNELS, key), _PLAN_CACHE_LOCK)
-    end
-    plan = _checked_forward_plan(signature, active, config)
-    return try
-        _StaticForwardClosure(_to_static_closure(plan.closure.oc, true))
+    lock(() -> key in _KNOWN_KERNELS, _PLAN_CACHE_LOCK) && return nothing
+    found = _find_call(
+        FuncRef(unsupported), TypeRef(signature), config, world, Set{TypeRef}())
+    found === nothing || throw(ArgumentError(
+        "IRDiff cannot differentiate the kernel `$(_kernel_name(signature))` in $(config.forward ? "forward" : "reverse") mode yet: it calls `$(_kernel_name(found.type))`$(_atomic_operation(found.type)). See \"Kernels\" in the documentation."))
+    lock(() -> push!(_KNOWN_KERNELS, key), _PLAN_CACHE_LOCK)
+    return nothing
+end
+function _kernel_code(convert_code::F, signature::Type{<:Tuple}) where {F}
+    try
+        return convert_code()
     catch e
         e isa ArgumentError || rethrow()
         throw(ArgumentError(
@@ -141,6 +149,12 @@ end
 [`kernel_derivative`](@ref) with the functions of KernelInterface. Its method is in the extension for this package.
 """
 function device_derivative end
+"""
+    device_passes(config, signature, activities; aliased)
+
+[`kernel_passes`](@ref) with the functions of KernelInterface.
+"""
+function device_passes end
 
 """
     private_array(context, T, ::Val{size})
@@ -158,9 +172,8 @@ struct ForwardKernel{D,F,DF}
 end
 Adapt.@adapt_structure ForwardKernel
 @inline function (k::ForwardKernel)(xs::Tuple, dxs::Tuple)
-    k.derivative(kernel_arrays(k.f), map(kernel_arrays, xs)...,
-        kernel_arrays(k.df), map(
-            kernel_arrays, dxs)...)
+    k.derivative(kernel_arrays(k.f), _map_tuple(kernel_arrays, xs)...,
+        kernel_arrays(k.df), _map_tuple(kernel_arrays, dxs)...)
     return nothing
 end
 

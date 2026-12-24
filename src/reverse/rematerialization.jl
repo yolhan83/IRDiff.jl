@@ -389,7 +389,13 @@ end
 
 function _holds_memory(T::TypeRef)
     T.type isa Union ? any(_holds_memory, _union_members(T)) :
-    !(isbitstype(T.type) || T.type <: Union{Type,Symbol,String,Module,Number})
+    isbitstype(T.type) ? _has_kernel_array(T) :
+    !(T.type <: Union{Type,Symbol,String,Module,Number})
+end
+# The array of a kernel is made of bits, but refers to memory
+function _has_kernel_array(T::TypeRef)::Bool
+    T.type isa DataType && !(T.type <: Union{Number,Core.OpaqueClosure}) || return false
+    return T.type <: KernelArray || any(_has_kernel_array, _field_types(T.type))
 end
 
 @inline function _has_nonscalar_index(ctx, idxs::Vector{Operand})::Bool

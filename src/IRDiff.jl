@@ -174,6 +174,7 @@ include("rules/called_functions.jl")
 include("compiler/liveness.jl")
 include("compiler/static_closure.jl")
 include("compiler/kernels.jl")
+include("compiler/kernel_tape.jl")
 include("compiler/strict.jl")
 
 export AutoIRDiff, AutoIRDiffForward, Revolve, IRDiffConfig,

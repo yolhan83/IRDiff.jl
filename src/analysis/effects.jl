@@ -198,8 +198,10 @@ function _call_params(tt::TypeRef, config::IRDiffConfig, world::UInt)::_CallPara
     effects = try
         F = types[1].type::DataType
         # Julia does not know the types of the boxed variables: it may see an error where the code that runs has none
-        config.boxes.type === Union{} && CC.is_effect_free(Base.infer_effects(
-            F.instance, Tuple{_raw_types(types[2:end])...}; world = world))
+        # It does not know the functions of a device either.
+        config.boxes.type === Union{} && config.overlay === nothing &&
+            CC.is_effect_free(Base.infer_effects(
+                F.instance, Tuple{_raw_types(types[2:end])...}; world = world))
     catch
         _rethrow_interrupt()
         false
