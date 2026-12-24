@@ -149,6 +149,22 @@ const _NoDerivative = Union{Nothing,AbstractZero}
 @inline _accumulate(a::Tuple, b::Tuple) = map(accumulate_tangent, a, b)
 @inline _accumulate(a::NamedTuple{N}, b::NamedTuple{N}) where {N} = NamedTuple{N}(map(
     accumulate_tangent, values(a), values(b)))
+# The same sum, written in the arrays and the mutable objects that `a` holds
+@inline _accumulate_inside(a, b) = accumulate_tangent(a, b)
+@inline _accumulate_inside(a::AbstractArray, b::AbstractArray) = _is_value_array(typeof(a)) ?
+                                                                 accumulate_tangent(a, b) :
+                                                                 accumulate_tangent!(a, b)
+@inline _accumulate_inside(a::Tuple, b::Tuple) = map(_accumulate_inside, a, b)
+@inline @generated function _accumulate_inside(a::T, b::T) where {T}
+    k = classify_type(T)
+    k == ACT_DUPLICATED && ismutabletype(T) && return :(accumulate_tangent!(a, b))
+    (k == ACT_DUPLICATED || k == ACT_MIXED) && Base.isconcretetype(T) && isstructtype(T) &&
+        !(T <: Union{Number,AbstractArray}) || return :(accumulate_tangent(a, b))
+    args = [is_inactive_type(fieldtype(T, i)) ? :(getfield(a, $i)) :
+            :(_accumulate_inside(getfield(a, $i), getfield(b, $i)))
+            for i in 1:fieldcount(T)]
+    return T <: Tuple ? Expr(:tuple, args...) : Expr(:new, T, args...)
+end
 @inline @generated function _accumulate_fields(a::T, b::T) where {T}
     if Base.isconcretetype(T) && isstructtype(T) && !ismutabletype(T) && !(T <: Number)
         N = fieldcount(T)
@@ -190,9 +206,9 @@ end
     elseif T <: Union{Number,AbstractArray}
         dst .+= src
     else
-        # Structs, or elements of several types
+        # Structs, or elements of several types. The arrays that they hold belong to other values too.
         for i in eachindex(dst, src)
-            dst[i] = accumulate_tangent(dst[i], src[i])
+            dst[i] = _accumulate_inside(dst[i], src[i])
         end
     end
     return dst

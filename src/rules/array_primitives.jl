@@ -146,8 +146,11 @@ end
 # Number about to be overwritten in an array of references; an undefined one is worth zero
 @inline _saved_number(A, idx...) = (x = _saved_element(A, idx...);
 x === nothing ? _zero_bits(eltype(A)) : x)
+# Not inlined: Julia 1.14.0-rc1 crashes on the code of `unsetindex!` in that of a reverse pass (test/ohmythreads.jl, a vector of
+# vectors that a function captures)
+@noinline _undefine!(A, i::Vararg{Int}) = (_unsetindex!(A, i...); nothing)
 # `Base._unsetindex!` calls itself forever on a view
-@inline _unset_element!(A::AbstractArray, i::Int) = _unsetindex!(A, i)
+@inline _unset_element!(A::AbstractArray, i::Int) = _undefine!(A, i)
 @inline _unset_element!(A::Base.ReshapedArray, i::Int) = _unset_element!(parent(A), i)
 @inline function _unset_element!(A::SubArray, i::Int)
     P = parent(A)
@@ -159,8 +162,7 @@ end
 _unset_element!(
     A, LinearIndices(A)[idx...]);
 nothing)
-@inline _restore_element!(A::Core.MemoryRef, ::Nothing, rest...) = (
-_unsetindex!(A); nothing)
+@inline _restore_element!(A::Core.MemoryRef, ::Nothing, rest...) = _undefine!(A)
 @inline _restore_element!(A::AbstractArray, saved, idx...) = (
 @inbounds(A[idx...]=saved); nothing)
 @inline _restore_element!(A::Core.MemoryRef, saved, rest...) = (
@@ -189,43 +191,40 @@ end
 # Growing vectors (see `rewrite_calls!`)
 @inline _push!(v::Vector, x) = (push!(v, x); nothing)
 @inline _pop!(v::Vector) = pop!(v)
+modifies(::Union{typeof(_push!),typeof(_pop!)}) = (1,)
 
-@inline function EnzymeCore.EnzymeRules.augmented_primal(
-        cfg::EnzymeCore.EnzymeRules.RevConfig, ::EnzymeCore.Const{typeof(_push!)}, ::Type,
-        v::EnzymeCore.Annotation{<:Vector}, x::EnzymeCore.Annotation)
-    before = (v.val.ref, v isa EnzymeCore.Duplicated ? v.dval.ref : nothing)
-    push!(v.val, x.val)
-    v isa EnzymeCore.Duplicated &&
-        push!(v.dval,
-            x isa EnzymeCore.Duplicated ? x.dval : _zero_field(x.val, IdDict{Any,Any}()))
-    return EnzymeCore.EnzymeRules.AugmentedReturn(nothing, nothing, before)
+@inline function augmented_rule(
+        ::ReverseConfig, ::typeof(_push!), (v, x)::Tuple{Vector,Any}, (∂v, ∂x)::Tuple)
+    before = (v.ref, ∂v !== nothing ? ∂v.ref : nothing)
+    push!(v, x)
+    ∂v !== nothing &&
+        push!(∂v,
+            ∂x !== nothing ? ∂x : _zero_field(x, IdDict{Any,Any}()))
+    return (nothing, nothing, before)
 end
-@inline function EnzymeCore.EnzymeRules.reverse(
-        cfg::EnzymeCore.EnzymeRules.RevConfig, ::EnzymeCore.Const{typeof(_push!)}, ::Type, (
-            ref, dref),
-        v::EnzymeCore.Annotation{<:Vector}, x::EnzymeCore.Annotation)
-    pop!(v.val)
-    dx = v isa EnzymeCore.Duplicated ? pop!(v.dval) : nothing
-    v.val.ref === ref || setfield!(v.val, :ref, ref)
-    v isa EnzymeCore.Duplicated && _restore_shadow_memory!(v.dval, dref)
+@inline function reverse_rule(config::ReverseConfig, ::typeof(_push!), _,
+        (
+            ref, dref), (v, x)::Tuple{Vector,Any}, (∂v, _)::Tuple)
+    pop!(v)
+    dx = ∂v !== nothing ? pop!(∂v) : nothing
+    v.ref === ref || setfield!(v, :ref, ref)
+    ∂v !== nothing && _restore_shadow_memory!(∂v, dref)
     # Nothing comes back from a vector without derivative, such as a journal
-    x isa EnzymeCore.Active || return (nothing, nothing)
-    return (nothing, dx === nothing ? zero_rgrad(typeof(x.val)) : dx)
+    by_value(config, 2) || return (nothing, nothing)
+    return (nothing, dx === nothing ? zero_rgrad(typeof(x)) : dx)
 end
-@inline function EnzymeCore.EnzymeRules.augmented_primal(
-        cfg::EnzymeCore.EnzymeRules.RevConfig, ::EnzymeCore.Const{typeof(_pop!)}, ::Type,
-        v::EnzymeCore.Annotation{<:Vector})
-    x = pop!(v.val)
-    dx = v isa EnzymeCore.Duplicated ? pop!(v.dval) : nothing
-    return EnzymeCore.EnzymeRules.AugmentedReturn(x, dx, (x, dx))
+@inline function augmented_rule(
+        ::ReverseConfig, ::typeof(_pop!), (v,)::Tuple{Vector}, (∂v,)::Tuple)
+    x = pop!(v)
+    dx = ∂v !== nothing ? pop!(∂v) : nothing
+    return (x, dx, (x, dx))
 end
-@inline function EnzymeCore.EnzymeRules.reverse(
-        cfg::EnzymeCore.EnzymeRules.RevConfig, ::EnzymeCore.Const{typeof(_pop!)}, dret, (
-            x, dx),
-        v::EnzymeCore.Annotation{<:Vector})
-    push!(v.val, x)
-    v isa EnzymeCore.Duplicated && push!(v.dval,
-        dret isa EnzymeCore.Active ? _element_of_cotangent(x, dret.val) : dx)
+@inline function reverse_rule(config::ReverseConfig, ::typeof(_pop!), dret,
+        (
+            x, dx), (v,)::Tuple{Vector}, (∂v,)::Tuple)
+    push!(v, x)
+    ∂v !== nothing && push!(∂v,
+        result_by_value(config) ? _element_of_cotangent(x, dret) : dx)
     return (nothing,)
 end
 

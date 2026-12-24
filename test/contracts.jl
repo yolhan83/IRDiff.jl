@@ -432,8 +432,15 @@ _ct_through(x, b) = (b .= x; sum(abs2, b))
     @testset "The extensions keep to their interface" begin
         used = Set{Symbol}()
         for (dir, _, files) in walkdir(joinpath(pkgdir(IRDiff), "ext")), file in files
-            for m in eachmatch(r"IRDiff\.@?([\w!]+)", read(joinpath(dir, file), String))
+            code = read(joinpath(dir, file), String)
+            for m in eachmatch(r"IRDiff\.@?([\w!]+)", code)
                 push!(used, Symbol(m[1]))
+            end
+            # `using IRDiff: a, b`, on several lines
+            for m in eachmatch(r"using IRDiff:((?:[^\n]*,\n)*[^\n]*)", code),
+                n in split(m[1], ',')
+
+                push!(used, Symbol(strip(n)))
             end
         end
         is_module(n) = getfield(IRDiff, n) isa Module &&

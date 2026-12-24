@@ -149,13 +149,15 @@ end
     return _BC{S}(k, (bc.args..., _drop_nothing(dargs)...), bc.axes)
 end
 
-@inline jvp(::typeof(Base.Broadcast.materialize), xs::Tuple{_BC}, dxs::Tuple) = _jvp_materialize(
+@inline forward_rule(::typeof(Base.Broadcast.materialize), xs::Tuple{_BC}, dxs::Tuple) = _jvp_materialize(
     xs[1], dxs[1])
-@inline jvp(::typeof(Base.Broadcast.materialize), xs::Tuple{Any}, dxs::Tuple) = (
+@inline forward_rule(::typeof(Base.Broadcast.materialize), xs::Tuple{Any}, dxs::Tuple) = (
     xs[1], dxs[1])
-@inline jvp(::typeof(copy), xs::Tuple{_BC}, dxs::Tuple) = _jvp_materialize(xs[1], dxs[1])
+@inline forward_rule(::typeof(copy), xs::Tuple{_BC}, dxs::Tuple) = _jvp_materialize(
+    xs[1], dxs[1])
 
-@inline function jvp(::typeof(_buffered_broadcast), xs::Tuple{Stack,_BC}, dxs::Tuple)
+@inline function forward_rule(
+        ::typeof(_buffered_broadcast), xs::Tuple{Stack,_BC}, dxs::Tuple)
     s, bc = xs
     ds, d = dxs
     kbc = Base.Broadcast.instantiate(_kernel_broadcast(_limit_args(bc, d)...))
@@ -348,7 +350,8 @@ end
 end
 
 # Runs `f` with a setting of the task, restored by a `finally`: used by `@allowscalar`
-@inline function jvp(::typeof(task_local_storage), xs::Tuple{Any,Any,Any}, dxs::Tuple)
+@inline function forward_rule(
+        ::typeof(task_local_storage), xs::Tuple{Any,Any,Any}, dxs::Tuple)
     # The function would read the value of the setting without its derivative
     dxs[3] === nothing || _throw_unsupported_forward(
         "`task_local_storage(f, key, value)` with a value that depends on the differentiated arguments")
@@ -402,7 +405,7 @@ end
     return nothing
 end
 
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(Base.Broadcast.materialize!), xs::Tuple{AbstractArray,_BC}, dxs::Tuple)
     dest, bc = xs
     ddest, d = dxs
@@ -417,7 +420,7 @@ end
                 dest, _may_write_tangents(bc, d) ? _inactive_values(bc, d) : bc), nothing)
         # The derivative is computed apart, and must be zero
         dtmp = zero_component(dest)
-        jvp(Base.Broadcast.materialize!, xs, (dtmp, d))
+        forward_rule(Base.Broadcast.materialize!, xs, (dtmp, d))
         _check_const_write(dtmp)
         return (dest, nothing)
     end
@@ -429,7 +432,7 @@ end
     _run_broadcast!(Base.Broadcast.combine_styles(dest, bc), dest, ddest, bc, kbc.f, args)
     return (dest, ddest)
 end
-@inline jvp(::typeof(Base.Broadcast.materialize!), xs::Tuple{AbstractArray,Any}, dxs::Tuple) = jvp(
+@inline forward_rule(::typeof(Base.Broadcast.materialize!), xs::Tuple{AbstractArray,Any}, dxs::Tuple) = forward_rule(
     Base.Broadcast.materialize!, (xs[1], Base.Broadcast.broadcasted(identity, xs[2])),
     (dxs[1],
         dxs[2] === nothing ? nothing :
@@ -678,7 +681,7 @@ end
         :(($(Expr(:tuple, ret_elems...)), $(Expr(:tuple, dret_elems...)))))
 end
 
-@inline function jvp(::typeof(_bc_fused_rev_prim!),
+@inline function forward_rule(::typeof(_bc_fused_rev_prim!),
         xs::Tuple{Tuple,AbstractArray,_Fused,Tuple}, dxs::Tuple)
     dargs, dy, f, flat_args = xs
     ddargs, ddy, _, dflat_args = dxs
@@ -688,13 +691,14 @@ end
     return _bc_fused_rev_dual!(dargs, ddargs, dy, ddy, f, flat_args, dflat_args)
 end
 
-@inline jvp(::typeof(map), xs::Tuple{Any,AbstractArray}, dxs::Tuple) = _jvp_map(xs, dxs)
+@inline forward_rule(::typeof(map), xs::Tuple{Any,AbstractArray}, dxs::Tuple) = _jvp_map(
+    xs, dxs)
 @inline function _jvp_map(xs::Tuple, dxs::Tuple)
     bc = Base.Broadcast.broadcasted(xs[1], xs[2])
     return _jvp_materialize(bc, StructTangent{_BC}((nothing, dxs[1], (dxs[2],), nothing)))
 end
 
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(map!), xs::Tuple{Any,AbstractArray,AbstractArray,Vararg{AbstractArray}}, dxs::Tuple)
     f, dest = xs
     df, ddest = dxs
@@ -703,6 +707,6 @@ end
         _throw_unsupported_forward("`map!` over arrays of different axes")
     d = df === nothing && all(isnothing, dsrcs) ? nothing :
         StructTangent{_BC}((nothing, df, dsrcs, nothing))
-    return jvp(Base.Broadcast.materialize!,
+    return forward_rule(Base.Broadcast.materialize!,
         (dest, Base.Broadcast.broadcasted(f, srcs...)), (ddest, d))
 end

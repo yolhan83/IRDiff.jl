@@ -25,17 +25,6 @@ function _is_dict_write(f::FuncRef)
     f.f === _dict_set! || f.f === _dict_delete! || f.f === _dict_empty!
 end
 
-const _BASE_READERS = _functions([
-    _float_range, _range_through, _cumulate, _splat_hypot, _cat_along, _sorted_slices, _lu_unchecked,
-    _cholesky_pivoted, _solve_pivoted, _dense_sqrt, _sqrt_equation])
-# Functions of IRDiff with an `EnzymeRules` rule that only read their arguments. The rule of a package may modify them.
-function _only_reads(f::FuncRef)::Bool
-    return f.f === _solve || f.f === _rsolve || f.f === _logdet || f.f === _pinv_mul ||
-           f.f === _pinv_adj_mul || f.f === _qr || f.f === _qmul || f.f === _qtmul ||
-           f.f === _gpu_reduce || f.f === _prod || f.f === _spectral_map ||
-           f in _BASE_READERS
-end
-
 function _is_memory_arg(T::TypeRef)
     (T = TypeRef(widen_type(T.type));
     T.type isa Union ? any(_is_memory_arg, _union_members(T)) :
@@ -162,7 +151,16 @@ function _collect_call_effects!(
             out.returned_args[inst.ssa_idx] = callees[p.returned]
             isempty(p.closed) || (out.closed_args[inst.ssa_idx] = callees[p.closed])
             p.mutated
-        elseif rule === :enzyme && !_only_reads(f)
+        elseif rule === :rule
+            like = _similar_call(f, TypeRef(Tuple{_raw_types(types[2:end])...}))
+            p = _declared_writes(f, like, config, world)
+            if like.signature.type !== Union{}
+                out.returned_args[inst.ssa_idx] = callees[p.returned]
+                isempty(p.closed) || (out.closed_args[inst.ssa_idx] = callees[p.closed])
+            end
+            filter(k -> _is_memory_arg(types[k]), p.mutated)
+        elseif rule === :enzyme
+            # The rule does not say it
             findall(_is_memory_arg, types)
         else
             Int[]
@@ -170,6 +168,21 @@ function _collect_call_effects!(
         isempty(params) || (out.mutated_args[inst.ssa_idx] = callees[params])
     end
     return nothing
+end
+
+# The same for a function with a rule of IRDiff: positions among the function and its arguments
+function _declared_writes(
+        f::FuncRef, like::SimilarCall, config::IRDiffConfig, world::UInt)::_CallParams
+    like.signature.type === Union{} && return (
+        mutated = _declared_positions(f), returned = Int[], closed = Int[])
+    p = _call_params(like.signature, config, world)
+    # The first one is the function itself
+    function places(ks)
+        Int[like.positions[k - 1] + 1
+            for k in ks if k > 1 && like.positions[k - 1] > 0]
+    end
+    return (mutated = places(p.mutated), returned = places(p.returned),
+        closed = places(p.closed))
 end
 
 # Positions of the arguments of the call `tt` that its code may modify, and of those that it may return

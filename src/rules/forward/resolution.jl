@@ -21,7 +21,7 @@ end
 """
     resolve_forward_rule(f, argtypes, config)::Symbol
 
-Select the forward strategy for `f(::argtypes...)` in strict priority: `:inactive`, `:jvp` (built-in rule),
+Select the forward strategy for `f(::argtypes...)` in strict priority: `:inactive`, `:rule` (those of IRDiff),
 `:enzyme` (`EnzymeRules.forward`), `:chainrule` (`frule`), `:recurse` (differentiate its body). With
 `config.reverse_rules`, the rules of the reverse mode: `:transposed_enzyme`, `:transposed_chainrule`.
 """
@@ -46,8 +46,8 @@ function resolve_forward_rule(
     end
     _starts_from_object(f, TypeRef(argtypes)) && return :recurse
     (f.f !== convert || argtypes <: Tuple{Type{<:Number},Number}) &&
-        hasmethod(jvp, Tuple{Core.Typeof(f.f),Tuple{argtypes.parameters...},Tuple}) &&
-        return :jvp
+        has_forward_rule(f, TypeRef(Tuple{argtypes.parameters...})) &&
+        return :rule
     if config.reverse_rules
         rule = resolve_call_rule(f, TypeRef(argtypes), config)
         return rule === :enzyme ? :transposed_enzyme :

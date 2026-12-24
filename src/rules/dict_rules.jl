@@ -263,7 +263,7 @@ function new_tangent(y::Dict{K,V}, d::Tuple) where {K,V}
     return _dict_with(y, copy(y.slots), keys, to_component(y.vals, d[3]))
 end
 
-@inline function jvp(::typeof(_dict_value), xs::Tuple{Dict,Int}, dxs::Tuple)
+@inline function forward_rule(::typeof(_dict_value), xs::Tuple{Dict,Int}, dxs::Tuple)
     d, i = xs
     v = _dict_value(d, i)
     dd = dxs[1]
@@ -271,7 +271,7 @@ end
     _check_layout(d, dd)
     return (v, _component_tangent(v, _dict_value(dd, i)))
 end
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(_dict_set!), xs::Tuple{Dict{K,V},Any,Any}, dxs::Tuple) where {K,V}
     d, v, key = xs
     dd, dv, dkey = dxs
@@ -287,7 +287,7 @@ end
     end
     return (nothing, nothing)
 end
-@inline function jvp(::typeof(_dict_delete!), xs::Tuple{Dict,Int}, dxs::Tuple)
+@inline function forward_rule(::typeof(_dict_delete!), xs::Tuple{Dict,Int}, dxs::Tuple)
     d, i = xs
     dd = dxs[1]
     if dd !== nothing
@@ -297,7 +297,7 @@ end
     _dict_delete!(d, i)
     return (nothing, nothing)
 end
-@inline function jvp(::typeof(_dict_empty!), xs::Tuple{Dict}, dxs::Tuple)
+@inline function forward_rule(::typeof(_dict_empty!), xs::Tuple{Dict}, dxs::Tuple)
     _dict_empty!(xs[1])
     dxs[1] === nothing || _dict_empty!(dxs[1])
     return (nothing, nothing)
@@ -305,20 +305,21 @@ end
 
 # Rules
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dict_value)}, ::Type,
-        d::EnzymeCore.Annotation{<:Dict}, i::EnzymeCore.Annotation{Int})
-    v = @inbounds d.val.vals[i.val]
-    d isa EnzymeCore.Duplicated || return _ER.AugmentedReturn(v, nothing, nothing)
-    _check_layout(d.val, d.dval)
-    vals = d.dval.vals
-    dv = classify_type(typeof(v)) == ACT_DUPLICATED ? (@inbounds vals[i.val]) : nothing
-    return _ER.AugmentedReturn(v, dv, vals)
+modifies(::Union{typeof(_dict_set!),typeof(_dict_delete!),typeof(_dict_empty!)}) = (1,)
+
+function augmented_rule(
+        ::ReverseConfig, ::typeof(_dict_value), (d, i)::Tuple{Dict,Int}, (∂d, _)::Tuple)
+    v = @inbounds d.vals[i]
+    ∂d === nothing && return (v, nothing, nothing)
+    _check_layout(d, ∂d)
+    vals = ∂d.vals
+    dv = classify_type(typeof(v)) == ACT_DUPLICATED ? (@inbounds vals[i]) : nothing
+    return (v, dv, vals)
 end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dict_value)}, dret, vals,
-        ::EnzymeCore.Annotation{<:Dict}, i::EnzymeCore.Annotation{Int})
-    if vals !== nothing && dret isa EnzymeCore.Active
-        @inbounds vals[i.val] = _accumulate_element(vals[i.val], dret.val)
+function reverse_rule(config::ReverseConfig, ::typeof(_dict_value),
+        dret, vals, (_, i)::Tuple{Dict,Int}, ::Tuple)
+    if vals !== nothing && result_by_value(config)
+        @inbounds vals[i] = _accumulate_element(vals[i], dret)
     end
     return (nothing, nothing)
 end
@@ -327,12 +328,12 @@ end
 # on the tangent tables so that the slot indices still correspond. Neither
 # the slot nor the short hash carries a derivative.
 _dict_insert_slot!(d, key) = Base.ht_keyindex2_shorthash!(d, key)
-function jvp(::typeof(_dict_insert_slot!), xs::Tuple{Dict,Any}, dxs::Tuple)
+function forward_rule(::typeof(_dict_insert_slot!), xs::Tuple{Dict,Any}, dxs::Tuple)
     slot = _dict_insert_slot!(xs...)
     dxs[1] === nothing || _dict_insert_slot!(dxs[1], xs[2])
     return (slot, nothing)
 end
-function jvp_batch(
+function forward_rule(
         ::Val{B}, ::typeof(_dict_insert_slot!), xs::Tuple{Dict,Any}, dxs::Tuple) where {B}
     slot = _dict_insert_slot!(xs...)
     if dxs[1] !== nothing
@@ -349,13 +350,13 @@ function _dict_insert_at!(d::Dict, v, key, i, sh)
     @inbounds Base._setindex!(d, v, key, i, sh)
     return nothing
 end
-function jvp(::typeof(_dict_insert_at!), xs::Tuple, dxs::Tuple)
+function forward_rule(::typeof(_dict_insert_at!), xs::Tuple, dxs::Tuple)
     _dict_insert_at!(xs...)
     dxs[1] === nothing || _dict_insert_at!(
         dxs[1], to_component(xs[2], dxs[2]), xs[3], xs[4], xs[5])
     return (nothing, nothing)
 end
-function jvp_batch(::Val{B}, ::typeof(_dict_insert_at!), xs::Tuple, dxs::Tuple) where {B}
+function forward_rule(::Val{B}, ::typeof(_dict_insert_at!), xs::Tuple, dxs::Tuple) where {B}
     _dict_insert_at!(xs...)
     if dxs[1] !== nothing
         for b in 1:B
@@ -377,19 +378,18 @@ function _moved_entries(old::_DictState{K,V}, d::Dict{K,V}) where {K,V}
     return from
 end
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dict_set!)}, ::Type,
-        d::EnzymeCore.Annotation{<:Dict{K,V}}, v::EnzymeCore.Annotation, key::EnzymeCore.Annotation) where {
+function augmented_rule(config::ReverseConfig, ::typeof(_dict_set!),
+        (d, v, key)::Tuple{Dict{K,V},Any,Any}, (∂d, ∂v, ∂key)::Tuple) where {
         K,V}
-    x = d.val
-    dx = d isa EnzymeCore.Duplicated ? d.dval : nothing
+    x = d
+    dx = ∂d
     dx === nothing || _check_layout(x, dx)
-    key isa EnzymeCore.Const ||
+    (by_value(config, 3) || ∂key !== nothing) &&
         throw(ArgumentError("IRDiff reverse mode cannot differentiate the keys of a `Dict`"))
     old = _dict_state(x)
     dold = dx === nothing ? nothing : _dict_state(dx)
     # The same steps as `setindex!`, to know what must be undone
-    i, sh = _dict_insert_slot!(x, key.val)
+    i, sh = _dict_insert_slot!(x, key)
     rebuilt = x.slots !== old.slots
     found = i > 0
     i = abs(i)
@@ -397,21 +397,21 @@ function _ER.augmented_primal(
     saved = found ? Base.RefValue{V}(@inbounds x.vals[i]) : Base.RefValue{V}()
     if found
         x.age += 1
-        @inbounds x.vals[i] = v.val
+        @inbounds x.vals[i] = v
     else
-        _dict_insert_at!(x, v.val, key.val, i, sh)
+        _dict_insert_at!(x, v, key, i, sh)
     end
     from = Int[]
     # Position of the new value
     j = i
     if x.slots !== old.slots
         from = _moved_entries(old, x)
-        j = Base.ht_keyindex(x, key.val)
+        j = Base.ht_keyindex(x, key)
         from[j] = 0
     end
     dsaved = Base.RefValue{V}()
     if dx !== nothing
-        dnew = v isa EnzymeCore.Duplicated ? v.dval : _zero_entry(v.val)
+        dnew = ∂v !== nothing ? ∂v : _zero_entry(v)
         if isempty(from)
             found && (dsaved[] = @inbounds dold.vals[i])
             _follow_layout!(dx, x, dold.vals)
@@ -428,17 +428,17 @@ function _ER.augmented_primal(
         end
         @inbounds dx.vals[j] = dnew
     end
-    return _ER.AugmentedReturn(
+    return (
         nothing, nothing, (old, dold, i, j, found, rebuilt, slot, saved, dsaved, from))
 end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dict_set!)}, ::Type,
+function reverse_rule(config::ReverseConfig, ::typeof(_dict_set!), _,
         (old, dold, i, j, found, rebuilt, slot, saved, dsaved, from),
-        d::EnzymeCore.Annotation{<:Dict{K,V}}, v::EnzymeCore.Annotation, key::EnzymeCore.Annotation) where {
+        (d, _, _)::Tuple{Dict{K,V},Any,Any}, (∂d, _, _)::Tuple) where {
         K,V}
-    x = d.val
+    x = d
     dv = nothing
-    if d isa EnzymeCore.Duplicated
-        dx = d.dval
+    if ∂d !== nothing
+        dx = ∂d
         dvals = dx.vals
         dv = @inbounds dvals[j]
         if isempty(from)
@@ -464,14 +464,13 @@ function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dict_set!)}, ::
         found ? (@inbounds old.vals[i] = saved[]) : _unsetindex!(old.vals, i)
     end
     _restore_dict!(x, old)
-    return (nothing, v isa EnzymeCore.Active ? dv : nothing, nothing)
+    return (nothing, by_value(config, 2) ? dv : nothing, nothing)
 end
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dict_delete!)}, ::Type,
-        d::EnzymeCore.Annotation{<:Dict{K,V}}, i::EnzymeCore.Annotation{Int}) where {K,V}
-    x, k = d.val, i.val
-    dx = d isa EnzymeCore.Duplicated ? d.dval : nothing
+function augmented_rule(::ReverseConfig, ::typeof(_dict_delete!),
+        (d, i)::Tuple{Dict{K,V},Int}, (∂d, _)::Tuple) where {K,V}
+    x, k = d, i
+    dx = ∂d
     dx === nothing || _check_layout(x, dx)
     old = _dict_state(x)
     dold = dx === nothing ? nothing : _dict_state(dx)
@@ -479,34 +478,33 @@ function _ER.augmented_primal(
     tape = (old, dold, x.slots[k], x.keys[k], x.vals[k], dsaved)
     _dict_delete_raw!(x, k)
     dx === nothing || _follow_layout!(dx, x, dold.vals)
-    return _ER.AugmentedReturn(nothing, nothing, tape)
+    return (nothing, nothing, tape)
 end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dict_delete!)}, ::Type,
-        (old, dold, slot, key, val, dsaved), d::EnzymeCore.Annotation{<:Dict{K,V}},
-        i::EnzymeCore.Annotation{Int}) where {K,V}
-    k = i.val
+function reverse_rule(
+        ::ReverseConfig, ::typeof(_dict_delete!), _, (old, dold, slot, key, val, dsaved),
+        (d, i)::Tuple{Dict{K,V},Int}, (∂d, _)::Tuple) where {K,V}
+    k = i
     old.slots[k], old.keys[k], old.vals[k] = slot, key, val
-    _restore_dict!(d.val, old)
-    if d isa EnzymeCore.Duplicated
+    _restore_dict!(d, old)
+    if ∂d !== nothing
         dold.vals[k] = classify_type(V) == ACT_DUPLICATED ? dsaved : _zero_entry(dsaved)
-        _restore_dict!(d.dval, dold)
+        _restore_dict!(∂d, dold)
     end
     return (nothing, nothing)
 end
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dict_empty!)}, ::Type,
-        d::EnzymeCore.Annotation{<:Dict})
-    old = _dict_state(d.val)
-    dold = d isa EnzymeCore.Duplicated ? _dict_state(d.dval) : nothing
-    _dict_empty_raw!(d.val)
-    d isa EnzymeCore.Duplicated && _dict_empty_raw!(d.dval)
-    return _ER.AugmentedReturn(nothing, nothing, (old, dold))
+function augmented_rule(
+        ::ReverseConfig, ::typeof(_dict_empty!), (d,)::Tuple{Dict}, (∂d,)::Tuple)
+    old = _dict_state(d)
+    dold = ∂d !== nothing ? _dict_state(∂d) : nothing
+    _dict_empty_raw!(d)
+    ∂d !== nothing && _dict_empty_raw!(∂d)
+    return (nothing, nothing, (old, dold))
 end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dict_empty!)}, ::Type,
-        (old, dold), d::EnzymeCore.Annotation{<:Dict})
-    _restore_dict!(d.val, old)
-    d isa EnzymeCore.Duplicated && _restore_dict!(d.dval, dold)
+function reverse_rule(::ReverseConfig, ::typeof(_dict_empty!), _,
+        (old, dold), (d,)::Tuple{Dict}, (∂d,)::Tuple)
+    _restore_dict!(d, old)
+    ∂d !== nothing && _restore_dict!(∂d, dold)
     return (nothing,)
 end
 
@@ -592,15 +590,15 @@ function _zero_shared(x::IdDict, seen::IdDict{Any,Any})
 end
 _reset_struct(d::IdDict) = _map_iddict!(reset_tangent, d)
 
-@inline jvp(::typeof(_dict_new), xs::Tuple{Type}, ::Tuple) = (y = _dict_new(xs[1]);
+@inline forward_rule(::typeof(_dict_new), xs::Tuple{Type}, ::Tuple) = (y = _dict_new(xs[1]);
 (
     y, _dict_new(xs[1])))
-@inline function jvp(::typeof(_dict_value), xs::Tuple{IdDict,Any}, dxs::Tuple)
+@inline function forward_rule(::typeof(_dict_value), xs::Tuple{IdDict,Any}, dxs::Tuple)
     v = _dict_value(xs...)
     dxs[1] === nothing && return (v, nothing)
     return (v, _component_tangent(v, _dict_value(dxs[1], xs[2])))
 end
-@inline function jvp(::typeof(_dict_set!), xs::Tuple{IdDict,Any,Any}, dxs::Tuple)
+@inline function forward_rule(::typeof(_dict_set!), xs::Tuple{IdDict,Any,Any}, dxs::Tuple)
     d, v, key = xs
     dd, dv, _ = dxs
     _dict_set!(d, v, key)
@@ -611,38 +609,36 @@ end
     end
     return (nothing, nothing)
 end
-@inline function jvp(::typeof(_dict_delete!), xs::Tuple{IdDict,Any}, dxs::Tuple)
+@inline function forward_rule(::typeof(_dict_delete!), xs::Tuple{IdDict,Any}, dxs::Tuple)
     _dict_delete!(xs...)
     dxs[1] === nothing || _dict_delete!(dxs[1], xs[2])
     return (nothing, nothing)
 end
-@inline function jvp(::typeof(_dict_empty!), xs::Tuple{IdDict}, dxs::Tuple)
+@inline function forward_rule(::typeof(_dict_empty!), xs::Tuple{IdDict}, dxs::Tuple)
     _dict_empty!(xs[1])
     dxs[1] === nothing || _dict_empty!(dxs[1])
     return (nothing, nothing)
 end
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dict_new)}, ::Type, D::EnzymeCore.Annotation)
-    return _ER.AugmentedReturn(_dict_new(D.val), _dict_new(D.val), nothing)
+# `make_shadow` would go through the entries, of which there are none: a derivative of this code cannot follow that
+function augmented_rule(::ReverseConfig, ::typeof(_dict_new), (D,)::Tuple{Any}, ::Tuple)
+    return (_dict_new(D), _dict_new(D), nothing)
 end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dict_new)}, ::Type, _,
-        ::EnzymeCore.Annotation)
-    (nothing,)
+function reverse_rule(::ReverseConfig, ::typeof(_dict_new), _, _, ::Tuple{Any}, ::Tuple)
+    return (nothing,)
 end
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dict_value)}, ::Type,
-        d::EnzymeCore.Annotation{<:IdDict}, key::EnzymeCore.Annotation)
-    v = d.val[key.val]
-    dv = d isa EnzymeCore.Duplicated && classify_type(typeof(v)) == ACT_DUPLICATED ?
-         d.dval[key.val] : nothing
-    return _ER.AugmentedReturn(v, dv, nothing)
+function augmented_rule(
+        ::ReverseConfig, ::typeof(_dict_value), (d, key)::Tuple{IdDict,Any}, (∂d, _)::Tuple)
+    v = d[key]
+    dv = ∂d !== nothing && classify_type(typeof(v)) == ACT_DUPLICATED ?
+         ∂d[key] : nothing
+    return (v, dv, nothing)
 end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dict_value)}, dret, _,
-        d::EnzymeCore.Annotation{<:IdDict}, key::EnzymeCore.Annotation)
-    if d isa EnzymeCore.Duplicated && dret isa EnzymeCore.Active
-        d.dval[key.val] = _accumulate_element(d.dval[key.val], dret.val)
+function reverse_rule(config::ReverseConfig, ::typeof(_dict_value), dret,
+        _, (_, key)::Tuple{IdDict,Any}, (∂d, _)::Tuple)
+    if ∂d !== nothing && result_by_value(config)
+        ∂d[key] = _accumulate_element(∂d[key], dret)
     end
     return (nothing, nothing)
 end
@@ -666,64 +662,60 @@ function _restore_cotangent!(d::IdDict{K,V}, e::_Entry, key) where {K,V}
     return nothing
 end
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dict_set!)}, ::Type,
-        d::EnzymeCore.Annotation{<:IdDict}, v::EnzymeCore.Annotation, key::EnzymeCore.Annotation)
-    k = key.val
-    old = _iddict_entry(d.val, k)
-    d.val[k] = v.val
-    d isa EnzymeCore.Duplicated ||
-        return _ER.AugmentedReturn(nothing, nothing, (old, nothing))
-    dold = _iddict_entry(d.dval, k)
-    d.dval[k] = v isa EnzymeCore.Duplicated ? v.dval : _zero_entry(v.val)
-    return _ER.AugmentedReturn(nothing, nothing, (old, dold))
+function augmented_rule(::ReverseConfig, ::typeof(_dict_set!),
+        (d, v, key)::Tuple{IdDict,Any,Any}, (∂d, ∂v, _)::Tuple)
+    k = key
+    old = _iddict_entry(d, k)
+    d[k] = v
+    ∂d === nothing &&
+        return (nothing, nothing, (old, nothing))
+    dold = _iddict_entry(∂d, k)
+    ∂d[k] = ∂v !== nothing ? ∂v : _zero_entry(v)
+    return (nothing, nothing, (old, dold))
 end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dict_set!)}, ::Type, (old, dold),
-        d::EnzymeCore.Annotation{<:IdDict}, v::EnzymeCore.Annotation, key::EnzymeCore.Annotation)
+function reverse_rule(config::ReverseConfig, ::typeof(_dict_set!), _, (old, dold),
+        (d, _, key)::Tuple{IdDict,Any,Any}, (∂d, _, _)::Tuple)
     dv = nothing
-    if d isa EnzymeCore.Duplicated
-        dv = d.dval[key.val]
-        _restore_cotangent!(d.dval, dold, key.val)
+    if ∂d !== nothing
+        dv = ∂d[key]
+        _restore_cotangent!(∂d, dold, key)
     end
-    _restore_entry!(d.val, old, key.val)
-    return (nothing, v isa EnzymeCore.Active ? dv : nothing, nothing)
+    _restore_entry!(d, old, key)
+    return (nothing, by_value(config, 2) ? dv : nothing, nothing)
 end
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dict_delete!)}, ::Type,
-        d::EnzymeCore.Annotation{<:IdDict}, key::EnzymeCore.Annotation)
-    old = _iddict_entry(d.val, key.val)
-    delete!(d.val, key.val)
-    d isa EnzymeCore.Duplicated ||
-        return _ER.AugmentedReturn(nothing, nothing, (old, nothing))
-    dold = _iddict_entry(d.dval, key.val)
-    delete!(d.dval, key.val)
-    return _ER.AugmentedReturn(nothing, nothing, (old, dold))
+function augmented_rule(::ReverseConfig, ::typeof(_dict_delete!),
+        (d, key)::Tuple{IdDict,Any}, (∂d, _)::Tuple)
+    old = _iddict_entry(d, key)
+    delete!(d, key)
+    ∂d === nothing &&
+        return (nothing, nothing, (old, nothing))
+    dold = _iddict_entry(∂d, key)
+    delete!(∂d, key)
+    return (nothing, nothing, (old, dold))
 end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dict_delete!)}, ::Type,
-        (old, dold), d::EnzymeCore.Annotation{<:IdDict}, key::EnzymeCore.Annotation)
-    _restore_entry!(d.val, old, key.val)
-    d isa EnzymeCore.Duplicated && _restore_entry!(d.dval, dold, key.val)
+function reverse_rule(::ReverseConfig, ::typeof(_dict_delete!), _, (old, dold),
+        (d, key)::Tuple{IdDict,Any}, (∂d, _)::Tuple)
+    _restore_entry!(d, old, key)
+    ∂d !== nothing && _restore_entry!(∂d, dold, key)
     return (nothing, nothing)
 end
 
 # `empty!` gives a new table to the dictionary: the old one is left as it is
 _iddict_state(d::IdDict) = (d.ht, d.count, d.ndel)
 _restore_iddict!(d::IdDict, s) = ((d.ht, d.count, d.ndel) = s; nothing)
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dict_empty!)}, ::Type,
-        d::EnzymeCore.Annotation{<:IdDict})
-    old = _iddict_state(d.val)
-    dold = d isa EnzymeCore.Duplicated ? _iddict_state(d.dval) : nothing
-    _dict_empty!(d.val)
-    d isa EnzymeCore.Duplicated && _dict_empty!(d.dval)
-    return _ER.AugmentedReturn(nothing, nothing, (old, dold))
+function augmented_rule(
+        ::ReverseConfig, ::typeof(_dict_empty!), (d,)::Tuple{IdDict}, (∂d,)::Tuple)
+    old = _iddict_state(d)
+    dold = ∂d !== nothing ? _iddict_state(∂d) : nothing
+    _dict_empty!(d)
+    ∂d !== nothing && _dict_empty!(∂d)
+    return (nothing, nothing, (old, dold))
 end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dict_empty!)}, ::Type,
-        (old, dold), d::EnzymeCore.Annotation{<:IdDict})
-    _restore_iddict!(d.val, old)
-    d isa EnzymeCore.Duplicated && _restore_iddict!(d.dval, dold)
+function reverse_rule(::ReverseConfig, ::typeof(_dict_empty!), _,
+        (old, dold), (d,)::Tuple{IdDict}, (∂d,)::Tuple)
+    _restore_iddict!(d, old)
+    ∂d !== nothing && _restore_iddict!(∂d, dold)
     return (nothing,)
 end
 

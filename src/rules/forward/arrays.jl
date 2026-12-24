@@ -2,7 +2,7 @@
  Arrays: indexing and structural functions (the same operation applies to the tangent)
 =============================================================================#
 
-Base.@propagate_inbounds function jvp(
+Base.@propagate_inbounds function forward_rule(
         ::typeof(getindex), xs::Tuple{AbstractArray,Vararg}, dxs::Tuple)
     idx = Base.tail(xs)
     y = getindex(xs[1], idx...)
@@ -13,7 +13,7 @@ end
 @inline _tangent_getindex(y, dA, idx...) = _component_tangent(
     y, @inbounds getindex(dA, idx...))
 
-Base.@propagate_inbounds function jvp(
+Base.@propagate_inbounds function forward_rule(
         ::typeof(setindex!), xs::Tuple{AbstractArray,Any,Vararg}, dxs::Tuple)
     A, v = xs[1], xs[2]
     idx = Base.tail(Base.tail(xs))
@@ -59,25 +59,25 @@ end
 for f in (view, Base.maybeview, reshape, vec, permutedims,
     copy, transpose, adjoint, cumsum, reverse,
     repeat, circshift, diff)
-    @eval @inline jvp(::typeof($f), xs::Tuple{AbstractArray,Vararg}, dxs::Tuple) = (
+    @eval @inline forward_rule(::typeof($f), xs::Tuple{AbstractArray,Vararg}, dxs::Tuple) = (
         $f(xs...), _apply_linear($f, dxs[1], Base.tail(xs)...))
 end
 for f in (conj, real, imag, +, -)
-    @eval @inline jvp(::typeof($f), xs::Tuple{AbstractArray}, dxs::Tuple) = (
+    @eval @inline forward_rule(::typeof($f), xs::Tuple{AbstractArray}, dxs::Tuple) = (
         $f(xs[1]), $f(dxs[1]))
 end
-@inline jvp(::typeof(deepcopy), xs::Tuple{Any}, dxs::Tuple) = (
+@inline forward_rule(::typeof(deepcopy), xs::Tuple{Any}, dxs::Tuple) = (
     deepcopy(xs[1]), dxs[1] === nothing ? nothing : deepcopy(dxs[1]))
 
 for f in (vcat, hcat)
-    @eval @inline function jvp(::typeof($f), xs::Tuple{Any,Vararg}, dxs::Tuple)
+    @eval @inline function forward_rule(::typeof($f), xs::Tuple{Any,Vararg}, dxs::Tuple)
         y = $f(xs...)
         return (y, to_tangent(y, $f(map(_cat_tangent, xs, dxs)...)))
     end
 end
 @inline _cat_tangent(x, dx) = dx === nothing ? zero(x) : dx
 
-@inline function jvp(::typeof(fill!), xs::Tuple{AbstractArray,Number}, dxs::Tuple)
+@inline function forward_rule(::typeof(fill!), xs::Tuple{AbstractArray,Number}, dxs::Tuple)
     fill!(xs[1], xs[2])
     if dxs[1] === nothing
         _check_const_write(dxs[2])
@@ -89,14 +89,15 @@ end
 
 # Reverse the same interval of each tangent, leaving the other entries intact.
 const _ReverseArgs = Tuple{AbstractVector,Vararg{Integer}}
-@inline function jvp(::typeof(reverse!), xs::_ReverseArgs, dxs::Tuple)
+@inline function forward_rule(::typeof(reverse!), xs::_ReverseArgs, dxs::Tuple)
     y = reverse!(xs...)
     dx = dxs[1]
     dx === nothing || reverse!(dx, Base.tail(xs)...)
     return (y, dx)
 end
 
-@inline function jvp(::typeof(copyto!), xs::Tuple{AbstractArray,AbstractArray}, dxs::Tuple)
+@inline function forward_rule(
+        ::typeof(copyto!), xs::Tuple{AbstractArray,AbstractArray}, dxs::Tuple)
     copyto!(xs[1], xs[2])
     ddst, dsrc = dxs
     if ddst === nothing
@@ -110,7 +111,7 @@ end
     end
     return (xs[1], ddst)
 end
-@inline function jvp(::typeof(copyto!),
+@inline function forward_rule(::typeof(copyto!),
         xs::Tuple{AbstractArray,Integer,AbstractArray,Integer,Integer}, dxs::Tuple)
     dst, d0, src, s0, n = xs
     copyto!(dst, d0, src, s0, n)
@@ -127,7 +128,8 @@ end
 
 # Growable vectors: the tangent must keep the same length as the primal
 for f in (resize!, deleteat!, sizehint!, empty!)
-    @eval @inline function jvp(::typeof($f), xs::Tuple{AbstractVector,Vararg}, dxs::Tuple)
+    @eval @inline function forward_rule(
+            ::typeof($f), xs::Tuple{AbstractVector,Vararg}, dxs::Tuple)
         n = length(xs[1])
         $f(xs...)
         if dxs[1] !== nothing
@@ -140,13 +142,14 @@ for f in (resize!, deleteat!, sizehint!, empty!)
     end
 end
 for f in (pop!, popfirst!)
-    @eval @inline function jvp(::typeof($f), xs::Tuple{AbstractVector}, dxs::Tuple)
+    @eval @inline function forward_rule(::typeof($f), xs::Tuple{AbstractVector}, dxs::Tuple)
         y = $f(xs[1])
         return (y, dxs[1] === nothing ? nothing : _component_tangent(y, $f(dxs[1])))
     end
 end
 for f in (push!, pushfirst!)
-    @eval @inline function jvp(::typeof($f), xs::Tuple{AbstractVector,Any}, dxs::Tuple)
+    @eval @inline function forward_rule(
+            ::typeof($f), xs::Tuple{AbstractVector,Any}, dxs::Tuple)
         $f(xs[1], xs[2])
         if dxs[1] === nothing
             _check_const_write(dxs[2])
@@ -156,7 +159,8 @@ for f in (push!, pushfirst!)
         return (xs[1], dxs[1])
     end
 end
-@inline function jvp(::typeof(insert!), xs::Tuple{AbstractVector,Integer,Any}, dxs::Tuple)
+@inline function forward_rule(
+        ::typeof(insert!), xs::Tuple{AbstractVector,Integer,Any}, dxs::Tuple)
     insert!(xs...)
     if dxs[1] === nothing
         _check_const_write(dxs[3])
@@ -166,7 +170,7 @@ end
     return (xs[1], dxs[1])
 end
 for f in (append!, prepend!)
-    @eval @inline function jvp(
+    @eval @inline function forward_rule(
             ::typeof($f), xs::Tuple{AbstractVector,AbstractVector}, dxs::Tuple)
         # Before the change: both may be the same vector
         items = dxs[1] === nothing ? nothing :

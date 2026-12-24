@@ -37,7 +37,7 @@ const _BatchAdjTransFact = Union{
     return M
 end
 
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(+), xs::Tuple{_Arr,_Arr}, dxs::Tuple) where {B}
     y = xs[1] + xs[2]
     d1, d2 = dxs[1], dxs[2]
@@ -46,7 +46,7 @@ end
         TangentBatch(ntuple(
             b -> to_tangent(y, _tadd(_lane(d1, b), _lane(d2, b))), Val(B))))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(-), xs::Tuple{_Arr,_Arr}, dxs::Tuple) where {B}
     y = xs[1] - xs[2]
     d1, d2 = dxs[1], dxs[2]
@@ -91,14 +91,14 @@ end
         b -> _mul_tangent(y, A, x, @inbounds(dA.vals[b]), @inbounds(dx.vals[b])), Val(B)))
 end
 
-@inline function jvp_batch(::Val{B}, ::typeof(*),
+@inline function forward_rule(::Val{B}, ::typeof(*),
         xs::Tuple{Union{_Arr,Number},Union{_Arr,Number}}, dxs::Tuple) where {B}
     A, X = xs
     y = A * X
     return (y, _mul_tangent_batch(Val(B), y, A, X, dxs[1], dxs[2]))
 end
 
-@inline function jvp_batch(::Val{B}, ::typeof(*),
+@inline function forward_rule(::Val{B}, ::typeof(*),
         xs::Tuple{_BatchUnitTri,Union{_Arr,Number}}, dxs::Tuple) where {B}
     A, X = xs
     y = A * X
@@ -110,7 +110,7 @@ end
             _tri_wrap_tangent(y, _tadd(_linop(*, dAb, X), _linop(*, A, _lane(dX, b))))
         end))
 end
-@inline function jvp_batch(::Val{B}, ::typeof(*),
+@inline function forward_rule(::Val{B}, ::typeof(*),
         xs::Tuple{Union{_Arr,Number},_BatchUnitTri}, dxs::Tuple) where {B}
     A, X = xs
     y = A * X
@@ -122,7 +122,7 @@ end
             _tri_wrap_tangent(y, _tadd(_linop(*, _lane(dA, b), X), _linop(*, A, dXb)))
         end))
 end
-@inline function jvp_batch(::Val{B}, ::typeof(*),
+@inline function forward_rule(::Val{B}, ::typeof(*),
         xs::Tuple{_BatchUnitTri,_BatchUnitTri}, dxs::Tuple) where {B}
     A, X = xs
     y = A * X
@@ -136,7 +136,7 @@ end
         end))
 end
 
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(/), xs::Tuple{_Arr,Number}, dxs::Tuple) where {B}
     y = xs[1] / xs[2]
     dA, ds = dxs
@@ -147,7 +147,7 @@ end
                 y, _tdiv(_tadd(_lane(dA, b), _tneg(_tscale(y, _lane(ds, b)))), xs[2])),
             Val(B))))
 end
-@inline function jvp_batch(::Val{B}, ::typeof(/),
+@inline function forward_rule(::Val{B}, ::typeof(/),
         xs::Tuple{AbstractMatrix{<:Number},_BatchTriMat}, dxs::Tuple) where {B}
     X, U = xs
     Y = X / U
@@ -162,7 +162,7 @@ end
 end
 
 # Mutating `mul!` (3-arg and 5-arg): primal runs ONCE!
-@inline function jvp_batch(::Val{B}, ::typeof(LinearAlgebra.mul!),
+@inline function forward_rule(::Val{B}, ::typeof(LinearAlgebra.mul!),
         xs::Tuple{_Arr,Any,Any}, dxs::Tuple) where {B}
     C, A, X = xs
     dC, dA, dX = dxs
@@ -194,7 +194,7 @@ end
     return (C, dC)
 end
 
-@inline function jvp_batch(::Val{B}, ::typeof(LinearAlgebra.mul!),
+@inline function forward_rule(::Val{B}, ::typeof(LinearAlgebra.mul!),
         xs::Tuple{_Arr,Any,Any,Number,Number}, dxs::Tuple) where {B}
     C, A, X, α, β = xs
     dC, dA, dX, dα, dβ = dxs
@@ -233,7 +233,7 @@ end
 end
 
 # Mutating `axpy!` and `axpby!`: primal runs ONCE!
-@inline function jvp_batch(::Val{B}, ::typeof(LinearAlgebra.axpy!),
+@inline function forward_rule(::Val{B}, ::typeof(LinearAlgebra.axpy!),
         xs::Tuple{Number,AbstractArray,AbstractArray}, dxs::Tuple) where {B}
     α, X, Y = xs
     dα, dX, dY = dxs
@@ -267,12 +267,12 @@ end
     end
     return (Y, dY)
 end
-@inline function jvp_batch(::Val{B}, ::typeof(LinearAlgebra.axpy!),
+@inline function forward_rule(::Val{B}, ::typeof(LinearAlgebra.axpy!),
         xs::Tuple{Number,AbstractArray,AbstractArray{<:Integer},AbstractArray,
             AbstractArray{<:Integer}}, dxs::Tuple) where {B}
     α, X, rx, Y, ry = xs
     dα, dX, _, dY, _ = dxs
-    jvp_batch(Val(B), LinearAlgebra.axpy!, (α, view(X, rx), view(Y, ry)),
+    forward_rule(Val(B), LinearAlgebra.axpy!, (α, view(X, rx), view(Y, ry)),
         (dα,
             dX === nothing ? nothing :
             TangentBatch(ntuple(b -> view(@inbounds(dX.vals[b]), rx), Val(B))),
@@ -295,7 +295,7 @@ function _axpy_aliased_batch!(::Val{B}, α, dα, X, dX, Y, dY::TangentBatch{B}) 
     return nothing
 end
 
-@inline function jvp_batch(::Val{B}, ::typeof(LinearAlgebra.axpby!),
+@inline function forward_rule(::Val{B}, ::typeof(LinearAlgebra.axpby!),
         xs::Tuple{Number,AbstractArray,Number,AbstractArray}, dxs::Tuple) where {B}
     α, X, β, Y = xs
     dα, dX, dβ, dY = dxs
@@ -361,7 +361,7 @@ function _axpby_aliased_batch!(
 end
 
 # Dot, trace, norm
-@inline function jvp_batch(::Val{B}, ::typeof(LinearAlgebra.dot),
+@inline function forward_rule(::Val{B}, ::typeof(LinearAlgebra.dot),
         xs::Tuple{Union{_Arr,Number},Union{_Arr,Number}}, dxs::Tuple) where {B}
     y = dot(xs[1], xs[2])
     d1, d2 = dxs
@@ -371,14 +371,14 @@ end
             b -> _tadd(_linop(dot, _lane(d1, b), xs[2]), _linop(dot, xs[1], _lane(d2, b))),
             Val(B))))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(LinearAlgebra.tr), xs::Tuple{AbstractMatrix}, dxs::Tuple) where {B}
     y = tr(xs[1])
     dA = dxs[1]
     dA === nothing && return (y, nothing)
     return (y, TangentBatch(ntuple(b -> tr(@inbounds(dA.vals[b])), Val(B))))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(LinearAlgebra.norm), xs::Tuple{_NumArray}, dxs::Tuple) where {B}
     y = norm(xs[1])
     dx = dxs[1]
@@ -389,12 +389,12 @@ end
         TangentBatch(ntuple(
             b -> ifelse(z, zero(y), real(dot(xs[1], @inbounds(dx.vals[b]))) / sy), Val(B))))
 end
-@inline function jvp_batch(::Val{B}, ::typeof(LinearAlgebra.norm),
+@inline function forward_rule(::Val{B}, ::typeof(LinearAlgebra.norm),
         xs::Tuple{_NumArray,Real}, dxs::Tuple) where {B}
     x, p = xs
     dxs[2] === nothing || _throw_unsupported_forward("`norm(x, p)` with respect to `p`")
     dx = dxs[1]
-    p == 2 && return jvp_batch(Val(B), norm, (x,), (dx,))
+    p == 2 && return forward_rule(Val(B), norm, (x,), (dx,))
     y = norm(x, p)
     dx === nothing && return (y, nothing)
     if isinf(p)
@@ -413,7 +413,7 @@ end
 end
 
 # Solves, inverses, det, logdet (factorize ONCE for dense CPU BlasFloat matrices!)
-@inline jvp_batch(::Val{B}, ::typeof(\),
+@inline forward_rule(::Val{B}, ::typeof(\),
 xs::Tuple{AbstractMatrix,AbstractVecOrMat}, dxs::Tuple) where {B} = _solve_jvp_batch(
     Val(B), xs..., dxs...)
 # For the matrices that have no rule in `solve_rules.jl`
@@ -429,7 +429,7 @@ xs::Tuple{AbstractMatrix,AbstractVecOrMat}, dxs::Tuple) where {B} = _solve_jvp_b
         end))
 end
 
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(inv), xs::Tuple{AbstractMatrix}, dxs::Tuple) where {B}
     Y = inv(xs[1])
     dA = dxs[1]
@@ -476,7 +476,7 @@ function _det_singular_jvp_batch(
     return TangentBatch(ntuple(b -> _det_singular_jvp(A, @inbounds(dA.vals[b])), Val(B)))
 end
 
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(LinearAlgebra.det), xs::Tuple{AbstractMatrix}, dxs::Tuple) where {B}
     A = xs[1]
     dA = dxs[1]
@@ -501,7 +501,7 @@ end
             b -> convert(typeof(y), y * tr(A \ @inbounds(dA.vals[b]))), Val(B))))
 end
 
-@inline function jvp_batch(::Val{B}, ::typeof(LinearAlgebra.logdet),
+@inline function forward_rule(::Val{B}, ::typeof(LinearAlgebra.logdet),
         xs::Tuple{AbstractMatrix}, dxs::Tuple) where {B}
     A = xs[1]
     dA = dxs[1]
@@ -519,7 +519,7 @@ end
         TangentBatch(ntuple(
             b -> convert(typeof(y), tr(A \ @inbounds(dA.vals[b]))), Val(B))))
 end
-function jvp_batch(::Val{B}, ::typeof(_det_grad_matrix),
+function forward_rule(::Val{B}, ::typeof(_det_grad_matrix),
         xs::Tuple{AbstractMatrix,Number}, dxs::Tuple) where {B}
     A, yv = xs
     dA, dyv = dxs
@@ -539,13 +539,13 @@ function jvp_batch(::Val{B}, ::typeof(_det_grad_matrix),
 end
 
 # Factorizations: compute factorization ONCE, pushforward all `B` lanes!
-@inline function jvp_batch(::Val{B}, ::typeof(LinearAlgebra.lu),
+@inline function forward_rule(::Val{B}, ::typeof(LinearAlgebra.lu),
         xs::Tuple{StridedMatrix,Vararg}, dxs::Tuple) where {B}
     F = lu(xs...)
     dA = dxs[1]
     return (F, TangentBatch(ntuple(b -> _lu_tangent(F, _lane(dA, b)), Val(B))))
 end
-@inline function jvp_batch(::Val{B}, ::typeof(Core.kwcall),
+@inline function forward_rule(::Val{B}, ::typeof(Core.kwcall),
         xs::Tuple{NamedTuple,typeof(LinearAlgebra.lu),StridedMatrix,Vararg},
         dxs::Tuple) where {B}
     F = Core.kwcall(xs...)
@@ -553,20 +553,20 @@ end
     return (F, TangentBatch(ntuple(b -> _lu_tangent(F, _lane(dA, b)), Val(B))))
 end
 
-@inline function jvp_batch(::Val{B}, ::typeof(LinearAlgebra.lu!),
+@inline function forward_rule(::Val{B}, ::typeof(LinearAlgebra.lu!),
         xs::Tuple{StridedMatrix,Vararg}, dxs::Tuple) where {B}
     F = lu!(xs...)
     dA = dxs[1]
     return (F, TangentBatch(ntuple(b -> _lu_overwritten!(F, _lane(dA, b)), Val(B))))
 end
-@inline function jvp_batch(::Val{B}, ::typeof(Core.kwcall),
+@inline function forward_rule(::Val{B}, ::typeof(Core.kwcall),
         xs::Tuple{NamedTuple,typeof(LinearAlgebra.lu!),StridedMatrix,Vararg},
         dxs::Tuple) where {B}
     F = Core.kwcall(xs...)
     dA = dxs[3]
     return (F, TangentBatch(ntuple(b -> _lu_overwritten!(F, _lane(dA, b)), Val(B))))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(LinearAlgebra.inv!), xs::Tuple{_LU}, dxs::Tuple) where {B}
     F, dF = xs[1], dxs[1]
     products = ntuple(b -> _lu_product_tangent(F, _lane(dF, b)), Val(B))
@@ -577,13 +577,13 @@ end
             b -> _inv_overwritten!(Y, p, products[b], _lane(dF, b)), Val(B))))
 end
 
-@inline function jvp_batch(::Val{B}, ::typeof(LinearAlgebra.cholesky),
+@inline function forward_rule(::Val{B}, ::typeof(LinearAlgebra.cholesky),
         xs::Tuple{_CholeskyArg,Vararg}, dxs::Tuple) where {B}
     F = cholesky(xs...)
     dA = dxs[1]
     return (F, TangentBatch(ntuple(b -> _cholesky_tangent(F, _lane(dA, b)), Val(B))))
 end
-@inline function jvp_batch(::Val{B}, ::typeof(Core.kwcall),
+@inline function forward_rule(::Val{B}, ::typeof(Core.kwcall),
         xs::Tuple{NamedTuple,typeof(LinearAlgebra.cholesky),_CholeskyArg,Vararg},
         dxs::Tuple) where {B}
     F = Core.kwcall(xs...)
@@ -591,7 +591,7 @@ end
     return (F, TangentBatch(ntuple(b -> _cholesky_tangent(F, _lane(dA, b)), Val(B))))
 end
 
-@inline function jvp_batch(::Val{B}, ::typeof(LinearAlgebra.eigvals),
+@inline function forward_rule(::Val{B}, ::typeof(LinearAlgebra.eigvals),
         xs::Tuple{_RealSymmetric}, dxs::Tuple) where {B}
     F = eigen(xs[1])
     dA = dxs[1]
@@ -600,7 +600,7 @@ end
     return (
         F.values, TangentBatch(ntuple(b -> diag(V' * @inbounds(dA.vals[b]) * V), Val(B))))
 end
-@inline function jvp_batch(::Val{B}, ::typeof(LinearAlgebra.eigen),
+@inline function forward_rule(::Val{B}, ::typeof(LinearAlgebra.eigen),
         xs::Tuple{_RealSymmetric}, dxs::Tuple) where {B}
     F = eigen(xs[1])
     dA = dxs[1]
@@ -616,7 +616,7 @@ end
             typeof(F)(dλ, V * W)
         end))
 end
-@inline function jvp_batch(::Val{B}, ::typeof(LinearAlgebra.svdvals),
+@inline function forward_rule(::Val{B}, ::typeof(LinearAlgebra.svdvals),
         xs::Tuple{StridedMatrix{<:LinearAlgebra.BlasReal}}, dxs::Tuple) where {B}
     F = svd(xs[1])
     dA = dxs[1]
@@ -626,7 +626,7 @@ end
 end
 
 # Triangular & factorization solves and in-place `ldiv!`/`rdiv!`/`lmul!`/`rmul!`
-@inline function jvp_batch(::Val{B}, ::typeof(\),
+@inline function forward_rule(::Val{B}, ::typeof(\),
         xs::Tuple{Union{_LU,_Cholesky},AbstractVecOrMat}, dxs::Tuple) where {B}
     F, X_rhs = xs
     X = F \ X_rhs
@@ -637,7 +637,7 @@ end
             b -> to_tangent(X, F \ _factor_rhs_tangent(F, _lane(dF, b), _lane(dX, b), X)),
             Val(B))))
 end
-@inline function jvp_batch(::Val{B}, ::typeof(\),
+@inline function forward_rule(::Val{B}, ::typeof(\),
         xs::Tuple{_BatchAdjTransFact,AbstractVecOrMat}, dxs::Tuple) where {B}
     F, X_rhs = xs
     X = F \ X_rhs
@@ -648,7 +648,7 @@ end
             b -> to_tangent(X, F \ _factor_rhs_tangent(F, _lane(dF, b), _lane(dX, b), X)),
             Val(B))))
 end
-@inline function jvp_batch(::Val{B}, ::typeof(\),
+@inline function forward_rule(::Val{B}, ::typeof(\),
         xs::Tuple{_BatchUnitTri,AbstractVecOrMat}, dxs::Tuple) where {B}
     L, X_rhs = xs
     X = L \ X_rhs
@@ -662,7 +662,7 @@ end
         end))
 end
 
-@inline function jvp_batch(::Val{B}, ::typeof(LinearAlgebra.ldiv!),
+@inline function forward_rule(::Val{B}, ::typeof(LinearAlgebra.ldiv!),
         xs::Tuple{Union{_LU,_Cholesky},AbstractVecOrMat}, dxs::Tuple) where {B}
     F, X = xs
     dF, dX = dxs
@@ -679,7 +679,7 @@ end
     end
     return (X, dX)
 end
-@inline function jvp_batch(::Val{B}, ::typeof(LinearAlgebra.ldiv!),
+@inline function forward_rule(::Val{B}, ::typeof(LinearAlgebra.ldiv!),
         xs::Tuple{_BatchAdjTransFact,AbstractVecOrMat}, dxs::Tuple) where {B}
     F, X = xs
     dF, dX = dxs
@@ -696,7 +696,7 @@ end
     end
     return (X, dX)
 end
-@inline function jvp_batch(::Val{B}, ::typeof(LinearAlgebra.ldiv!),
+@inline function forward_rule(::Val{B}, ::typeof(LinearAlgebra.ldiv!),
         xs::Tuple{_BatchTriMat,AbstractVecOrMat}, dxs::Tuple) where {B}
     L, X = xs
     dL, dX = dxs
@@ -713,7 +713,7 @@ end
     end
     return (X, dX)
 end
-@inline function jvp_batch(::Val{B}, ::typeof(LinearAlgebra.rdiv!),
+@inline function forward_rule(::Val{B}, ::typeof(LinearAlgebra.rdiv!),
         xs::Tuple{AbstractMatrix,_BatchTriMat}, dxs::Tuple) where {B}
     X, U = xs
     dX, dU = dxs
@@ -730,7 +730,7 @@ end
     end
     return (X, dX)
 end
-@inline function jvp_batch(::Val{B}, ::typeof(LinearAlgebra.lmul!),
+@inline function forward_rule(::Val{B}, ::typeof(LinearAlgebra.lmul!),
         xs::Tuple{_BatchTriMat,AbstractVecOrMat}, dxs::Tuple) where {B}
     L, X = xs
     dL, dX = dxs
@@ -749,7 +749,7 @@ end
     end
     return (X, dX)
 end
-@inline function jvp_batch(::Val{B}, ::typeof(LinearAlgebra.rmul!),
+@inline function forward_rule(::Val{B}, ::typeof(LinearAlgebra.rmul!),
         xs::Tuple{AbstractMatrix,_BatchTriMat}, dxs::Tuple) where {B}
     X, U = xs
     dX, dU = dxs
@@ -770,7 +770,7 @@ end
 end
 
 # Floating-point ranges
-@inline function jvp_batch(::Val{B}, ::typeof(Base.range_start_stop_length),
+@inline function forward_rule(::Val{B}, ::typeof(Base.range_start_stop_length),
         xs::Tuple{T,T,Integer}, dxs::Tuple) where {B,T<:Base.IEEEFloat}
     r = Base.range_start_stop_length(xs...)
     denom = max(xs[3] - 1, 1)
@@ -780,14 +780,14 @@ end
         _range_tangent(r, da, (db - da) / denom)
     end))
 end
-@inline function jvp_batch(::Val{B}, ::typeof(Base.range_start_step_length),
+@inline function forward_rule(::Val{B}, ::typeof(Base.range_start_step_length),
         xs::Tuple{T,T,Integer}, dxs::Tuple) where {B,T<:Base.IEEEFloat}
     r = Base.range_start_step_length(xs...)
     return (r,
         TangentBatch(ntuple(
             b -> _range_tangent(r, _lane(dxs[1], b), _lane(dxs[2], b)), Val(B))))
 end
-@inline function jvp_batch(::Val{B}, ::Colon,
+@inline function forward_rule(::Val{B}, ::Colon,
         xs::Tuple{T,T,T}, dxs::Tuple) where {B,T<:Base.IEEEFloat}
     r = (:)(xs...)
     return (r,

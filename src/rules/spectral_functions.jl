@@ -143,25 +143,20 @@ negative eigenvalues.
 """
 @noinline _spectral_map(f, p, A::_RealSymmetric) = _call_spectral(f, p, A)
 
-function _ER.augmented_primal(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_spectral_map)},
-        ::Type, f::EnzymeCore.Annotation, p::EnzymeCore.Annotation,
-        A::EnzymeCore.Annotation{<:_RealSymmetric})
-    Y = _spectral_map(f.val, p.val, A.val)
-    dY = make_shadow(Y)
+function keep(::ReverseConfig, ::typeof(_spectral_map), _,
+        (_, _, A)::Tuple{Any,Any,_RealSymmetric})
     # The program may modify `A` before the reverse pass
-    return _ER.AugmentedReturn(Y, dY, (copy(A.val), dY))
+    return copy(A)
 end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_spectral_map)},
-        ::Type, (X, dY), f::EnzymeCore.Annotation, p::EnzymeCore.Annotation,
-        A::EnzymeCore.Annotation{<:_RealSymmetric})
+function reverse_rule(config::ReverseConfig, ::typeof(_spectral_map), dY, X,
+        (f, p, _)::Tuple{Any,Any,_RealSymmetric}, (_, _, ∂A)::Tuple)
     # The cotangent `G` of a complex result stands for `real(sum(conj(G) .* dY))`
     G = conj(Matrix(_natural(dY)))
-    A isa EnzymeCore.Duplicated &&
-        accumulate_natural!(A.dval, real(_spectral_direction(f.val, p.val, X, G)))
-    dp = p isa EnzymeCore.Active ?
-         convert(typeof(p.val),
-        real(sum(G .* _spectral_matrix(_with_log(f.val), p.val, X)))) : nothing
-    zero_shadow!(dY)
+    ∂A !== nothing &&
+        accumulate_natural!(∂A, real(_spectral_direction(f, p, X, G)))
+    dp = by_value(config, 2) ?
+         convert(typeof(p),
+        real(sum(G .* _spectral_matrix(_with_log(f), p, X)))) : nothing
     return (nothing, dp, nothing)
 end
 
@@ -173,12 +168,12 @@ for (call, X, value, tangent) in (
     (:_spectral_direction, :(Tuple{Any,Any,Any,Any}), :(_spectral_direction(xs...)),
         :((xs, d) -> _spectral_direction_tangent(xs..., d[2], d[3], d[4]))))
     @eval begin
-        @inline function jvp(::typeof($call), xs::$X, dxs::Tuple)
+        @inline function forward_rule(::typeof($call), xs::$X, dxs::Tuple)
             y = $value
             all(isnothing, dxs) && return (y, nothing)
             return (y, to_tangent(y, $tangent(xs, dxs)))
         end
-        @inline function jvp_batch(
+        @inline function forward_rule(
                 ::Val{B}, ::typeof($call), xs::$X, dxs::Tuple) where {B}
             y = $value
             all(isnothing, dxs) && return (y, nothing)

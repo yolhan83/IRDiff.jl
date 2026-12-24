@@ -1,5 +1,5 @@
 #=============================================================================
- Bridges (`_entry_jvp_batch`, `enzyme_forward_batch`, `chainrule_forward_batch`)
+ Bridges (`_entry_rule_batch`, `enzyme_forward_batch`, `chainrule_forward_batch`)
      & Generic pure fallback
 =============================================================================#
 
@@ -13,7 +13,7 @@ for F in (typeof(copyto!), typeof(LinearAlgebra.lmul!), typeof(LinearAlgebra.rmu
     @eval @inline _entry_tangents_batch(::$F, dxs::Tuple) = dxs
 end
 
-@inline _entry_jvp_batch(::Val{B}, f::F, xs::Tuple, dxs::Tuple) where {B,F} = jvp_batch(
+@inline _entry_rule_batch(::Val{B}, f::F, xs::Tuple, dxs::Tuple) where {B,F} = forward_rule(
     Val(B), f, xs, _entry_tangents_batch(f, dxs))
 
 const _BatchFwdRuleConfig{NP,NS,B} = EnzymeCore.EnzymeRules.FwdConfig{NP,NS,B,false,false}
@@ -148,20 +148,21 @@ _is_plain_array(x) = x isa Array && isbitstype(eltype(x))
     return d
 end
 
-# Generic pure fallback (every mutating `jvp` in IRDiff has a dedicated single-primal `jvp_batch` above)
-@inline function jvp_batch(::Val{B}, f::F, xs::Tuple, dxs::Tuple) where {B,F}
-    r1 = jvp(f, xs, _extract_lane(dxs, 1))
+# By the rule for one direction. A function that modifies its arguments must not run several times: its rule has a method for
+# several directions
+@inline function forward_rule(::Val{B}, f::F, xs::Tuple, dxs::Tuple) where {B,F}
+    r1 = forward_rule(f, xs, _extract_lane(dxs, 1))
     y = r1[1]
     d1 = r1[2]
     d1 === nothing && return (y, nothing)
-    rest = ntuple(i -> jvp(f, xs, _extract_lane(dxs, i + 1))[2], Val(B - 1))
+    rest = ntuple(i -> forward_rule(f, xs, _extract_lane(dxs, i + 1))[2], Val(B - 1))
     return (y, _pack_batch(y, d1, rest))
 end
-@inline function jvp_batch(::Val{B}, ::Type{T}, xs::Tuple, dxs::Tuple) where {B,T}
-    r1 = jvp(T, xs, _extract_lane(dxs, 1))
+@inline function forward_rule(::Val{B}, ::Type{T}, xs::Tuple, dxs::Tuple) where {B,T}
+    r1 = forward_rule(T, xs, _extract_lane(dxs, 1))
     y = r1[1]
     d1 = r1[2]
     d1 === nothing && return (y, nothing)
-    rest = ntuple(i -> jvp(T, xs, _extract_lane(dxs, i + 1))[2], Val(B - 1))
+    rest = ntuple(i -> forward_rule(T, xs, _extract_lane(dxs, i + 1))[2], Val(B - 1))
     return (y, _pack_batch(y, d1, rest))
 end

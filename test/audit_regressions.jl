@@ -491,7 +491,7 @@ end
 # A return at the end of nested `if`s, with nothing after it, is left as it is: its lifted form gave wrong hessians of
 # `A \ b` for a matrix that is not square, in reverse over forward
 @testset "Return that ends nested ifs" begin
-    tt = Tuple{typeof(IRDiff.jvp),typeof(\),Tuple{Matrix{Float64},Vector{Float64}},
+    tt = Tuple{typeof(IRDiff.forward_rule),typeof(\),Tuple{Matrix{Float64},Vector{Float64}},
         Tuple{Matrix{Float64},Vector{Float64}}}
     _, sci, _ = IRDiff.capture_structured_ir_by_type(tt, IRDiff.IRDiffConfig())
     @test !IRDiff._needs_return_lift(sci)

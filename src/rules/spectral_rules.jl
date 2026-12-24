@@ -17,24 +17,19 @@ function _eigen_cotangent(F, dF)
     return V * W * V'
 end
 
-function _ER.augmented_primal(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dense_eigen)},
-        ::Type, A::EnzymeCore.Annotation{<:_RealSymmetric})
-    F = _dense_eigen(A.val)
-    dF = typeof(F)(zero(F.values), zero(F.vectors))
-    return _ER.AugmentedReturn(F, dF, (F, dF))
+function keep(::ReverseConfig, ::typeof(_dense_eigen), F, ::Tuple{_RealSymmetric})
+    return F
 end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dense_eigen)},
-        ::Type, (F, dF), A::EnzymeCore.Annotation{<:_RealSymmetric})
-    if A isa EnzymeCore.Duplicated
-        accumulate_natural!(A.dval, _eigen_cotangent(F, dF))
+function reverse_rule(::ReverseConfig, ::typeof(_dense_eigen), dF,
+        F, ::Tuple{_RealSymmetric}, (∂A,)::Tuple)
+    if ∂A !== nothing
+        accumulate_natural!(∂A, _eigen_cotangent(F, dF))
     end
-    fill!(dF.values, zero(eltype(dF.values)))
-    fill!(dF.vectors, zero(eltype(dF.vectors)))
     return (nothing,)
 end
-@inline jvp(::typeof(_dense_eigen), xs::Tuple{_RealSymmetric}, dxs::Tuple) = jvp(
+@inline forward_rule(::typeof(_dense_eigen), xs::Tuple{_RealSymmetric}, dxs::Tuple) = forward_rule(
     eigen, xs, dxs)
-@inline jvp_batch(b::Val, ::typeof(_dense_eigen), xs::Tuple{_RealSymmetric}, dxs::Tuple) = jvp_batch(
+@inline forward_rule(b::Val, ::typeof(_dense_eigen), xs::Tuple{_RealSymmetric}, dxs::Tuple) = forward_rule(
     b, eigen, xs, dxs)
 
 # Thin SVD. In the two singular bases, M = U' * dA * V =
@@ -83,27 +78,21 @@ function _svd_cotangent(F, dF)
 end
 _svd_reciprocal(s) = iszero(s) ? zero(s) : inv(s)
 
-function _ER.augmented_primal(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dense_svd)},
-        ::Type, A::EnzymeCore.Annotation{<:_SpectralMatrix})
-    F = _dense_svd(A.val)
-    dF = typeof(F)(zero(F.U), zero(F.S), zero(F.Vt))
-    return _ER.AugmentedReturn(F, dF, (F, dF))
+function keep(::ReverseConfig, ::typeof(_dense_svd), F, ::Tuple{_SpectralMatrix})
+    return F
 end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dense_svd)},
-        ::Type, (F, dF), A::EnzymeCore.Annotation{<:_SpectralMatrix})
-    if A isa EnzymeCore.Duplicated
-        A.dval .+= _svd_cotangent(F, dF)
+function reverse_rule(::ReverseConfig, ::typeof(_dense_svd), dF,
+        F, ::Tuple{_SpectralMatrix}, (∂A,)::Tuple)
+    if ∂A !== nothing
+        ∂A .+= _svd_cotangent(F, dF)
     end
-    fill!(dF.U, zero(eltype(dF.U)))
-    fill!(dF.S, zero(eltype(dF.S)))
-    fill!(dF.Vt, zero(eltype(dF.Vt)))
     return (nothing,)
 end
-@inline function jvp(::typeof(_dense_svd), xs::Tuple{_SpectralMatrix}, dxs::Tuple)
+@inline function forward_rule(::typeof(_dense_svd), xs::Tuple{_SpectralMatrix}, dxs::Tuple)
     F = _dense_svd(xs[1])
     return (F, _svd_tangent(F, dxs[1]))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(_dense_svd), xs::Tuple{_SpectralMatrix}, dxs::Tuple) where {B}
     F = _dense_svd(xs[1])
     return (F, TangentBatch(ntuple(i -> _svd_tangent(F, _lane(dxs[1], i)), Val(B))))
@@ -115,9 +104,9 @@ _dense_svdvals(A::_SpectralMatrix) = _dense_svd(A).S
 # Differentiating values alone never needs the reciprocal singular values
 # or gaps used for the vectors. A simple largest singular value may coexist
 # with repeated or zero smaller values.
-@inline jvp(::typeof(_dense_svdvals), xs::Tuple{_SpectralMatrix}, dxs::Tuple) = jvp(
+@inline forward_rule(::typeof(_dense_svdvals), xs::Tuple{_SpectralMatrix}, dxs::Tuple) = forward_rule(
     svdvals, xs, dxs)
-@inline jvp_batch(b::Val, ::typeof(_dense_svdvals), xs::Tuple{_SpectralMatrix}, dxs::Tuple) = jvp_batch(
+@inline forward_rule(b::Val, ::typeof(_dense_svdvals), xs::Tuple{_SpectralMatrix}, dxs::Tuple) = forward_rule(
     b, svdvals, xs, dxs)
 function _spectral_norm(A::_SpectralMatrix)
     isempty(A) && return zero(eltype(A))
@@ -159,24 +148,20 @@ function _exp_direction(f, A, E)
     B = [A E; zero(A) A]
     return f(B)[1:n, (n + 1):(2n)]
 end
-function _ER.augmented_primal(::_ER.RevConfig, f::EnzymeCore.Const{<:_MatrixExp},
-        ::Type, A::EnzymeCore.Annotation{<:_SpectralMatrix})
-    Y = f.val(A.val)
-    dY = zero(Y)
-    return _ER.AugmentedReturn(Y, dY, (copy(A.val), dY))
+function keep(::ReverseConfig, ::_MatrixExp, _, (A,)::Tuple{_SpectralMatrix})
+    return copy(A)
 end
-function _ER.reverse(::_ER.RevConfig, f::EnzymeCore.Const{<:_MatrixExp},
-        ::Type, (X, dY), A::EnzymeCore.Annotation{<:_SpectralMatrix})
-    if A isa EnzymeCore.Duplicated
-        A.dval .+= _exp_direction(f.val, permutedims(X), dY)
+function reverse_rule(
+        ::ReverseConfig, f::_MatrixExp, dY, X, ::Tuple{_SpectralMatrix}, (∂A,)::Tuple)
+    if ∂A !== nothing
+        ∂A .+= _exp_direction(f, permutedims(X), dY)
     end
-    fill!(dY, zero(eltype(dY)))
     return (nothing,)
 end
-@inline function jvp(f::_MatrixExp, xs::Tuple{_SpectralMatrix}, dxs::Tuple)
+@inline function forward_rule(f::_MatrixExp, xs::Tuple{_SpectralMatrix}, dxs::Tuple)
     return (f(xs[1]), _exp_direction(f, xs[1], dxs[1]))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, f::_MatrixExp, xs::Tuple{_SpectralMatrix}, dxs::Tuple) where {B}
     return (f(xs[1]),
         TangentBatch(ntuple(i -> _exp_direction(f, xs[1], _lane(dxs[1], i)), Val(B))))
@@ -209,11 +194,11 @@ function _sqrt_direction_tangent(X, Y, dY, dE)
     end
     return _sqrt_direction(Y, D)
 end
-@inline function jvp(::typeof(_sqrt_direction), xs::Tuple, dxs::Tuple)
+@inline function forward_rule(::typeof(_sqrt_direction), xs::Tuple, dxs::Tuple)
     X = _sqrt_direction(xs...)
     return (X, _sqrt_direction_tangent(X, xs[1], dxs...))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(_sqrt_direction), xs::Tuple, dxs::Tuple) where {B}
     X = _sqrt_direction(xs...)
     return (X,
@@ -221,25 +206,21 @@ end
             i -> _sqrt_direction_tangent(X, xs[1], _lane(dxs[1], i), _lane(dxs[2], i)),
             Val(B))))
 end
-function _ER.augmented_primal(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_matrix_sqrt)},
-        ::Type, A::EnzymeCore.Annotation{<:_RealSymmetric})
-    Y = _matrix_sqrt(A.val)
-    dY = make_shadow(Y)
-    return _ER.AugmentedReturn(Y, dY, (copy(Y), dY))
+function keep(::ReverseConfig, ::typeof(_matrix_sqrt), Y, ::Tuple{_RealSymmetric})
+    return copy(Y)
 end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_matrix_sqrt)},
-        ::Type, (Y, dY), A::EnzymeCore.Annotation{<:_RealSymmetric})
-    if A isa EnzymeCore.Duplicated
-        accumulate_natural!(A.dval, _sqrt_direction(Y, _natural(dY)))
+function reverse_rule(::ReverseConfig, ::typeof(_matrix_sqrt), dY,
+        Y, ::Tuple{_RealSymmetric}, (∂A,)::Tuple)
+    if ∂A !== nothing
+        accumulate_natural!(∂A, _sqrt_direction(Y, _natural(dY)))
     end
-    zero_shadow!(dY)
     return (nothing,)
 end
-@inline function jvp(::typeof(_matrix_sqrt), xs::Tuple{_RealSymmetric}, dxs::Tuple)
+@inline function forward_rule(::typeof(_matrix_sqrt), xs::Tuple{_RealSymmetric}, dxs::Tuple)
     Y = _matrix_sqrt(xs[1])
     return (Y, to_tangent(Y, _sqrt_direction(Y, dxs[1])))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(_matrix_sqrt), xs::Tuple{_RealSymmetric}, dxs::Tuple) where {B}
     Y = _matrix_sqrt(xs[1])
     return (Y,

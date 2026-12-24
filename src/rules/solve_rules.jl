@@ -130,23 +130,16 @@ end
 
 for (f, g, matrix_rev!) in ((:_pinv_mul, :_pinv_adj_mul, :_solve_matrix_rev!),
     (:_pinv_adj_mul, :_pinv_mul, :_solve_adjoint_rev!))
-    @eval function _ER.augmented_primal(
-            ::_ER.RevConfig, ::EnzymeCore.Const{typeof($f)}, ::Type,
-            F::EnzymeCore.Annotation{<:_SolveFactor}, A::EnzymeCore.Annotation{<:_SolveMatrix},
-            B::EnzymeCore.Annotation{<:_SolveRHS})
-        X = $f(F.val, A.val, B.val)
-        dX = make_shadow(X)
+    @eval function keep(::ReverseConfig, ::typeof($f), X,
+            (F, A, B)::Tuple{_SolveFactor,_SolveMatrix,_SolveRHS})
         # The program may modify `A`, `B` and the result before the reverse pass
-        return _ER.AugmentedReturn(X, dX, (F.val, Matrix(A.val), copy(B.val), copy(X), dX))
+        return (F, Matrix(A), copy(B), copy(X))
     end
-    @eval function _ER.reverse(
-            ::_ER.RevConfig, ::EnzymeCore.Const{typeof($f)}, ::Type, (Fv, Av, Bv, X, dX),
-            F::EnzymeCore.Annotation{<:_SolveFactor}, A::EnzymeCore.Annotation{<:_SolveMatrix},
-            B::EnzymeCore.Annotation{<:_SolveRHS})
+    @eval function reverse_rule(::ReverseConfig, ::typeof($f), dX, (Fv, Av, Bv, X),
+            ::Tuple{_SolveFactor,_SolveMatrix,_SolveRHS}, (_, ∂A, ∂B)::Tuple)
         dB = $g(Fv, Av, dX)
-        A isa EnzymeCore.Duplicated && $matrix_rev!(A.dval, Fv, Av, Bv, X, dX, dB)
-        B isa EnzymeCore.Duplicated && (B.dval .+= dB)
-        fill!(dX, zero(eltype(dX)))
+        ∂A !== nothing && $matrix_rev!(∂A, Fv, Av, Bv, X, dX, dB)
+        ∂B !== nothing && (∂B .+= dB)
         return (nothing, nothing, nothing)
     end
 end
@@ -190,13 +183,13 @@ end
 
 for (f, tangent) in (
     (:_pinv_mul, :_solve_tangent), (:_pinv_adj_mul, :_solve_adjoint_tangent))
-    @eval @inline function jvp(::typeof($f),
+    @eval @inline function forward_rule(::typeof($f),
             xs::Tuple{_SolveFactor,_SolveMatrix,_SolveRHS}, dxs::Tuple)
         F, A, B = xs
         X = $f(F, A, B)
         return (X, $tangent(F, A, B, X, dxs[2], dxs[3]))
     end
-    @eval @inline function jvp_batch(::Val{N}, ::typeof($f),
+    @eval @inline function forward_rule(::Val{N}, ::typeof($f),
             xs::Tuple{_SolveFactor,_SolveMatrix,_SolveRHS}, dxs::Tuple) where {N}
         F, A, B = xs
         X = $f(F, A, B)
@@ -209,25 +202,26 @@ for (f, tangent) in (
 end
 
 # `\` itself stays in the code in forward mode
-@inline function jvp(::typeof(\), xs::Tuple{_SolveMatrix,_SolveRHS}, dxs::Tuple)
+@inline function forward_rule(::typeof(\), xs::Tuple{_SolveMatrix,_SolveRHS}, dxs::Tuple)
     A, B = xs
     (is_gpu_array(A) || is_gpu_array(B)) && return _solve_jvp(A, B, dxs...)
     _check_solve_sizes(A, B)
     if size(A, 1) == size(A, 2)
-        return jvp(_pinv_mul, (_factorize_square(A), A, B), (nothing, dxs...))
+        return forward_rule(_pinv_mul, (_factorize_square(A), A, B), (nothing, dxs...))
     else
-        return jvp(_pinv_mul, (_factorize_tall(A), A, B), (nothing, dxs...))
+        return forward_rule(_pinv_mul, (_factorize_tall(A), A, B), (nothing, dxs...))
     end
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{N}, ::typeof(\), xs::Tuple{_SolveMatrix,_SolveRHS}, dxs::Tuple) where {N}
     A, B = xs
     (is_gpu_array(A) || is_gpu_array(B)) && return _solve_jvp_batch(Val(N), A, B, dxs...)
     _check_solve_sizes(A, B)
     if size(A, 1) == size(A, 2)
-        return jvp_batch(
+        return forward_rule(
             Val(N), _pinv_mul, (_factorize_square(A), A, B), (nothing, dxs...))
     else
-        return jvp_batch(Val(N), _pinv_mul, (_factorize_tall(A), A, B), (nothing, dxs...))
+        return forward_rule(
+            Val(N), _pinv_mul, (_factorize_tall(A), A, B), (nothing, dxs...))
     end
 end

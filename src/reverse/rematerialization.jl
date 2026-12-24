@@ -428,19 +428,20 @@ end
 # Build a `Ref{T}` holding a concrete `T` shadow for EnzymeRules `MixedDuplicated{T}`
 # from primal `x::T` and its field-shadow `sh` (which may be a NamedTuple with `nothing` for number fields)
 @generated function _build_mixed_shadow(x::T, sh::S) where {T,S}
-    S === T && return :sh
+    (S === T || !(S <: Union{NamedTuple,Tuple})) && return :sh
     args = Any[]
     for i in 1:fieldcount(T)
         ft = fieldtype(T, i)
-        if S <: NamedTuple && fieldtype(S, i) !== Nothing
-            push!(args, :(getfield(sh, $i)))
+        if S <: Union{NamedTuple,Tuple} && fieldtype(S, i) !== Nothing
+            # A field that holds both numbers and memory has such a shadow too
+            push!(args, :(_build_mixed_shadow(getfield(x, $i), getfield(sh, $i))))
         elseif is_inactive_type(ft)
             push!(args, :(getfield(x, $i)))
         else
             push!(args, :(zero_rgrad($ft)))
         end
     end
-    return Expr(:new, T, args...)
+    return T <: Tuple ? Expr(:tuple, args...) : Expr(:new, T, args...)
 end
 @inline _to_mixed_ref(x::T, sh) where {T} = Base.RefValue{T}(_build_mixed_shadow(x, sh))
 
@@ -461,9 +462,14 @@ end
     elseif C <: NamedTuple
         names = fieldnames(C)
         ft_c = fieldtypes(C)
-        vals = Any[ft_c[i] === Nothing ? :nothing : :(getfield(sh, $(QuoteNode(names[i]))))
+        vals = Any[:(_extract_mixed_fields(
+                       $(ft_c[i]), getfield(sh, $(QuoteNode(names[i])))))
                    for i in 1:length(names)]
         return :(NamedTuple{$names}($(Expr(:tuple, vals...))))
+    elseif C <: Tuple && T <: Tuple
+        return Expr(:tuple,
+            (:(_extract_mixed_fields($(fieldtype(C, i)), getfield(sh, $i)))
+            for i in 1:fieldcount(C))...)
     else
         return :sh
     end

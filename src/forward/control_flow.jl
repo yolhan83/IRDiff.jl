@@ -230,7 +230,7 @@ function _tangent_call_edges!(flow::_FlowQuery, b::FwdBuilder, dst::_FlowKey,
            (length(args) == 1 && _is_scalar_unary_func(fn.f) &&
             _orig_type(b, args[1]).type <: Base.IEEEFloat)
         types = _map_types(a -> _orig_type(b, a).type, args)
-        resolve_forward_rule(fn, _tuple_type(types), b.config) === :jvp &&
+        resolve_forward_rule(fn, _tuple_type(types), b.config) === :rule &&
             _flow_edge!(flow, args[1], dst)
     end
     return nothing

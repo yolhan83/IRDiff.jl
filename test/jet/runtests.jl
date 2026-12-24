@@ -125,9 +125,9 @@ end
     static = read(joinpath(pkgdir(IRDiff), "src", "core", "static.jl"), String)
     @test !occursin(latest, first(split(static, "Boundary with open code")))
     # Both files are pinned: the boundary of `static.jl` must not grow silently either
-    # (it was previously excluded from the count — audit §5.4, hole T1).
+    # (it was previously excluded from the count — audit §5.4, hole T1). The last two: `modifies` and `behaves_like`.
     @test counts == Dict(
-        "src/forward/run_time_calls.jl" => 3, "src/core/static.jl" => 24)
+        "src/forward/run_time_calls.jl" => 3, "src/core/static.jl" => 26)
 end
 
 # `target_modules = (IRDiff,)` throughout this file scopes the reports to this package.

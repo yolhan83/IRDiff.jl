@@ -9,16 +9,16 @@
 
 const _Arr = AbstractArray{<:Number}
 
-@inline function jvp(::typeof(+), xs::Tuple{_Arr,_Arr}, dxs::Tuple)
+@inline function forward_rule(::typeof(+), xs::Tuple{_Arr,_Arr}, dxs::Tuple)
     y = xs[1] + xs[2]
     return (y, to_tangent(y, _tadd(dxs[1], dxs[2])))
 end
-@inline function jvp(::typeof(-), xs::Tuple{_Arr,_Arr}, dxs::Tuple)
+@inline function forward_rule(::typeof(-), xs::Tuple{_Arr,_Arr}, dxs::Tuple)
     y = xs[1] - xs[2]
     return (y, to_tangent(y, _tadd(dxs[1], _tneg(dxs[2]))))
 end
 
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(*), xs::Tuple{Union{_Arr,Number},Union{_Arr,Number}}, dxs::Tuple)
     A, B = xs
     dA, dB = dxs
@@ -36,12 +36,13 @@ end
     return mul!(dy, A, dB, true, true)
 end
 
-@inline function jvp(::typeof(/), xs::Tuple{_Arr,Number}, dxs::Tuple)
+@inline function forward_rule(::typeof(/), xs::Tuple{_Arr,Number}, dxs::Tuple)
     y = xs[1] / xs[2]
     return (y, to_tangent(y, _tdiv(_tadd(dxs[1], _tneg(_tscale(y, dxs[2]))), xs[2])))
 end
 
-@inline function jvp(::typeof(LinearAlgebra.mul!), xs::Tuple{_Arr,Any,Any}, dxs::Tuple)
+@inline function forward_rule(
+        ::typeof(LinearAlgebra.mul!), xs::Tuple{_Arr,Any,Any}, dxs::Tuple)
     C, A, B = xs
     dC, dA, dB = dxs
     if dC === nothing
@@ -61,7 +62,7 @@ end
     mul!(C, A, B)
     return (C, dC)
 end
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(LinearAlgebra.mul!), xs::Tuple{_Arr,Any,Any,Number,Number}, dxs::Tuple)
     C, A, B, α, β = xs
     dC, dA, dB, dα, dβ = dxs
@@ -79,7 +80,7 @@ end
     return (C, dC)
 end
 
-@inline function jvp(::typeof(LinearAlgebra.axpy!),
+@inline function forward_rule(::typeof(LinearAlgebra.axpy!),
         xs::Tuple{Number,AbstractArray,AbstractArray}, dxs::Tuple)
     α, X, Y = xs
     dα, dX, dY = dxs
@@ -105,12 +106,12 @@ end
     end
     return (Y, dY)
 end
-@inline function jvp(::typeof(LinearAlgebra.axpy!),
+@inline function forward_rule(::typeof(LinearAlgebra.axpy!),
         xs::Tuple{Number,AbstractArray,AbstractArray{<:Integer},AbstractArray,
             AbstractArray{<:Integer}}, dxs::Tuple)
     α, X, rx, Y, ry = xs
     dα, dX, _, dY, _ = dxs
-    jvp(LinearAlgebra.axpy!, (α, view(X, rx), view(Y, ry)),
+    forward_rule(LinearAlgebra.axpy!, (α, view(X, rx), view(Y, ry)),
         (dα, dX === nothing ? nothing : view(dX, rx),
             dY === nothing ? nothing : view(dY, ry)))
     return (Y, dY)
@@ -127,7 +128,7 @@ function _axpy_aliased!(α, dα, X, dX, Y, dY)
     return nothing
 end
 
-@inline function jvp(::typeof(LinearAlgebra.axpby!),
+@inline function forward_rule(::typeof(LinearAlgebra.axpby!),
         xs::Tuple{Number,AbstractArray,Number,AbstractArray}, dxs::Tuple)
     α, X, β, Y = xs
     dα, dX, dβ, dY = dxs
@@ -182,20 +183,22 @@ function _axpby_aliased!(α, dα, X, dX, β, dβ, Y, dY)
     return nothing
 end
 
-@inline jvp(::typeof(LinearAlgebra.dot), xs::Tuple{Union{_Arr,Number},Union{_Arr,Number}}, dxs::Tuple) = (
+@inline forward_rule(::typeof(LinearAlgebra.dot), xs::Tuple{Union{_Arr,Number},Union{_Arr,Number}}, dxs::Tuple) = (
     dot(xs[1], xs[2]), _tadd(_linop(dot, dxs[1], xs[2]), _linop(dot, xs[1], dxs[2])))
-@inline jvp(::typeof(LinearAlgebra.tr), xs::Tuple{AbstractMatrix}, dxs::Tuple) = (
+@inline forward_rule(::typeof(LinearAlgebra.tr), xs::Tuple{AbstractMatrix}, dxs::Tuple) = (
     tr(xs[1]), tr(dxs[1]))
 
-@inline function jvp(::typeof(LinearAlgebra.norm), xs::Tuple{_NumArray}, dxs::Tuple)
+@inline function forward_rule(
+        ::typeof(LinearAlgebra.norm), xs::Tuple{_NumArray}, dxs::Tuple)
     y = norm(xs[1])
     return (y, iszero(y) ? zero(y) : real(dot(xs[1], dxs[1])) / y)
 end
-@inline function jvp(::typeof(LinearAlgebra.norm), xs::Tuple{_NumArray,Real}, dxs::Tuple)
+@inline function forward_rule(
+        ::typeof(LinearAlgebra.norm), xs::Tuple{_NumArray,Real}, dxs::Tuple)
     x, p = xs
     dxs[2] === nothing || _throw_unsupported_forward("`norm(x, p)` with respect to `p`")
     dx = dxs[1]
-    p == 2 && return jvp(norm, (x,), (dx,))
+    p == 2 && return forward_rule(norm, (x,), (dx,))
     y = norm(x, p)
     if isinf(p)
         a, da = _jvp_mapreduce(abs, nothing, p > 0 ? max : min, x, dx, (;))
@@ -214,7 +217,7 @@ end
     return iszero(a) ? zero(a^(t.p - 2) * s) : a^(t.p - 2) * s
 end
 
-@inline jvp(::typeof(\), xs::Tuple{AbstractMatrix,AbstractVecOrMat}, dxs::Tuple) = _solve_jvp(
+@inline forward_rule(::typeof(\), xs::Tuple{AbstractMatrix,AbstractVecOrMat}, dxs::Tuple) = _solve_jvp(
     xs..., dxs...)
 # For the matrices that have no rule in `solve_rules.jl`
 @inline function _solve_jvp(A, B, dA, dB)
@@ -223,11 +226,12 @@ end
     rhs = _tadd(dB, _tneg(_linop(*, dA, X)))
     return (X, to_tangent(X, A \ rhs))
 end
-@inline function jvp(::typeof(inv), xs::Tuple{AbstractMatrix}, dxs::Tuple)
+@inline function forward_rule(::typeof(inv), xs::Tuple{AbstractMatrix}, dxs::Tuple)
     Y = inv(xs[1])
     return (Y, to_tangent(Y, -(Y * dxs[1] * Y)))
 end
-@inline function jvp(::typeof(LinearAlgebra.det), xs::Tuple{AbstractMatrix}, dxs::Tuple)
+@inline function forward_rule(
+        ::typeof(LinearAlgebra.det), xs::Tuple{AbstractMatrix}, dxs::Tuple)
     A = xs[1]
     dA = dxs[1]
     y = det(A)
@@ -268,7 +272,8 @@ function _det_singular_jvp(A::AbstractMatrix, dA::AbstractMatrix)
     end
     return s
 end
-@inline function jvp(::typeof(LinearAlgebra.logdet), xs::Tuple{AbstractMatrix}, dxs::Tuple)
+@inline function forward_rule(
+        ::typeof(LinearAlgebra.logdet), xs::Tuple{AbstractMatrix}, dxs::Tuple)
     y = logdet(xs[1])
     return (y, convert(typeof(y), tr(xs[1] \ dxs[1])))
 end
@@ -277,7 +282,8 @@ function _det_grad_tangent(invA_adj, G, dA, dyv)
     t2 = dA === nothing ? nothing : -(G * adjoint(dA) * invA_adj)
     return _tadd(t1, t2)
 end
-function jvp(::typeof(_det_grad_matrix), xs::Tuple{AbstractMatrix,Number}, dxs::Tuple)
+function forward_rule(
+        ::typeof(_det_grad_matrix), xs::Tuple{AbstractMatrix,Number}, dxs::Tuple)
     A, yv = xs
     dA, dyv = dxs
     if is_gpu_array(A) || iszero(yv)
@@ -323,12 +329,12 @@ function _lu_tangent(F::_LU, dA)
     dfactors = L * tril(X, -1) + triu(X) * U
     return typeof(F)(dfactors, copy(F.ipiv), F.info)
 end
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(LinearAlgebra.lu), xs::Tuple{StridedMatrix,Vararg}, dxs::Tuple)
     F = lu(xs...)
     return (F, _lu_tangent(F, dxs[1]))
 end
-@inline function jvp(::typeof(Core.kwcall),
+@inline function forward_rule(::typeof(Core.kwcall),
         xs::Tuple{NamedTuple,typeof(LinearAlgebra.lu),StridedMatrix,Vararg}, dxs::Tuple)
     F = Core.kwcall(xs...)
     return (F, _lu_tangent(F, dxs[3]))
@@ -341,12 +347,12 @@ function _lu_overwritten!(F::_LU, dA)
     dA === nothing && return d
     return typeof(F)(_overwrite!(dA, d.factors), d.ipiv, d.info)
 end
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(LinearAlgebra.lu!), xs::Tuple{StridedMatrix,Vararg}, dxs::Tuple)
     F = lu!(xs...)
     return (F, _lu_overwritten!(F, dxs[1]))
 end
-@inline function jvp(::typeof(Core.kwcall),
+@inline function forward_rule(::typeof(Core.kwcall),
         xs::Tuple{NamedTuple,typeof(LinearAlgebra.lu!),StridedMatrix,Vararg}, dxs::Tuple)
     F = Core.kwcall(xs...)
     return (F, _lu_overwritten!(F, dxs[3]))
@@ -356,7 +362,7 @@ _lu_product_tangent(::_LU, ::Nothing) = nothing
 _lu_product_tangent(F::_LU, dF) = tril(dF.factors, -1) * F.U + F.L * triu(dF.factors)
 _inv_overwritten!(Y, p, ::Nothing, dF) = zero_tangent(Y)
 _inv_overwritten!(Y, p, PdA, dF) = _overwrite!(dF.factors, -(Y * PdA[invperm(p), :] * Y))
-@inline function jvp(::typeof(LinearAlgebra.inv!), xs::Tuple{_LU}, dxs::Tuple)
+@inline function forward_rule(::typeof(LinearAlgebra.inv!), xs::Tuple{_LU}, dxs::Tuple)
     F, dF = xs[1], dxs[1]
     PdA = _lu_product_tangent(F, dF)
     p = F.p
@@ -379,12 +385,12 @@ function _cholesky_tangent(F::_Cholesky, dA)
 end
 const _CholeskyArg = Union{StridedMatrix{<:Number},
     Symmetric{<:Real,<:StridedMatrix},Hermitian{<:Number,<:StridedMatrix}}
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(LinearAlgebra.cholesky), xs::Tuple{_CholeskyArg,Vararg}, dxs::Tuple)
     F = cholesky(xs...)
     return (F, _cholesky_tangent(F, dxs[1]))
 end
-@inline function jvp(::typeof(Core.kwcall),
+@inline function forward_rule(::typeof(Core.kwcall),
         xs::Tuple{NamedTuple,typeof(LinearAlgebra.cholesky),_CholeskyArg,Vararg}, dxs::Tuple)
     F = Core.kwcall(xs...)
     return (F, _cholesky_tangent(F, dxs[3]))
@@ -393,11 +399,13 @@ end
 # A = V Λ V': dΛ is the diagonal of V' dA V, and the rest of it gives the rotation of the vectors
 const _RealSymmetric = Union{Symmetric{<:LinearAlgebra.BlasReal,<:StridedMatrix},
     Hermitian{<:LinearAlgebra.BlasReal,<:StridedMatrix}}
-@inline function jvp(::typeof(LinearAlgebra.eigvals), xs::Tuple{_RealSymmetric}, dxs::Tuple)
+@inline function forward_rule(
+        ::typeof(LinearAlgebra.eigvals), xs::Tuple{_RealSymmetric}, dxs::Tuple)
     F = eigen(xs[1])
     return (F.values, diag(F.vectors' * dxs[1] * F.vectors))
 end
-@inline function jvp(::typeof(LinearAlgebra.eigen), xs::Tuple{_RealSymmetric}, dxs::Tuple)
+@inline function forward_rule(
+        ::typeof(LinearAlgebra.eigen), xs::Tuple{_RealSymmetric}, dxs::Tuple)
     F = eigen(xs[1])
     λ, V = F.values, F.vectors
     W = V' * dxs[1] * V
@@ -407,7 +415,7 @@ end
     end
     return (F, typeof(F)(dλ, V * W))
 end
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(LinearAlgebra.svdvals), xs::Tuple{StridedMatrix{<:LinearAlgebra.BlasReal}}, dxs::Tuple)
     F = svd(xs[1])
     return (F.S, diag(F.U' * dxs[1] * F.V))
@@ -426,13 +434,13 @@ end
 @inline _factor_rhs_tangent(F, ::Nothing, dB, X) = dB
 @inline _factor_rhs_tangent(F, dF, dB, X) = _tadd(dB, _tneg(_factor_tangent_mul(F, dF, X)))
 
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(\), xs::Tuple{Union{_LU,_Cholesky},AbstractVecOrMat}, dxs::Tuple)
     F, B = xs
     X = F \ B
     return (X, to_tangent(X, F \ _factor_rhs_tangent(F, dxs[1], dxs[2], X)))
 end
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(LinearAlgebra.ldiv!), xs::Tuple{Union{_LU,_Cholesky},AbstractVecOrMat}, dxs::Tuple)
     F, B = xs
     dF, dB = dxs

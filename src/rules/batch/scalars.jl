@@ -1,5 +1,5 @@
 #=============================================================================
- Batched scalar tangent algebra & scalar `jvp_batch` rules
+ Batched scalar tangent algebra & scalar `forward_rule` rules
 =============================================================================#
 
 @inline _btadd(::Nothing, ::Nothing) = nothing
@@ -42,22 +42,13 @@
 end
 @inline _btz(::Val{B}, dx::TangentBatch{B}, y) where {B} = dx
 
-"""
-    jvp_batch(::Val{B}, f, xs::Tuple, dxs::Tuple) -> (y, dy)
-
-Batched built-in forward rule for `y = f(xs...)` with `B` tangent lanes.
-Each `dxs[i]` is `nothing` or a `TangentBatch{B}` (or lazy struct/tuple tangent).
-Mutating functions mutate their primal ONCE and update all `B` tangent lanes in place.
-"""
-function jvp_batch end
-
 # Second order: the tangent of a stack is emptied like the stack itself. The code of `reset!` cannot be differentiated: an
 # entry may be assigned in the stack and not in its tangent.
-@inline function jvp(::typeof(reset!), xs::Tuple{Stack}, dxs::Tuple)
+@inline function forward_rule(::typeof(reset!), xs::Tuple{Stack}, dxs::Tuple)
     dxs[1] === nothing || reset!(dxs[1])
     return (reset!(xs[1]), dxs[1])
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(reset!), xs::Tuple{Stack}, dxs::Tuple) where {B}
     dxs[1] === nothing || foreach(reset!, dxs[1].vals)
     return (reset!(xs[1]), dxs[1])
@@ -66,13 +57,13 @@ end
 # Unary elementary functions (primal and derivative computed ONCE)
 for f in _SCALAR_UNARY_FUNCS
     if f in _SCALAR_SINGULAR_UNARY_FUNCS
-        @eval @inline function jvp_batch(
+        @eval @inline function forward_rule(
                 ::Val{B}, ::typeof($f), xs::Tuple{Number}, dxs::Tuple) where {B}
             y, J = value_and_deriv($f, xs[1])
             return (y, _btscale_singular(J, dxs[1]))
         end
     else
-        @eval @inline function jvp_batch(
+        @eval @inline function forward_rule(
                 ::Val{B}, ::typeof($f), xs::Tuple{Number}, dxs::Tuple) where {B}
             y, J = value_and_deriv($f, xs[1])
             return (y, _btscale(J, dxs[1]))
@@ -82,7 +73,7 @@ end
 
 # Real-linear scalar functions
 for f in (+, -, conj, real, imag, complex, float)
-    @eval @inline function jvp_batch(
+    @eval @inline function forward_rule(
             ::Val{B}, ::typeof($f), xs::Tuple{Number}, dxs::Tuple) where {B}
         y = $f(xs[1])
         dx = dxs[1]
@@ -91,7 +82,7 @@ for f in (+, -, conj, real, imag, complex, float)
     end
 end
 
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::Type{T}, xs::Tuple{Number}, dxs::Tuple) where {
         B,T<:Union{AbstractFloat,Complex}}
     y = T(xs[1])
@@ -99,7 +90,7 @@ end
     dx === nothing && return (y, nothing)
     return (y, TangentBatch(ntuple(i -> T(@inbounds(dx.vals[i])), Val(B))))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(convert), xs::Tuple{Type,Number}, dxs::Tuple) where {B}
     T = xs[1]
     y = convert(T, xs[2])
@@ -108,11 +99,12 @@ end
     return (y, TangentBatch(ntuple(i -> convert(T, @inbounds(dx.vals[i])), Val(B))))
 end
 
-@inline function jvp_batch(::Val{B}, ::typeof(abs), xs::Tuple{Real}, dxs::Tuple) where {B}
+@inline function forward_rule(
+        ::Val{B}, ::typeof(abs), xs::Tuple{Real}, dxs::Tuple) where {B}
     x = xs[1]
     return (abs(x), _btscale(sign(x), dxs[1]))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(abs), xs::Tuple{Complex}, dxs::Tuple) where {B}
     x = xs[1]
     y = abs(x)
@@ -125,7 +117,7 @@ end
         i -> ifelse(z, zero(y), real(cx * @inbounds(dx.vals[i])) / sy), Val(B)))
     return (y, dy)
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(abs2), xs::Tuple{Number}, dxs::Tuple) where {B}
     x = xs[1]
     y = abs2(x)
@@ -134,7 +126,7 @@ end
     cx = 2 * conj(x)
     return (y, TangentBatch(ntuple(i -> real(cx * @inbounds(dx.vals[i])), Val(B))))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(sincos), xs::Tuple{Number}, dxs::Tuple) where {B}
     s, c = sincos(xs[1])
     dx = dxs[1]
@@ -145,7 +137,7 @@ end
     end)
     return ((s, c), dy)
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(sincospi), xs::Tuple{Number}, dxs::Tuple) where {B}
     s, c = sincospi(xs[1])
     dx = dxs[1]
@@ -159,28 +151,28 @@ end
 end
 
 # Binary scalar ops
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(+), xs::Tuple{Number,Number}, dxs::Tuple) where {B}
     y = xs[1] + xs[2]
     return (y, _btas_type(y, _btadd(dxs[1], dxs[2])))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(-), xs::Tuple{Number,Number}, dxs::Tuple) where {B}
     y = xs[1] - xs[2]
     return (y, _btas_type(y, _btsub(dxs[1], dxs[2])))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(*), xs::Tuple{Number,Number}, dxs::Tuple) where {B}
     return (xs[1] * xs[2], _btadd(_btscale(xs[2], dxs[1]), _btscale(xs[1], dxs[2])))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(/), xs::Tuple{Number,Number}, dxs::Tuple) where {B}
     q = xs[1] / xs[2]
     return (q, _btdiv(_btsub(dxs[1], _btscale(q, dxs[2])), xs[2]))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(\), xs::Tuple{Number,Number}, dxs::Tuple) where {B}
-    return jvp_batch(Val(B), /, (xs[2], xs[1]), (dxs[2], dxs[1]))
+    return forward_rule(Val(B), /, (xs[2], xs[1]), (dxs[2], dxs[1]))
 end
 
 @inline _bpow_dbase(x, p, ::Nothing) = nothing
@@ -217,7 +209,7 @@ end
     c = _pow_log(y, x)
     return TangentBatch(ntuple(i -> c * @inbounds(dp.vals[i]), Val(B)))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(^), xs::Tuple{Number,Number}, dxs::Tuple) where {B}
     x, p = xs
     y = x^p
@@ -225,19 +217,19 @@ end
         y, _btas_type(y, _btadd(_bpow_dbase(x, p, dxs[1]), _bpow_dexp(x, p, y, dxs[2]))))
 end
 
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(atan), xs::Tuple{Real,Real}, dxs::Tuple) where {B}
     y, x = xs
     z = atan(y, x)
     py, px = _scalar_atan2_partials(y, x)
     return (z, _btas_type(z, _btadd(_btscale(py, dxs[1]), _btscale(px, dxs[2]))))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(hypot), xs::Tuple{Real,Real}, dxs::Tuple) where {B}
     h, px, py = _scalar_hypot_partials(xs[1], xs[2])
     return (h, _btas_type(h, _btadd(_btscale(px, dxs[1]), _btscale(py, dxs[2]))))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(max), xs::Tuple{Real,Real}, dxs::Tuple) where {B}
     a, b = xs
     y = max(a, b)
@@ -252,7 +244,7 @@ end
     end)
     return (y, dy)
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(min), xs::Tuple{Real,Real}, dxs::Tuple) where {B}
     a, b = xs
     y = min(a, b)
@@ -268,14 +260,14 @@ end
     return (y, dy)
 end
 for f in (copysign, flipsign)
-    @eval @inline function jvp_batch(
+    @eval @inline function forward_rule(
             ::Val{B}, ::typeof($f), xs::Tuple{Real,Real}, dxs::Tuple) where {B}
         y = $f(xs[1], xs[2])
         s = ifelse(signbit(y) == signbit(xs[1]), one(y), -one(y))
         return (y, _btscale(s, dxs[1]))
     end
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(complex), xs::Tuple{Real,Real}, dxs::Tuple) where {B}
     y = complex(xs[1], xs[2])
     da = _btz(Val(B), dxs[1], xs[1])
@@ -284,33 +276,33 @@ end
         i -> oftype(y, complex(@inbounds(da.vals[i]), @inbounds(db.vals[i]))), Val(B)))
     return (y, dy)
 end
-@inline function jvp_batch(::Val{B}, ::typeof(rem),
+@inline function forward_rule(::Val{B}, ::typeof(rem),
         xs::Tuple{AbstractFloat,AbstractFloat,RoundingMode}, dxs::Tuple) where {B}
     x, y, r = xs
     z = rem(x, y, r)
     dy = dxs[2] === nothing ? nothing : _btscale(-_scalar_rem_quot(x, y, z), dxs[2])
     return (z, _btas_type(z, _btadd(dxs[1], dy)))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(rem), xs::Tuple{Real,Real}, dxs::Tuple) where {B}
     x, y = xs
     z = rem(x, y)
     dy = dxs[2] === nothing ? nothing : _btscale(-_scalar_rem_quot(x, y, z), dxs[2])
     return (z, _btas_type(z, _btadd(dxs[1], dy)))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(mod), xs::Tuple{Real,Real}, dxs::Tuple) where {B}
     x, y = xs
     z = mod(x, y)
     dy = dxs[2] === nothing ? nothing : _btscale(-_scalar_mod_quot(x, y, z), dxs[2])
     return (z, _btas_type(z, _btadd(dxs[1], dy)))
 end
-@inline jvp_batch(::Val{B}, ::typeof(mod2pi), xs::Tuple{Real}, dxs::Tuple) where {B} = (
+@inline forward_rule(::Val{B}, ::typeof(mod2pi), xs::Tuple{Real}, dxs::Tuple) where {B} = (
     mod2pi(xs[1]), dxs[1])
-@inline jvp_batch(
+@inline forward_rule(
 ::Val{B}, ::typeof(rem2pi), xs::Tuple{Real,RoundingMode}, dxs::Tuple) where {B} = (
     rem2pi(xs...), dxs[1])
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(ldexp), xs::Tuple{AbstractFloat,Integer}, dxs::Tuple) where {B}
     y = ldexp(xs...)
     dx = dxs[1]
@@ -320,14 +312,14 @@ end
 
 # Ternary & n-ary scalar ops
 for f in (muladd, fma)
-    @eval @inline function jvp_batch(
+    @eval @inline function forward_rule(
             ::Val{B}, ::typeof($f), xs::Tuple{Number,Number,Number}, dxs::Tuple) where {B}
         a, b, c = xs
         dab = _btadd(_btscale(b, dxs[1]), _btscale(a, dxs[2]))
         return ($f(a, b, c), _btadd(dab, dxs[3]))
     end
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(clamp), xs::Tuple{Real,Real,Real}, dxs::Tuple) where {B}
     x, lo, hi = xs
     y = clamp(x, lo, hi)
@@ -343,36 +335,36 @@ end
     return (y, dy)
 end
 for f in (+, *)
-    @eval @inline function jvp_batch(
+    @eval @inline function forward_rule(
             ::Val{B}, ::typeof($f), xs::Tuple{Any,Any,Any,Vararg}, dxs::Tuple) where {B}
-        y, dy = jvp_batch(Val(B), $f, (xs[1], xs[2]), (dxs[1], dxs[2]))
-        return jvp_batch(Val(B), $f, (y, Base.tail(Base.tail(xs))...),
+        y, dy = forward_rule(Val(B), $f, (xs[1], xs[2]), (dxs[1], dxs[2]))
+        return forward_rule(Val(B), $f, (y, Base.tail(Base.tail(xs))...),
             (dy, Base.tail(Base.tail(dxs))...))
     end
 end
 
 # Float-part scalar rules (matching `src/rules/float_parts.jl`)
 for f in (nextfloat, prevfloat)
-    @eval @inline function jvp_batch(::Val{B}, ::typeof($f),
+    @eval @inline function forward_rule(::Val{B}, ::typeof($f),
             xs::Tuple{AbstractFloat,Vararg{Integer}}, dxs::Tuple) where {B}
         return ($f(xs...), _btz(Val(B), dxs[1], xs[1]))
     end
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(significand), xs::Tuple{AbstractFloat}, dxs::Tuple) where {B}
     a, b = _significand_scales(xs[1])
     d = _btz(Val(B), dxs[1], xs[1])
     return (significand(xs[1]),
         TangentBatch(ntuple(i -> @inbounds(d.vals[i]) * a * b, Val(B))))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(frexp), xs::Tuple{AbstractFloat}, dxs::Tuple) where {B}
     a, b = _significand_scales(xs[1])
     y = frexp(xs[1])
     d = _btz(Val(B), dxs[1], xs[1])
     return (y, TangentBatch(ntuple(i -> (@inbounds(d.vals[i]) * a * b / 2, y[2]), Val(B))))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(modf), xs::Tuple{AbstractFloat}, dxs::Tuple) where {B}
     y = modf(xs[1])
     d = _btz(Val(B), dxs[1], xs[1])

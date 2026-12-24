@@ -497,8 +497,8 @@ function _reverse_general!(s::_RevStmt, call::CallParts)
                 _restore_rule_arrays!(ctx, s.b, s.block, s.am, s.idx, args)
         elseif kind === :enzyme
             _reverse_enzyme!(s, call, tape, d)
-        elseif kind === :gpu
-            _reverse_gpu!(s, call, tape, d)
+        elseif kind === :rule
+            _reverse_rule!(s, call, tape, d)
         end
     elseif fn.f !== nothing &&
            (_raw(d) !== nothing || _among(fn.f, _MUTATING_PRIMITIVES))
@@ -552,6 +552,15 @@ function _reverse_child!(
     end
     return nothing
 end
+# The cotangent of a result that holds both numbers and memory, whose shadow is `sh`
+function _mixed_seed!(s::_RevStmt, sh::Operand)::Operand
+    R = TypeRef(widen_type(s.typ.type))
+    C, F = TypeRef(cotangent_type(R.type)), TypeRef(_mixed_fshadow_type(R))
+    dy = _raw(s.dy) === nothing ?
+         Operand(_materialize_zero_val!(s.b, s.block, R, C)) : s.dy
+    return Operand(emit!(s, Expr(:call, MixedCotangent, _raw(dy), _raw(sh)),
+        TypeRef(MixedCotangent{C.type,F.type})))
+end
 # The cotangent of the result, as the reverse of the function called expects it
 function _child_seed!(s::_RevStmt, act::ActivityKind, R::TypeRef, layout::TapeLayout,
         tape::SSAValue)::Operand
@@ -569,10 +578,7 @@ function _child_seed!(s::_RevStmt, act::ActivityKind, R::TypeRef, layout::TapeLa
         sh = get_shadow(s, _result(s))
         slot = _return_shadow_slot(layout)
         _raw(sh) === nothing && slot !== nothing && (sh = own_shadow(slot, F))
-        dy = _raw(s.dy) === nothing ?
-             Operand(_materialize_zero_val!(s.b, s.block, R, C)) : s.dy
-        return Operand(emit!(s, Expr(:call, MixedCotangent, _raw(dy), _raw(sh)),
-            TypeRef(MixedCotangent{C.type,F.type})))
+        return _mixed_seed!(s, sh)
     elseif _raw(d) === nothing && act == ACT_DUPLICATED
         return own_shadow(
             _return_shadow_slot(layout), TypeRef(shadow_type_for_arg(R, act)))
@@ -641,16 +647,60 @@ function _reverse_enzyme!(s::_RevStmt, call::CallParts, tape, d::Operand)
     return nothing
 end
 
-function _reverse_gpu!(s::_RevStmt, call::CallParts, tape, d::Operand)
-    xs, dxs = _argument_tuples!(s, call.args)
-    grads = emit!(s,
-        Expr(:call, gpu_rev, _raw(resolve_val(s, call.callee)), _raw(d), tape, xs, dxs),
-        TypeRef(Tuple))
-    for (k, a) in enumerate(call.args)
-        # The gradients of a broadcast are accumulated in its `_BCShadow`
-        _is_active(s, a) && !(_orig_type(s, a).type <: Base.Broadcast.Broadcasted) ||
-            continue
-        accum_adj!(s, a, Operand(emit_getfield!(s, Operand(grads), k, TypeRef(Any))))
+function _reverse_rule!(s::_RevStmt, call::CallParts, tape, d::Operand)
+    fn, args = call.fn, call.args
+    if _raw(d) === nothing
+        # Nothing to propagate, unless the reverse undoes a write
+        types = _call_types(s, args)
+        _has_augmented_rule(fn, types) || return nothing
+        s.act == ACT_ACTIVE && (d = Operand(_materialize_zero_val!(
+            s.b, s.block, s.typ, TypeRef(cotangent_type(s.typ.type)))))
+    end
+    if !_has_reverse_method(fn, _call_types(s, args))
+        xs, _, _ = _rule_arguments!(s, args)
+        _run!(
+            s, Expr(
+                :call, _throw_no_gpu_rule, _raw(resolve_val(s, call.callee)), _raw(xs)))
+        return nothing
+    end
+    if s.act == ACT_MIXED
+        sh = get_shadow(s, _result(s))
+        _raw(sh) === nothing || (d = _mixed_seed!(s, sh))
+    end
+    config = _rule_config(s, call)
+    xs, dxs, refs = _rule_arguments!(s, args)
+    tape_type = _builder_val_type(s, Operand(tape))
+    inferred = TypeRef(infer_return_type(FuncRef(reverse_rule),
+        Tuple{_constant_type(config).type,Core.Typeof(fn.f),
+            _builder_val_type(s, d).type,tape_type.type,
+            _builder_val_type(s, xs).type,_builder_val_type(s, dxs).type}, s.ctx.world))
+    grads = Operand(emit!(s,
+        Expr(:call, reverse_rule, _raw(config),
+            _raw(resolve_val(s, call.callee)), _raw(d), tape,
+            _raw(xs), _raw(dxs)),
+        inferred.type isa DataType && isconcretetype(inferred.type) ? inferred :
+        TypeRef(Tuple)))
+    for (k, a) in enumerate(args)
+        G = TypeRef(_tuple_element_type(inferred, k))
+        if _is_active(s, a)
+            # The gradients of a broadcast are accumulated in its `_BCShadow`
+            (G.type === Nothing || _orig_type(s, a).type <: Base.Broadcast.Broadcasted) &&
+                continue
+            C = _cotangent_type(s, a)
+            g = emit_getfield!(s, grads, k, G)
+            # The rule gives a value of the type of the argument
+            _has_inactive_parts(_orig_type(s, a)) &&
+                (g = emit!(
+                    s, Expr(:call, GlobalRef(IRDiff, :_to_cotangent), C.type, g), C))
+            accum_adj!(s, a, Operand(g))
+        elseif _raw(refs[k]) !== nothing
+            ret = emit_getfield!(s, grads, k, G)
+            g = emit!(s,
+                Expr(:call, GlobalRef(IRDiff, :_mixed_enzyme_cotangent),
+                    _orig_type(s, a).type, _raw(refs[k]), ret),
+                _cotangent_type(s, a))
+            accum_adj!(s, a, Operand(g))
+        end
     end
     return nothing
 end

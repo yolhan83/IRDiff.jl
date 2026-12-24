@@ -18,7 +18,8 @@ A package that already has rules for Enzyme or Zygote works with IRDiff without 
 For each call, IRDiff takes the first of these that exists:
 
 1. **Inactive**: the function is marked with `EnzymeRules.inactive`, or has no derivative (`println`, `string`...).
-2. **The rules of IRDiff** for numbers, arrays, broadcasts and linear algebra. They cannot be replaced.
+2. **The rules of IRDiff** for numbers, arrays, broadcasts and linear algebra. They cannot be replaced. Those for the
+   functions of a package (OhMyThreads) give way to a rule named with [`@import_chainrule`](@ref).
 3. **An `rrule` or `frule` named with [`@import_chainrule`](@ref).**
 4. **`EnzymeRules`**: `augmented_primal` and `reverse`, or `forward`.
 5. **`ChainRulesCore`**: `rrule` or `frule`.

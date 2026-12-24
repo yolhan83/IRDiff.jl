@@ -592,8 +592,8 @@ function _augment_general!(s::_FwdStmt, call::CallParts)
         _augment_enzyme!(s, call)
     elseif kind === :chainrule
         _augment_chainrule!(s, call, types)
-    elseif kind === :gpu
-        _augment_gpu!(s, call, types)
+    elseif kind === :rule
+        _augment_rule!(s, call, types)
     elseif kind === :recurse && fn.f !== nothing &&
            !(fn.f isa Core.Builtin || fn.f isa Core.IntrinsicFunction) &&
            (s.act != ACT_CONST || mutates) && !_is_alloc_fn(fn)
@@ -656,7 +656,8 @@ function _augment_enzyme!(s::_FwdStmt, call::CallParts)
         inferred.type isa DataType && isconcretetype(inferred.type) ? inferred :
         TypeRef(Any))
     _set_value!(s, emit_getfield!(s, Operand(res), 1, s.typ))
-    _record_rule_tape!(s, res, 3, TypeRef(_tuple_element_type(inferred, 3)), :enzyme_tape)
+    _record_rule_tape!(
+        s, res, 3, TypeRef(_tuple_element_type(inferred, 3)), :single_use_tape)
     if s.act == ACT_DUPLICATED
         T = TypeRef(shadow_type_for_arg(s.typ, s.act))
         given = emit_getfield!(
@@ -698,46 +699,59 @@ function _augment_chainrule!(s::_FwdStmt, call::CallParts, types::TypeRef)
     return nothing
 end
 
-# They return their first argument
-const _GPU_MUTATING = (Base.Broadcast.materialize!, LinearAlgebra.mul!, Base.copyto!,
-    Base.fill!, Base.setindex!)
-function _augment_gpu!(s::_FwdStmt, call::CallParts, types::TypeRef)
-    ctx, fn, args = s.ctx, call.fn, call.args
-    fargs = _resolve_all(s, args)
-    function tape_type(f, tt)
-        TypeRef(_tuple_element_type(
-            TypeRef(infer_return_type(FuncRef(f), tt.type, ctx.world)), 2))
-    end
+# By a rule of IRDiff (`rules/rule_system.jl`)
+function _augment_rule!(s::_FwdStmt, call::CallParts, types::TypeRef)
+    ctx, fn = s.ctx, call.fn
+    config = _rule_config(s, call)
+    isempty(_declared_writes(
+        fn, _similar_call(fn, types), ctx.config, ctx.world).mutated) ||
+        (s.b.has_overwrites = true)
+    _has_augmented_rule(fn, types) && return _augment_by_rule!(s, call, config)
+    f, args = resolve_val(s, call.callee), _resolve_all(s, call.args)
     if fn.f === Base.Broadcast.materialize && _needs_tbr_push(s) &&
        _reduced_broadcast(s.source, s.idx, types, s.typ)
         slot, et = _ensure_tbr_slot!(ctx, s.b, s.idx, s.typ)
         stack = emit_get_stack!(s, slot, et)
         T = TypeRef(Nothing)
-        rule_call = Expr(:call, _buffered_broadcast, stack, _raw(fargs[1]))
-    elseif fn.f === Base.Broadcast.materialize! && length(args) == 2
-        save = _is_overwrite(s)
-        T = tape_type(_gpu_materialize_inplace_fwd_checked!,
-            TypeRef(Tuple{Val{save},_params(types.type)...}))
-        rule_call = Expr(
-            :call, _gpu_materialize_inplace_fwd_checked!, Val(save), _raws(fargs)...)
+        rule_call = Expr(:call, _buffered_broadcast, stack, _raw(args[1]))
     else
-        T = tape_type(gpu_fwd, TypeRef(Tuple{Core.Typeof(fn.f),_params(types.type)...}))
-        rule_call = Expr(
-            :call, gpu_fwd, _raw(resolve_val(s, call.callee)), _raws(fargs)...)
+        inferred = TypeRef(infer_return_type(FuncRef(_call_and_keep),
+            Tuple{_constant_type(config).type,Core.Typeof(fn.f),_params(types.type)...}, ctx.world))
+        T = TypeRef(_tuple_element_type(inferred, 2))
+        rule_call = Expr(:call, _call_and_keep, _raw(config), _raw(f), _raws(args)...)
     end
     res = emit!(s, rule_call, TypeRef(Tuple{s.typ.type,T.type}))
     val = emit_getfield!(s, Operand(res), 1, s.typ)
     _set_value!(s, val)
     _record_rule_tape!(s, res, 2, T, :rule_tape)
-    if _among(fn.f, _GPU_MUTATING)
-        s.b.has_overwrites = true
-        sh = isempty(args) ? Operand(nothing) : get_shadow(s, args[1])
-        if _raw(sh) !== nothing
-            _set_shadow!(s, sh)
-            _record_shadow!(s, sh, TypeRef(shadow_type_for_arg(s.typ, ACT_DUPLICATED)))
-        end
-    elseif s.act == ACT_DUPLICATED
-        _new_result_shadow!(s, val)
+    _has_shadow(s.act) && _new_result_shadow!(s, val)
+    return nothing
+end
+# The rule makes the call, and the shadow of its result. What it records serves one reverse pass: it may undo a write
+function _augment_by_rule!(s::_FwdStmt, call::CallParts, config::Operand)
+    fn = call.fn
+    xs, dxs, _ = _rule_arguments!(s, call.args)
+    tt = TypeRef(Tuple{_constant_type(config).type,Core.Typeof(fn.f),
+        _builder_val_type(s, xs).type,_builder_val_type(s, dxs).type})
+    inferred = TypeRef(infer_return_type(FuncRef(augmented_rule), tt.type, s.ctx.world))
+    D, K = TypeRef(_tuple_element_type(inferred, 2)),
+    TypeRef(_tuple_element_type(inferred, 3))
+    res = emit!(s,
+        Expr(:call, augmented_rule, _raw(config),
+            _raw(resolve_val(s, call.callee)), _raw(xs),
+            _raw(dxs)),
+        TypeRef(Tuple{s.typ.type,D.type,K.type}))
+    _set_value!(s, emit_getfield!(s, Operand(res), 1, s.typ))
+    _record_rule_tape!(s, res, 3, K, :single_use_tape)
+    # The result may be an argument, which the program modifies: its shadow is needed even if nothing reads the result
+    if D.type !== Nothing && s.act != ACT_CONST && s.act != ACT_ACTIVE
+        T = TypeRef(shadow_type_for_arg(s.typ, s.act))
+        # The type of the result is known better than that of the rule, which receives the types of its arguments as values
+        (T.type === s.typ.type || s.act == ACT_MIXED) && D.type === Any && (D = T)
+        sh = Operand(emit_getfield!(s, Operand(res), 2, D))
+        s.act == ACT_MIXED || (sh = _partial_shadow!(s, sh, s.typ))
+        _set_shadow!(s, sh)
+        _record_shadow!(s, sh, T)
     end
     return nothing
 end

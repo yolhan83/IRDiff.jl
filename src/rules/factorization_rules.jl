@@ -68,24 +68,19 @@ function _lu_cotangent(F::_RealLU, D::AbstractMatrix)
     return G[invperm(F.p), :]
 end
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_lu)}, ::Type,
-        A::EnzymeCore.Annotation{<:_RealMat})
-    F = _lu(A.val)
-    dF = typeof(F)(zero(F.factors), copy(F.ipiv), F.info)
-    return _ER.AugmentedReturn(F, dF, (F, dF))
+function keep(::ReverseConfig, ::typeof(_lu), F, ::Tuple{_RealMat})
+    return F
 end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_lu)}, ::Type, (F, dF),
-        A::EnzymeCore.Annotation{<:_RealMat})
-    if A isa EnzymeCore.Duplicated
-        A.dval .+= _lu_cotangent(F, dF.factors)
+function reverse_rule(
+        ::ReverseConfig, ::typeof(_lu), dF, F, ::Tuple{_RealMat}, (∂A,)::Tuple)
+    if ∂A !== nothing
+        ∂A .+= _lu_cotangent(F, dF.factors)
     end
-    fill!(dF.factors, zero(eltype(dF.factors)))
     return (nothing,)
 end
-@inline jvp(::typeof(_lu), xs::Tuple{_RealMat}, dxs::Tuple) = jvp(lu, xs, dxs)
-@inline jvp_batch(b::Val, ::typeof(_lu), xs::Tuple{_RealMat}, dxs::Tuple) = jvp_batch(
+@inline forward_rule(::typeof(_lu), xs::Tuple{_RealMat}, dxs::Tuple) = forward_rule(
+    lu, xs, dxs)
+@inline forward_rule(b::Val, ::typeof(_lu), xs::Tuple{_RealMat}, dxs::Tuple) = forward_rule(
     b, lu, xs, dxs)
 
 # `cholesky` of a real dense matrix, which only reads its upper triangle (`uplo = 'U'`): the calls are replaced by this
@@ -118,28 +113,22 @@ function _cholesky_cotangent(F::_RealCholesky, dfactors::AbstractMatrix)
     return (S .+ S') ./ 2
 end
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_cholesky)}, ::Type,
-        A::EnzymeCore.Annotation{<:_RealMat})
-    F = _cholesky(A.val)
-    dF = typeof(F)(zero(F.factors), F.uplo, F.info)
-    return _ER.AugmentedReturn(F, dF, (F, dF))
+function keep(::ReverseConfig, ::typeof(_cholesky), F, ::Tuple{_RealMat})
+    return F
 end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_cholesky)}, ::Type, (F, dF),
-        A::EnzymeCore.Annotation{<:_RealMat})
-    if A isa EnzymeCore.Duplicated
-        A.dval .+= _cholesky_cotangent(F, dF.factors)
-        A.dval .+= _unused_triangle(F, dF.factors)
+function reverse_rule(
+        ::ReverseConfig, ::typeof(_cholesky), dF, F, ::Tuple{_RealMat}, (∂A,)::Tuple)
+    if ∂A !== nothing
+        ∂A .+= _cholesky_cotangent(F, dF.factors)
+        ∂A .+= _unused_triangle(F, dF.factors)
     end
-    fill!(dF.factors, zero(eltype(dF.factors)))
     return (nothing,)
 end
-@inline function jvp(::typeof(_cholesky), xs::Tuple{StridedMatrix}, dxs::Tuple)
+@inline function forward_rule(::typeof(_cholesky), xs::Tuple{StridedMatrix}, dxs::Tuple)
     F = _cholesky(xs[1])
     return (F, _cholesky_tangent_with_copy(F, dxs[1]))
 end
-@inline function jvp_batch(::Val{B}, ::typeof(_cholesky), xs::Tuple{StridedMatrix},
+@inline function forward_rule(::Val{B}, ::typeof(_cholesky), xs::Tuple{StridedMatrix},
         dxs::Tuple) where {B}
     F = _cholesky(xs[1])
     dA = dxs[1]
@@ -178,188 +167,155 @@ dL::Transpose{<:Any,<:LinearAlgebra.AbstractTriangular}, G::AbstractMatrix) = ac
 @inline _solve!(F, B) = ldiv!(F, B)
 @inline _rsolve(B, U) = B / U
 @inline _rsolve!(B, U) = rdiv!(B, U)
+modifies(::typeof(_solve!)) = (2,)
+modifies(::typeof(_rsolve!)) = (1,)
 
 # Keep a private copy of the inverse since callers can overwrite the result.
 _dense_inv(A::_RealMat) = inv(A)
-function _ER.augmented_primal(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dense_inv)},
-        ::Type, A::EnzymeCore.Annotation{<:_RealMat})
-    Y = _dense_inv(A.val)
-    dY = zero(Y)
-    return _ER.AugmentedReturn(Y, dY, (copy(Y), dY))
+function keep(::ReverseConfig, ::typeof(_dense_inv), Y, ::Tuple{_RealMat})
+    return copy(Y)
 end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dense_inv)},
-        ::Type, (Y, dY), A::EnzymeCore.Annotation{<:_RealMat})
-    if A isa EnzymeCore.Duplicated
-        A.dval .-= Y' * dY * Y'
+function reverse_rule(
+        ::ReverseConfig, ::typeof(_dense_inv), dY, Y, ::Tuple{_RealMat}, (∂A,)::Tuple)
+    if ∂A !== nothing
+        ∂A .-= Y' * dY * Y'
     end
-    fill!(dY, zero(eltype(dY)))
     return (nothing,)
 end
-@inline jvp(::typeof(_dense_inv), xs::Tuple{_RealMat}, dxs::Tuple) = jvp(inv, xs, dxs)
-@inline jvp_batch(b::Val, ::typeof(_dense_inv), xs::Tuple{_RealMat}, dxs::Tuple) = jvp_batch(
+@inline forward_rule(::typeof(_dense_inv), xs::Tuple{_RealMat}, dxs::Tuple) = forward_rule(
+    inv, xs, dxs)
+@inline forward_rule(b::Val, ::typeof(_dense_inv), xs::Tuple{_RealMat}, dxs::Tuple) = forward_rule(
     b, inv, xs, dxs)
 
 const _RealSymmetricMatrix = Union{Symmetric{<:AbstractFloat,<:StridedMatrix},
     Hermitian{<:AbstractFloat,<:StridedMatrix}}
 _logdet(A) = logdet(A)
-function _ER.augmented_primal(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_logdet)}, ::Type,
-        A::EnzymeCore.Annotation{<:Union{_RealMat,_RealSymmetricMatrix}})
-    return _ER.AugmentedReturn(logdet(A.val), nothing, Matrix(A.val))
+function keep(::ReverseConfig, ::typeof(_logdet), _,
+        (A,)::Tuple{Union{_RealMat,_RealSymmetricMatrix}})
+    return Matrix(A)
 end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_logdet)}, dy, Av,
-        A::EnzymeCore.Annotation{<:Union{_RealMat,_RealSymmetricMatrix}})
-    A isa EnzymeCore.Duplicated && accumulate_natural!(A.dval, dy.val * inv(Av)')
+function reverse_rule(::ReverseConfig, ::typeof(_logdet), dy, Av,
+        ::Tuple{Union{_RealMat,_RealSymmetricMatrix}}, (∂A,)::Tuple)
+    ∂A !== nothing && accumulate_natural!(∂A, dy * inv(Av)')
     return (nothing,)
 end
-@inline jvp(::typeof(_logdet), xs::Tuple{AbstractMatrix}, dxs::Tuple) = jvp(logdet, xs, dxs)
+@inline forward_rule(::typeof(_logdet), xs::Tuple{AbstractMatrix}, dxs::Tuple) = forward_rule(
+    logdet, xs, dxs)
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_solve)}, ::Type,
-        F::EnzymeCore.Annotation{<:_RealFactorization}, B::EnzymeCore.Annotation{<:_RealVecOrMat})
-    X = F.val \ B.val
-    dX = make_shadow(X)
-    return _ER.AugmentedReturn(X, dX, (_copy_factorization(F.val), copy(X), dX))
+function keep(::ReverseConfig, ::typeof(_solve), X,
+        (F, _)::Tuple{_RealFactorization,_RealVecOrMat})
+    return (_copy_factorization(F), copy(X))
 end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_solve)}, ::Type, (Fv, X, dX),
-        F::EnzymeCore.Annotation{<:_RealFactorization}, B::EnzymeCore.Annotation{<:_RealVecOrMat})
+function reverse_rule(::ReverseConfig, ::typeof(_solve), dX, (Fv, X),
+        ::Tuple{_RealFactorization,_RealVecOrMat}, (∂F, ∂B)::Tuple)
     dB = Fv' \ dX
-    F isa EnzymeCore.Duplicated && _solve_factors_rev!(F.dval, Fv, dB, X)
-    B isa EnzymeCore.Duplicated && (B.dval .+= dB)
-    fill!(dX, zero(eltype(dX)))
+    ∂F !== nothing && _solve_factors_rev!(∂F, Fv, dB, X)
+    ∂B !== nothing && (∂B .+= dB)
     return (nothing, nothing)
 end
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_solve!)}, ::Type,
-        F::EnzymeCore.Annotation{<:_RealFactorization}, B::EnzymeCore.Annotation{<:_RealVecOrMat})
-    old = copy(B.val)
-    ldiv!(F.val, B.val)
-    dB = B isa EnzymeCore.Duplicated ? B.dval : nothing
-    return _ER.AugmentedReturn(B.val, dB, (_copy_factorization(F.val), copy(B.val), old))
+function augmented_rule(::ReverseConfig, ::typeof(_solve!),
+        (F, B)::Tuple{_RealFactorization,_RealVecOrMat}, (_, ∂B)::Tuple)
+    old = copy(B)
+    ldiv!(F, B)
+    return (B, ∂B, (_copy_factorization(F), copy(B), old))
 end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_solve!)}, ::Type, (Fv, X, old),
-        F::EnzymeCore.Annotation{<:_RealFactorization}, B::EnzymeCore.Annotation{<:_RealVecOrMat})
-    if B isa EnzymeCore.Duplicated
-        dB = Fv' \ B.dval
-        F isa EnzymeCore.Duplicated && _solve_factors_rev!(F.dval, Fv, dB, X)
-        copyto!(B.dval, dB)
+function reverse_rule(::ReverseConfig, ::typeof(_solve!), _, (Fv, X, old),
+        (_, B)::Tuple{_RealFactorization,_RealVecOrMat}, (∂F, ∂B)::Tuple)
+    if ∂B !== nothing
+        dB = Fv' \ ∂B
+        ∂F !== nothing && _solve_factors_rev!(∂F, Fv, dB, X)
+        copyto!(∂B, dB)
     end
-    copyto!(B.val, old)
+    copyto!(B, old)
     return (nothing, nothing)
 end
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_solve)}, ::Type,
-        F::EnzymeCore.Annotation{<:_RealAdjTransFact}, B::EnzymeCore.Annotation{<:_RealVecOrMat})
-    X = F.val \ B.val
-    dX = make_shadow(X)
-    return _ER.AugmentedReturn(X, dX, (_copy_factorization(F.val), copy(X), dX))
+function keep(::ReverseConfig, ::typeof(_solve), X,
+        (F, _)::Tuple{_RealAdjTransFact,_RealVecOrMat})
+    return (_copy_factorization(F), copy(X))
 end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_solve)}, ::Type, (Fv, X, dX),
-        F::EnzymeCore.Annotation{<:_RealAdjTransFact}, B::EnzymeCore.Annotation{<:_RealVecOrMat})
+function reverse_rule(::ReverseConfig, ::typeof(_solve), dX, (Fv, X),
+        ::Tuple{_RealAdjTransFact,_RealVecOrMat}, (∂F, ∂B)::Tuple)
     F0 = parent(Fv)
     dB = F0 \ dX
-    F isa EnzymeCore.Duplicated && _solve_factors_rev!(parent(F.dval), F0, X, dB)
-    B isa EnzymeCore.Duplicated && (B.dval .+= dB)
-    fill!(dX, zero(eltype(dX)))
+    ∂F !== nothing && _solve_factors_rev!(parent(∂F), F0, X, dB)
+    ∂B !== nothing && (∂B .+= dB)
     return (nothing, nothing)
 end
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_solve!)}, ::Type,
-        F::EnzymeCore.Annotation{<:_RealAdjTransFact}, B::EnzymeCore.Annotation{<:_RealVecOrMat})
-    old = copy(B.val)
-    ldiv!(F.val, B.val)
-    dB = B isa EnzymeCore.Duplicated ? B.dval : nothing
-    return _ER.AugmentedReturn(B.val, dB, (_copy_factorization(F.val), copy(B.val), old))
+function augmented_rule(::ReverseConfig, ::typeof(_solve!),
+        (F, B)::Tuple{_RealAdjTransFact,_RealVecOrMat}, (_, ∂B)::Tuple)
+    old = copy(B)
+    ldiv!(F, B)
+    return (B, ∂B, (_copy_factorization(F), copy(B), old))
 end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_solve!)}, ::Type, (Fv, X, old),
-        F::EnzymeCore.Annotation{<:_RealAdjTransFact}, B::EnzymeCore.Annotation{<:_RealVecOrMat})
-    if B isa EnzymeCore.Duplicated
+function reverse_rule(::ReverseConfig, ::typeof(_solve!), _, (Fv, X, old),
+        (_, B)::Tuple{_RealAdjTransFact,_RealVecOrMat}, (∂F, ∂B)::Tuple)
+    if ∂B !== nothing
         F0 = parent(Fv)
-        dB = F0 \ B.dval
-        F isa EnzymeCore.Duplicated && _solve_factors_rev!(parent(F.dval), F0, X, dB)
-        copyto!(B.dval, dB)
+        dB = F0 \ ∂B
+        ∂F !== nothing && _solve_factors_rev!(parent(∂F), F0, X, dB)
+        copyto!(∂B, dB)
     end
-    copyto!(B.val, old)
+    copyto!(B, old)
     return (nothing, nothing)
 end
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_solve)}, ::Type,
-        L::EnzymeCore.Annotation{<:_RealTriMat}, B::EnzymeCore.Annotation{<:_RealVecOrMat})
-    X = L.val \ B.val
-    dX = make_shadow(X)
-    return _ER.AugmentedReturn(X, dX, (_copy_tri(L.val), copy(X), dX))
+function keep(
+        ::ReverseConfig, ::typeof(_solve), X, (L, _)::Tuple{_RealTriMat,_RealVecOrMat})
+    return (_copy_tri(L), copy(X))
 end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_solve)}, ::Type, (Lv, X, dX),
-        L::EnzymeCore.Annotation{<:_RealTriMat}, B::EnzymeCore.Annotation{<:_RealVecOrMat})
+function reverse_rule(::ReverseConfig, ::typeof(_solve), dX, (Lv, X),
+        ::Tuple{_RealTriMat,_RealVecOrMat}, (∂L, ∂B)::Tuple)
     dB = Lv' \ dX
-    L isa EnzymeCore.Duplicated && _accumulate_tri_cotangent!(L.dval, -(dB * X'))
-    B isa EnzymeCore.Duplicated && (B.dval .+= dB)
-    fill!(dX, zero(eltype(dX)))
+    ∂L !== nothing && _accumulate_tri_cotangent!(∂L, -(dB * X'))
+    ∂B !== nothing && (∂B .+= dB)
     return (nothing, nothing)
 end
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_solve!)}, ::Type,
-        L::EnzymeCore.Annotation{<:_RealTriMat}, B::EnzymeCore.Annotation{<:_RealVecOrMat})
-    old = copy(B.val)
-    ldiv!(L.val, B.val)
-    dB = B isa EnzymeCore.Duplicated ? B.dval : nothing
-    return _ER.AugmentedReturn(B.val, dB, (_copy_tri(L.val), copy(B.val), old))
+function augmented_rule(::ReverseConfig, ::typeof(_solve!),
+        (L, B)::Tuple{_RealTriMat,_RealVecOrMat}, (_, ∂B)::Tuple)
+    old = copy(B)
+    ldiv!(L, B)
+    return (B, ∂B, (_copy_tri(L), copy(B), old))
 end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_solve!)}, ::Type, (Lv, X, old),
-        L::EnzymeCore.Annotation{<:_RealTriMat}, B::EnzymeCore.Annotation{<:_RealVecOrMat})
-    if B isa EnzymeCore.Duplicated
-        dB = Lv' \ B.dval
-        L isa EnzymeCore.Duplicated && _accumulate_tri_cotangent!(L.dval, -(dB * X'))
-        copyto!(B.dval, dB)
+function reverse_rule(::ReverseConfig, ::typeof(_solve!), _, (Lv, X, old),
+        (_, B)::Tuple{_RealTriMat,_RealVecOrMat}, (∂L, ∂B)::Tuple)
+    if ∂B !== nothing
+        dB = Lv' \ ∂B
+        ∂L !== nothing && _accumulate_tri_cotangent!(∂L, -(dB * X'))
+        copyto!(∂B, dB)
     end
-    copyto!(B.val, old)
+    copyto!(B, old)
     return (nothing, nothing)
 end
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_rsolve)}, ::Type,
-        B::EnzymeCore.Annotation{<:_RealMat}, U::EnzymeCore.Annotation{<:_RealTriMat})
-    X = B.val / U.val
-    dX = make_shadow(X)
-    return _ER.AugmentedReturn(X, dX, (_copy_tri(U.val), copy(X), dX))
+function keep(::ReverseConfig, ::typeof(_rsolve), X, (_, U)::Tuple{_RealMat,_RealTriMat})
+    return (_copy_tri(U), copy(X))
 end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_rsolve)}, ::Type, (Uv, X, dX),
-        B::EnzymeCore.Annotation{<:_RealMat}, U::EnzymeCore.Annotation{<:_RealTriMat})
+function reverse_rule(::ReverseConfig, ::typeof(_rsolve), dX, (Uv, X),
+        ::Tuple{_RealMat,_RealTriMat}, (∂B, ∂U)::Tuple)
     dB = dX / Uv'
-    U isa EnzymeCore.Duplicated && _accumulate_tri_cotangent!(U.dval, -(X' * dB))
-    B isa EnzymeCore.Duplicated && (B.dval .+= dB)
-    fill!(dX, zero(eltype(dX)))
+    ∂U !== nothing && _accumulate_tri_cotangent!(∂U, -(X' * dB))
+    ∂B !== nothing && (∂B .+= dB)
     return (nothing, nothing)
 end
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_rsolve!)}, ::Type,
-        B::EnzymeCore.Annotation{<:_RealMat}, U::EnzymeCore.Annotation{<:_RealTriMat})
-    old = copy(B.val)
-    rdiv!(B.val, U.val)
-    dB = B isa EnzymeCore.Duplicated ? B.dval : nothing
-    return _ER.AugmentedReturn(B.val, dB, (_copy_tri(U.val), copy(B.val), old))
+function augmented_rule(::ReverseConfig, ::typeof(_rsolve!),
+        (B, U)::Tuple{_RealMat,_RealTriMat}, (∂B, _)::Tuple)
+    old = copy(B)
+    rdiv!(B, U)
+    return (B, ∂B, (_copy_tri(U), copy(B), old))
 end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_rsolve!)}, ::Type, (Uv, X, old),
-        B::EnzymeCore.Annotation{<:_RealMat}, U::EnzymeCore.Annotation{<:_RealTriMat})
-    if B isa EnzymeCore.Duplicated
-        dB = B.dval / Uv'
-        U isa EnzymeCore.Duplicated && _accumulate_tri_cotangent!(U.dval, -(X' * dB))
-        copyto!(B.dval, dB)
+function reverse_rule(::ReverseConfig, ::typeof(_rsolve!), _, (Uv, X, old),
+        (B, _)::Tuple{_RealMat,_RealTriMat}, (∂B, ∂U)::Tuple)
+    if ∂B !== nothing
+        dB = ∂B / Uv'
+        ∂U !== nothing && _accumulate_tri_cotangent!(∂U, -(X' * dB))
+        copyto!(∂B, dB)
     end
-    copyto!(B.val, old)
+    copyto!(B, old)
     return (nothing, nothing)
 end
 
@@ -424,21 +380,21 @@ L::Transpose{<:Any,<:LinearAlgebra.AbstractTriangular}, dL::AbstractMatrix) = tr
     return z
 end
 
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(*), xs::Tuple{_UnitTri,Union{_Arr,Number}}, dxs::Tuple)
     A, B = xs
     dA = dxs[1] === nothing ? nothing : _tri_tangent_mat(A, dxs[1])
     y = A * B
     return (y, _tri_wrap_tangent(y, _tadd(_linop(*, dA, B), _linop(*, A, dxs[2]))))
 end
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(*), xs::Tuple{Union{_Arr,Number},_UnitTri}, dxs::Tuple)
     A, B = xs
     dB = dxs[2] === nothing ? nothing : _tri_tangent_mat(B, dxs[2])
     y = A * B
     return (y, _tri_wrap_tangent(y, _tadd(_linop(*, dxs[1], B), _linop(*, A, dB))))
 end
-@inline function jvp(::typeof(*), xs::Tuple{_UnitTri,_UnitTri}, dxs::Tuple)
+@inline function forward_rule(::typeof(*), xs::Tuple{_UnitTri,_UnitTri}, dxs::Tuple)
     A, B = xs
     dA = dxs[1] === nothing ? nothing : _tri_tangent_mat(A, dxs[1])
     dB = dxs[2] === nothing ? nothing : _tri_tangent_mat(B, dxs[2])
@@ -446,14 +402,14 @@ end
     return (y, _tri_wrap_tangent(y, _tadd(_linop(*, dA, B), _linop(*, A, dB))))
 end
 
-@inline function jvp(::typeof(\), xs::Tuple{_UnitTri,AbstractVecOrMat}, dxs::Tuple)
+@inline function forward_rule(::typeof(\), xs::Tuple{_UnitTri,AbstractVecOrMat}, dxs::Tuple)
     L, B = xs
     X = L \ B
     dL = dxs[1] === nothing ? nothing : _tri_tangent_mat(L, dxs[1])
     rhs = _tadd(dxs[2], _tneg(_linop(*, dL, X)))
     return (X, rhs === nothing ? nothing : _tri_wrap_tangent(X, L \ rhs))
 end
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(/), xs::Tuple{AbstractMatrix{<:Number},_TriMat}, dxs::Tuple)
     B, U = xs
     Y = B / U
@@ -462,7 +418,7 @@ end
     return (Y, rhs === nothing ? nothing : _tri_wrap_tangent(Y, rhs / U))
 end
 
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(LinearAlgebra.ldiv!), xs::Tuple{_TriMat,AbstractVecOrMat}, dxs::Tuple)
     L, B = xs
     dL, dB = dxs
@@ -476,7 +432,7 @@ end
     ldiv!(L, dB)
     return (B, dB)
 end
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(LinearAlgebra.rdiv!), xs::Tuple{AbstractMatrix,_TriMat}, dxs::Tuple)
     B, U = xs
     dB, dU = dxs
@@ -490,7 +446,7 @@ end
     rdiv!(dB, U)
     return (B, dB)
 end
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(LinearAlgebra.lmul!), xs::Tuple{_TriMat,AbstractVecOrMat}, dxs::Tuple)
     L, B = xs
     dL, dB = dxs
@@ -505,7 +461,7 @@ end
     dL_term === nothing || (dB .+= dL_term)
     return (B, dB)
 end
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(LinearAlgebra.rmul!), xs::Tuple{AbstractMatrix,_TriMat}, dxs::Tuple)
     B, U = xs
     dB, dU = dxs
@@ -541,14 +497,14 @@ function _factor_tangent_mul(F::_AdjTransCholesky, dF::_AdjTransCholesky, X)
     return conj(dL) * (transpose(L) * X) + conj(L) * (transpose(dL) * X)
 end
 
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(\), xs::Tuple{_AdjTransFact,AbstractVecOrMat}, dxs::Tuple)
     F, B = xs
     X = F \ B
     rhs = _factor_rhs_tangent(F, dxs[1], dxs[2], X)
     return (X, rhs === nothing ? nothing : to_tangent(X, F \ rhs))
 end
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(LinearAlgebra.ldiv!), xs::Tuple{_AdjTransFact,AbstractVecOrMat}, dxs::Tuple)
     F, B = xs
     dF, dB = dxs

@@ -47,6 +47,7 @@ function _finds_own_rule(
         rule = config.forward ? resolve_forward_rule(f, args.type, config, world) :
                resolve_call_rule(f, args, config)
         rule === :enzyme && return true
+        rule === :rule && return !config.forward && !_is_supported_gpu_op(f)
         rule === :chainrule && return config.forward ?
                has_frule(f, args, config; user_only = true) :
                has_chainrule(f, args, config; user_only = true)

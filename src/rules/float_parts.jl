@@ -27,25 +27,16 @@ end
 
 # The value `y`, with the derivative of `x`
 @inline _with_value(y::T, x::T) where {T<:AbstractFloat} = y
-@inline jvp(::typeof(_with_value), xs::Tuple{T,T}, dxs::Tuple) where {T<:AbstractFloat} = (
+@inline forward_rule(::typeof(_with_value), xs::Tuple{T,T}, dxs::Tuple) where {T<:AbstractFloat} = (
     xs[1], _tz(dxs[2], xs[2]))
-@inline function jvp_batch(::Val{B}, ::typeof(_with_value), xs::Tuple{T,T},
+@inline function forward_rule(::Val{B}, ::typeof(_with_value), xs::Tuple{T,T},
         dxs::Tuple) where {B,T<:AbstractFloat}
     return (xs[1], _btz(Val(B), dxs[2], xs[2]))
 end
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_with_value)}, ::Type,
-        y::EnzymeCore.Annotation{<:AbstractFloat}, x::EnzymeCore.Annotation{<:AbstractFloat})
-    # Not `y.val`: forward mode over this pass must find the derivative of `x`
-    return _ER.AugmentedReturn(_with_value(y.val, x.val), nothing, nothing)
+function reverse_rule(config::ReverseConfig, ::typeof(_with_value), dy, _,
+        (y, x)::Tuple{AbstractFloat,AbstractFloat}, ::Tuple)
+    return (by_value(config, 1) ? zero(y) : nothing, _rounded_cotangent(config, 2, x, dy))
 end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_with_value)},
-        dy::EnzymeCore.Active, _, y::EnzymeCore.Annotation{<:AbstractFloat},
-        x::EnzymeCore.Annotation{<:AbstractFloat})
-    return (_zero_if_active(y), _rounded_cotangent(x, dy))
-end
-_zero_if_active(::EnzymeCore.Annotation) = nothing
-_zero_if_active(y::EnzymeCore.Active) = zero(y.val)
 
 function _float_next(f::F, x::AbstractFloat, n...) where {F}
     return _with_value(_next_value(f, x, n...), x)
@@ -158,7 +149,7 @@ function _add_copy!(dst::T, src::T, seen::IdDict{Any,Nothing}) where {T}
     end
     return nothing
 end
-@inline function jvp(::typeof(_add_copy!), xs::Tuple{Any,Any}, dxs::Tuple)
+@inline function forward_rule(::typeof(_add_copy!), xs::Tuple{Any,Any}, dxs::Tuple)
     _add_copy!(xs...)
     dxs[2] === nothing && return (nothing, nothing)
     dxs[1] === nothing && _throw_const_write()
@@ -166,30 +157,29 @@ end
     return (nothing, nothing)
 end
 _clear_copy!(d) = (zero_shadow!(d); nothing)
-@inline function jvp(::typeof(_clear_copy!), xs::Tuple{Any}, dxs::Tuple)
+@inline function forward_rule(::typeof(_clear_copy!), xs::Tuple{Any}, dxs::Tuple)
     _clear_copy!(xs[1])
     dxs[1] === nothing || _clear_copy!(dxs[1])
     return (nothing, nothing)
 end
-@inline jvp(::typeof(_deepcopy), xs::Tuple{Any}, dxs::Tuple) = jvp(deepcopy, xs, dxs)
+@inline forward_rule(::typeof(_deepcopy), xs::Tuple{Any}, dxs::Tuple) = forward_rule(
+    deepcopy, xs, dxs)
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_deepcopy)}, ::Type, x::EnzymeCore.Annotation)
-    y = deepcopy(x.val)
-    dy = x isa EnzymeCore.Duplicated ? make_shadow(y) : nothing
-    return _ER.AugmentedReturn(y, dy, dy)
+# The shadow has the type of the copy, whatever it holds: `_add_copy!` follows both
+function augmented_rule(
+        config::ReverseConfig, ::typeof(_deepcopy), (x,)::Tuple{Any}, (∂x,)::Tuple)
+    y = _deepcopy(x)
+    dy = ∂x === nothing ? nothing : make_shadow(y)
+    return (y, dy, dy)
 end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_deepcopy)}, ::Type, dy,
-        x::EnzymeCore.Annotation)
-    if x isa EnzymeCore.Duplicated
-        _add_copy!(x.dval, dy)
-        _clear_copy!(dy)
+function reverse_rule(
+        config::ReverseConfig, ::typeof(_deepcopy), dy, copied, ::Tuple{Any}, (∂x,)::Tuple)
+    by_value(config, 1) && return (dy,)
+    if ∂x !== nothing
+        _add_copy!(∂x, copied)
+        _clear_copy!(copied)
     end
     return (nothing,)
-end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_deepcopy)},
-        dy::EnzymeCore.Active, _, ::EnzymeCore.Annotation)
-    return (dy.val,)
 end
 
 # Types that the rule of `deepcopy` copies: arrays, mutable objects, numbers
@@ -221,19 +211,19 @@ function _is_float_part(f::FuncRef, types::TypeList)::Bool
             (f.f === ldexp || _FLOAT_PARTS[f.f] === _float_next))
 end
 
-@inline function jvp(f::Union{typeof(nextfloat),typeof(prevfloat)},
+@inline function forward_rule(f::Union{typeof(nextfloat),typeof(prevfloat)},
         xs::Tuple{AbstractFloat,Vararg{Integer}}, dxs::Tuple)
     return (f(xs...), _tz(dxs[1], xs[1]))
 end
-@inline function jvp(::typeof(significand), xs::Tuple{AbstractFloat}, dxs::Tuple)
+@inline function forward_rule(::typeof(significand), xs::Tuple{AbstractFloat}, dxs::Tuple)
     a, b = _significand_scales(xs[1])
     return (significand(xs[1]), _tz(dxs[1], xs[1]) * a * b)
 end
-@inline function jvp(::typeof(frexp), xs::Tuple{AbstractFloat}, dxs::Tuple)
+@inline function forward_rule(::typeof(frexp), xs::Tuple{AbstractFloat}, dxs::Tuple)
     a, b = _significand_scales(xs[1])
     return (frexp(xs[1]), (_tz(dxs[1], xs[1]) * a * b / 2, nothing))
 end
-@inline function jvp(::typeof(modf), xs::Tuple{AbstractFloat}, dxs::Tuple)
+@inline function forward_rule(::typeof(modf), xs::Tuple{AbstractFloat}, dxs::Tuple)
     d = _tz(dxs[1], xs[1])
     return (modf(xs[1]), (d, zero(d)))
 end
@@ -258,43 +248,26 @@ struct _RoundedKw{T} end
 (::_Rounded{T})(x, r) where {T} = T(x, r)
 (::_RoundedKw{T})(kw::NamedTuple, x, r...) where {T} = T(x, r...; kw...)
 
-@inline function jvp(f::_Rounded{T}, xs::Tuple{AbstractFloat,Any}, dxs::Tuple) where {T}
+@inline function forward_rule(
+        f::_Rounded{T}, xs::Tuple{AbstractFloat,Any}, dxs::Tuple) where {T}
     return (f(xs...), convert(T, _tz(dxs[1], xs[1])))
 end
-@inline function jvp(
+@inline function forward_rule(
         f::_RoundedKw{T}, xs::Tuple{NamedTuple,AbstractFloat,Vararg}, dxs::Tuple) where {T}
     return (f(xs...), convert(T, _tz(dxs[2], xs[2])))
 end
 
-function _ER.augmented_primal(::_ER.RevConfig, f::EnzymeCore.Const{<:_Rounded}, ::Type,
-        x::EnzymeCore.Annotation{<:AbstractFloat}, r::EnzymeCore.Annotation)
-    return _ER.AugmentedReturn(f.val(x.val, r.val), nothing, nothing)
+function reverse_rule(config::ReverseConfig, ::_Rounded, dy, _,
+        (x, _)::Tuple{AbstractFloat,Any}, ::Tuple)
+    return (_rounded_cotangent(config, 1, x, dy), nothing)
 end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{<:_Rounded}, dy::EnzymeCore.Active, _,
-        x::EnzymeCore.Annotation{<:AbstractFloat}, r::EnzymeCore.Annotation)
-    return (_rounded_cotangent(x, dy), nothing)
+function reverse_rule(config::ReverseConfig, ::_RoundedKw, dy, _,
+        (_, x, r...)::Tuple{Any,AbstractFloat,Vararg{Any}}, ::Tuple)
+    return (nothing, _rounded_cotangent(config, 2, x, dy), map(_ -> nothing, r)...)
 end
-function _ER.augmented_primal(::_ER.RevConfig, f::EnzymeCore.Const{<:_RoundedKw}, ::Type,
-        kw::EnzymeCore.Annotation, x::EnzymeCore.Annotation{<:AbstractFloat})
-    return _ER.AugmentedReturn(f.val(kw.val, x.val), nothing, nothing)
-end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{<:_RoundedKw}, dy::EnzymeCore.Active, _,
-        kw::EnzymeCore.Annotation, x::EnzymeCore.Annotation{<:AbstractFloat})
-    return (nothing, _rounded_cotangent(x, dy))
-end
-function _ER.augmented_primal(::_ER.RevConfig, f::EnzymeCore.Const{<:_RoundedKw}, ::Type,
-        kw::EnzymeCore.Annotation, x::EnzymeCore.Annotation{<:AbstractFloat}, r::EnzymeCore.Annotation)
-    return _ER.AugmentedReturn(f.val(kw.val, x.val, r.val), nothing, nothing)
-end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{<:_RoundedKw}, dy::EnzymeCore.Active, _,
-        kw::EnzymeCore.Annotation, x::EnzymeCore.Annotation{<:AbstractFloat}, r::EnzymeCore.Annotation)
-    return (nothing, _rounded_cotangent(x, dy), nothing)
-end
-_rounded_cotangent(x::EnzymeCore.Annotation, dy) = nothing
-_rounded_cotangent(::EnzymeCore.Active{T}, dy) where {T} = convert(T, dy.val)
+@inline _rounded_cotangent(config::ReverseConfig, k::Int, x, dy) = by_value(config, k) ?
+                                                                   convert(typeof(x), dy) :
+                                                                   nothing
 
 # For a call `f(args...)` of this kind: the function to call, and the arguments of `f` that it takes
 function _rounding_call(

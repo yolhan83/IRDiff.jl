@@ -53,7 +53,7 @@ function _scan_rule_world(world::UInt)::UInt
             EnzymeCore.EnzymeRules.inactive_noinl,
             EnzymeCore.EnzymeRules.inactive_type, EnzymeCore.EnzymeRules.inactive_kwarg,
             _is_imported_chainrule, _is_ignored_rule,
-            jvp)))
+            augmented_rule, reverse_rule, keep, modifies, behaves_like, forward_rule)))
 end
 # One call per function, whose type is then known. `methods` of one function among several made the compiler of
 # Julia 1.13 crash once a package had added a method to `methods`, as ObjectiveC does

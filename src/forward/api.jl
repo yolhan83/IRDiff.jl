@@ -33,7 +33,7 @@ end
 @inline _context_tangent_batch(::Val{B}, ::EnzymeCore.Const) where {B} = nothing
 
 # Stacks of a reverse pass: the tangents are pushed on and popped from the tangent stacks
-@inline function jvp(::typeof(push_tape!), xs::Tuple{Stack,Any}, dxs::Tuple)
+@inline function forward_rule(::typeof(push_tape!), xs::Tuple{Stack,Any}, dxs::Tuple)
     push_tape!(xs[1], xs[2])
     if dxs[1] === nothing
         dxs[2] === nothing || _throw_const_write()
@@ -42,23 +42,23 @@ end
     end
     return (nothing, nothing)
 end
-@inline jvp(::typeof(_getindex_inbounds), xs::Tuple{AbstractArray,Vararg}, dxs::Tuple) = @inbounds jvp(
+@inline forward_rule(::typeof(_getindex_inbounds), xs::Tuple{AbstractArray,Vararg}, dxs::Tuple) = @inbounds forward_rule(
     getindex, xs, dxs)
 for f in (pop_tape!, peek_tape)
-    @eval @inline function jvp(::typeof($f), xs::Tuple{Stack}, dxs::Tuple)
+    @eval @inline function forward_rule(::typeof($f), xs::Tuple{Stack}, dxs::Tuple)
         x = $f(xs[1])
         return (x, dxs[1] === nothing ? nothing : _component_tangent(x, $f(dxs[1])))
     end
 end
 for f in (:_advance_tape!, :_retreat_tape!)
-    @eval @inline function jvp(::typeof($f), xs::Tuple{Stack,Int}, dxs::Tuple)
+    @eval @inline function forward_rule(::typeof($f), xs::Tuple{Stack,Int}, dxs::Tuple)
         dxs[1] === nothing || $f(dxs[1], xs[2])
         return ($f(xs...), nothing)
     end
 end
-@inline jvp(::typeof(_tape_data), xs::Tuple{Stack}, dxs::Tuple) = (
+@inline forward_rule(::typeof(_tape_data), xs::Tuple{Stack}, dxs::Tuple) = (
     _tape_data(xs[1]), dxs[1] === nothing ? nothing : _tape_data(dxs[1]))
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(_store_entry!), xs::Tuple{Vector,Int,Int,Int,Int,Any}, dxs::Tuple)
     _store_entry!(xs...)
     if dxs[1] === nothing
@@ -68,18 +68,20 @@ end
     end
     return (nothing, nothing)
 end
-@inline function jvp(::typeof(_load_entry), xs::Tuple{Vector,Int,Int,Int}, dxs::Tuple)
+@inline function forward_rule(
+        ::typeof(_load_entry), xs::Tuple{Vector,Int,Int,Int}, dxs::Tuple)
     x = _load_entry(xs...)
     return (x,
         dxs[1] === nothing ? nothing :
         _component_tangent(x, _load_entry(dxs[1], Base.tail(xs)...)))
 end
-@inline function jvp(::typeof(sizehint_tape!), xs::Tuple{Stack,Int}, dxs::Tuple)
+@inline function forward_rule(::typeof(sizehint_tape!), xs::Tuple{Stack,Int}, dxs::Tuple)
     sizehint_tape!(xs...)
     dxs[1] === nothing || sizehint_tape!(dxs[1], xs[2])
     return (xs[1], dxs[1])
 end
-@inline function jvp(::typeof(_acquire_subtape!), xs::Tuple{Stack,TapeLayout}, dxs::Tuple)
+@inline function forward_rule(
+        ::typeof(_acquire_subtape!), xs::Tuple{Stack,TapeLayout}, dxs::Tuple)
     t = _acquire_subtape!(xs...)
     return (t,
         dxs[1] === nothing ? nothing :

@@ -288,6 +288,18 @@ function _enzyme_forward_dispatch(f::FuncRef, tt::TypeRef, R::TypeRef,
         Tuple(active), width, world)::Symbol
 end
 
+# See `modifies` and `behaves_like`
+function _declared_positions(f::FuncRef)::Vector{Int}
+    return Int[k + 1 for k in Base.invokelatest(modifies, f.f)::Tuple{Vararg{Int}}]
+end
+function _similar_call(f::FuncRef, argtypes::TypeRef)::SimilarCall
+    return Base.invokelatest(behaves_like, f.f, argtypes.type)::SimilarCall
+end
+function _has_matching_method(
+        f::FuncRef, argtypes::TypeRef, by_extension::Bool)::Bool
+    return any(m -> !by_extension || m.module !== IRDiff, methods(f.f, argtypes.type))
+end
+
 _has_inactive_rule(@nospecialize(f))::Bool = Base.invokelatest(
     EnzymeRules.is_inactive, f)::Bool
 _is_registered_chainrule(@nospecialize(f), @nospecialize(tt))::Bool = Base.invokelatest(

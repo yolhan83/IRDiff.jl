@@ -204,12 +204,12 @@ end
 end
 
 # Whether the reverse pass can run several times after one forward pass. It cannot when it uses up what was
-# recorded: the tapes of the functions called, and those of the `EnzymeRules`, which may undo a mutation.
+# recorded: the tapes of the functions called, and those of the rules that may undo a write.
 @inline function _can_reverse_again(plan::AbstractReverseADPlan)::Bool
     plan.has_overwrites && return false
     for s in plan.tape_layout.slots
         s.kind === :sub_tape && return false
-        s.kind === :enzyme_tape && return false
+        s.kind === :single_use_tape && return false
     end
     return true
 end

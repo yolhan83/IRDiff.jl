@@ -376,6 +376,8 @@ function _inspect_statement!(
         c.reused[] = true
         return nothing
     end
+    # The precision of a `BigFloat` is in a `OncePerThread`
+    _is_library_type(F) && all(T -> T.type <: Number, types) && return nothing
     # Julia and its libraries do not synchronize the tasks of the user by themselves
     if _is_library_type(F) && _activity(F.type) == ACT_CONST &&
        !any(T -> T.type <: Function || _activity(T.type) != ACT_CONST, types)

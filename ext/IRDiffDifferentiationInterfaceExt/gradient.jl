@@ -28,11 +28,11 @@ end
 # into its shadows and tape. Tie the workspace to the differentiated input
 # and reuse its tangent when the caller already supplied one (e.g. HVP).
 @inline _gradient_workspace(p, x) = p
-@inline function IRDiff.jvp(::typeof(_gradient_workspace), xs::Tuple, ds::Tuple)
+@inline function IRDiff.forward_rule(::typeof(_gradient_workspace), xs::Tuple, ds::Tuple)
     p = xs[1]
     return (p, ds[1] === nothing ? IRDiff.zero_tangent(p) : ds[1])
 end
-@inline function IRDiff.jvp_batch(
+@inline function IRDiff.forward_rule(
         w::Val, ::typeof(_gradient_workspace), xs::Tuple, ds::Tuple)
     p = xs[1]
     return (p, ds[1] === nothing ? IRDiff.zero_tangent_batch(w, p) : ds[1])

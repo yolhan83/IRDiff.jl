@@ -75,18 +75,19 @@ for (f, op) in ((sum, Base.add_sum), (prod, Base.mul_prod), (maximum, max), (min
 end
 const _Reduction = Union{typeof(sum),typeof(prod),typeof(maximum),typeof(minimum)}
 
-@inline jvp(r::_Reduction, xs::Tuple{_NumArray}, dxs::Tuple) = _jvp_mapreduce(
+@inline forward_rule(r::_Reduction, xs::Tuple{_NumArray}, dxs::Tuple) = _jvp_mapreduce(
     identity, nothing, _reduction_op(r), xs[1], dxs[1], (;))
-@inline jvp(r::_Reduction, xs::Tuple{Any,_NumArray}, dxs::Tuple) = _jvp_mapreduce(
+@inline forward_rule(r::_Reduction, xs::Tuple{Any,_NumArray}, dxs::Tuple) = _jvp_mapreduce(
     xs[1], dxs[1], _reduction_op(r), xs[2], dxs[2], (;))
-@inline jvp(::typeof(sum), xs::Tuple{_NumArray}, dxs::Tuple) = (sum(xs[1]), sum(dxs[1]))
-@inline jvp(::typeof(mapreduce), xs::Tuple{Any,Any,_NumArray}, dxs::Tuple) = _jvp_mapreduce(
+@inline forward_rule(::typeof(sum), xs::Tuple{_NumArray}, dxs::Tuple) = (
+    sum(xs[1]), sum(dxs[1]))
+@inline forward_rule(::typeof(mapreduce), xs::Tuple{Any,Any,_NumArray}, dxs::Tuple) = _jvp_mapreduce(
     xs[1], dxs[1], xs[2], xs[3], dxs[3], (;))
 
-@inline jvp(::typeof(Core.kwcall), xs::Tuple{NamedTuple,_Reduction,_NumArray}, dxs::Tuple) = _jvp_mapreduce(
+@inline forward_rule(::typeof(Core.kwcall), xs::Tuple{NamedTuple,_Reduction,_NumArray}, dxs::Tuple) = _jvp_mapreduce(
     identity, nothing, _reduction_op(xs[2]), xs[3], dxs[3], xs[1],
     _init_tangent(xs[1], dxs[1]))
-@inline jvp(::typeof(Core.kwcall), xs::Tuple{NamedTuple,typeof(sum),_NumArray}, dxs::Tuple) = (
+@inline forward_rule(::typeof(Core.kwcall), xs::Tuple{NamedTuple,typeof(sum),_NumArray}, dxs::Tuple) = (
     sum(xs[3]; xs[1]...),
     _sum_tangent(xs[3], dxs[3], xs[1], _init_tangent(xs[1], dxs[1])))
 @inline _sum_tangent(x, ::Nothing, nt::NamedTuple, ::Nothing) = nothing
@@ -97,10 +98,10 @@ const _Reduction = Union{typeof(sum),typeof(prod),typeof(maximum),typeof(minimum
                                                   Base.structdiff(
     nt, NamedTuple{(:init,)}) :
                                                   nt
-@inline jvp(::typeof(Core.kwcall), xs::Tuple{NamedTuple,_Reduction,Any,_NumArray}, dxs::Tuple) = _jvp_mapreduce(
+@inline forward_rule(::typeof(Core.kwcall), xs::Tuple{NamedTuple,_Reduction,Any,_NumArray}, dxs::Tuple) = _jvp_mapreduce(
     xs[3], dxs[3], _reduction_op(xs[2]), xs[4], dxs[4], xs[1],
     _init_tangent(xs[1], dxs[1]))
-@inline jvp(::typeof(Core.kwcall),
+@inline forward_rule(::typeof(Core.kwcall),
 xs::Tuple{NamedTuple,typeof(mapreduce),Any,Any,_NumArray}, dxs::Tuple) = _jvp_mapreduce(
     xs[3], dxs[3], xs[4], xs[5], dxs[5], xs[1], _init_tangent(xs[1], dxs[1]))
 
@@ -126,21 +127,21 @@ end
 @inline _extrema_val(t::Tuple{Any,Any}) = (_dual_val(t[1]), _dual_val(t[2]))
 @inline _extrema_deriv(t::Tuple{Any,Any}) = (_dual_deriv(t[1]), _dual_deriv(t[2]))
 
-@inline jvp(::typeof(extrema), xs::Tuple{_NumArray}, dxs::Tuple) = _jvp_extrema(
+@inline forward_rule(::typeof(extrema), xs::Tuple{_NumArray}, dxs::Tuple) = _jvp_extrema(
     identity, nothing, xs[1], dxs[1], (;))
-@inline jvp(::typeof(extrema), xs::Tuple{Any,_NumArray}, dxs::Tuple) = _jvp_extrema(
+@inline forward_rule(::typeof(extrema), xs::Tuple{Any,_NumArray}, dxs::Tuple) = _jvp_extrema(
     xs[1], dxs[1], xs[2], dxs[2], (;))
-@inline jvp(::typeof(Core.kwcall), xs::Tuple{NamedTuple,typeof(extrema),_NumArray}, dxs::Tuple) = _jvp_extrema(
+@inline forward_rule(::typeof(Core.kwcall), xs::Tuple{NamedTuple,typeof(extrema),_NumArray}, dxs::Tuple) = _jvp_extrema(
     identity, nothing, xs[3], dxs[3], xs[1], _init_tangent(xs[1], dxs[1]))
-@inline jvp(::typeof(Core.kwcall), xs::Tuple{NamedTuple,typeof(extrema),Any,_NumArray}, dxs::Tuple) = _jvp_extrema(
+@inline forward_rule(::typeof(Core.kwcall), xs::Tuple{NamedTuple,typeof(extrema),Any,_NumArray}, dxs::Tuple) = _jvp_extrema(
     xs[3], dxs[3], xs[4], dxs[4], xs[1], _init_tangent(xs[1], dxs[1]))
 
 const _LinearKw = Union{typeof(cumsum),typeof(reverse),typeof(repeat),typeof(diff)}
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(Core.kwcall), xs::Tuple{NamedTuple,_LinearKw,_NumArray}, dxs::Tuple)
     return (xs[2](xs[3]; xs[1]...), xs[2](dxs[3]; xs[1]...))
 end
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(Core.kwcall), xs::Tuple{NamedTuple,typeof(cat),Vararg}, dxs::Tuple)
     As = Base.tail(Base.tail(xs))
     y = cat(As...; xs[1]...)

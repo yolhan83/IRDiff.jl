@@ -61,6 +61,7 @@ include("analysis/overwrites.jl")
 include("analysis/analyze.jl")
 
 # Rules of reverse mode, and choice of the rule of a call
+include("rules/rule_system.jl")
 include("rules/scalar_rules.jl")
 include("rules/primitives.jl")
 include("rules/array_primitives.jl")
@@ -166,6 +167,7 @@ include("forward/call_rewrites.jl")
 include("forward/compile.jl")
 include("forward/nested.jl")
 include("forward/api.jl")
+include("rules/called_functions.jl")
 
 # From the generated code to a function of Julia
 include("compiler/liveness.jl")

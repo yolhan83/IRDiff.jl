@@ -209,7 +209,7 @@ function _forward_intrinsic!(c::_FwdCall)
         push!(c.b.tangent_sums, _id(Operand(d)))
         _set_tangent!(c, d)
     elseif rule.f !== nothing
-        _emit_rule!(c, jvp, jvp_batch, Operand[], Operand[Operand(rule.f)])
+        _emit_rule!(c, forward_rule, forward_rule, Operand[], Operand[Operand(rule.f)])
     elseif c.fn in _LINEAR_INTRINSICS
         _primal!(c)
         if _is_batched(c.b)
@@ -509,8 +509,8 @@ Base.@constprop :none function _forward_function!(c::_FwdCall)
     end
     if rule === :inactive
         _primal!(c)
-    elseif rule === :jvp
-        _forward_jvp!(c)
+    elseif rule === :rule
+        _forward_by_rule!(c, argts)
     elseif rule === :enzyme
         _forward_enzyme!(c, argts)
     elseif rule === :chainrule
@@ -576,13 +576,17 @@ function _without_wrapper!(c::_FwdCall)::_FwdCall
         Operand[c.vals..., Operand(true)], Operand[c.ds..., Operand(nothing)], c.mi)
 end
 
-function _forward_jvp!(c::_FwdCall)
+function _forward_by_rule!(c::_FwdCall, argts::TypeRef)
+    if _forward_rule_takes_config(c.fn, argts)
+        _emit_rule!(c, forward_rule, Operand[Operand(c.b.config), c.f])
+        return nothing
+    end
     unit = any(
         d -> !_is_nothing(d) && _is_unit_triangular_tangent(_emitted_type(c.b, d)), c.ds)
     if unit
-        _emit_rule!(c, _entry_jvp, _entry_jvp_batch, Operand[], Operand[c.f])
+        _emit_rule!(c, _entry_rule, _entry_rule_batch, Operand[], Operand[c.f])
     else
-        _emit_rule!(c, jvp, jvp_batch, Operand[], Operand[c.f])
+        _emit_rule!(c, forward_rule, forward_rule, Operand[], Operand[c.f])
     end
     return nothing
 end

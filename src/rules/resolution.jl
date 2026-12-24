@@ -41,14 +41,15 @@ end
 
 Select the AD rule strategy for calling `f` with `argtypes` in strict priority:
 1. `:inactive`
-2. `:gpu`
+2. `:rule`, those of IRDiff (`rules/rule_system.jl`)
 3. `:primitive`
 4. `:enzyme`
 5. `:chainrule`
 6. `:recurse`
 
 Exceptions to this order:
-- a rule named with [`@import_chainrule`](@ref) comes before those of `EnzymeRules`;
+- a rule named with [`@import_chainrule`](@ref) comes before those of IRDiff for functions of packages, and before those of
+  `EnzymeRules`;
 - a call with keywords that has an `EnzymeRules` rule takes it before the primitives;
 - [`@ignore_rules`](@ref) skips the rules of other packages, not the primitives;
 - calls on immutable arrays and on dual numbers of another package only take an imported or an `EnzymeRules` rule.
@@ -56,8 +57,9 @@ Exceptions to this order:
 function resolve_call_rule(
         f::FuncRef, argtypes::TypeRef, config::IRDiffConfig)::Symbol
     is_enzyme_inactive(f, argtypes) && return :inactive
-    if !_is_immutable_array_call(f, argtypes) && has_gpu_rule(f, argtypes)
-        return :gpu
+    if has_rule(f, argtypes)
+        return !_is_supported_gpu_op(f) && is_imported_chainrule(f, argtypes) ? :chainrule :
+               :rule
     end
     _kw_enzyme_rule(f, argtypes, config, false) === :enzyme && return :enzyme
     ignored = ignores_rules(f, argtypes)
@@ -68,13 +70,13 @@ function resolve_call_rule(
        _is_struct_number_call(f, argtypes, TypeRef(config.numbers.type))
         ignored && return :recurse
         chainrules && is_imported_chainrule(f, argtypes) && return :chainrule
-        return has_enzyme_rule(f, argtypes, !config.enzyme_rules) ? :enzyme : :recurse
+        return config.enzyme_rules && has_enzyme_rule(f, argtypes) ? :enzyme : :recurse
     end
     has_primitive_rule(f, argtypes.type) && return :primitive
     ignored && return :recurse
     # A rule named with `@import_chainrule` comes before those of `EnzymeRules`
     chainrules && is_imported_chainrule(f, argtypes) && return :chainrule
-    has_enzyme_rule(f, argtypes, !config.enzyme_rules) && return :enzyme
+    config.enzyme_rules && has_enzyme_rule(f, argtypes) && return :enzyme
     chainrules && has_chainrule(f, argtypes, config) && return :chainrule
     return :recurse
 end

@@ -2,7 +2,7 @@
 # Used by:
 #   - `src/rules/primitives.jl` (`prim_unary_rev`, `prim_binary_rev`, `has_primitive_rule`)
 #   - `src/rules/arrays/scalar_dual.jl` (`_ScalarDual` math methods, `_is_known_prim_unary`, `_is_known_prim_binary`)
-#   - `src/rules/forward/scalars.jl` (`value_and_deriv`, `jvp` unary & binary)
+#   - `src/rules/forward/scalars.jl` (`value_and_deriv`, `forward_rule` unary & binary)
 
 #=============================================================================
  1. Scalar Tangent Algebra & Dual Hooks
@@ -91,7 +91,7 @@ const _SCALAR_BINARY_FUNCS = (
     value_and_deriv(f, x) -> (f(x), f'(x))
 
 Compute primal value and holomorphic/real derivative of scalar unary function `f` at `x`.
-Used by forward-mode `jvp` and `_ScalarDual` arithmetic.
+Used by forward-mode `forward_rule` and `_ScalarDual` arithmetic.
 """
 function value_and_deriv end
 

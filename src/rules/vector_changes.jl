@@ -84,27 +84,23 @@ _joined_numbers(x) = (isempty(x) && _throw_empty_splat("vcat"); copy(x))
     be differentiated with. Use `reduce($name, xs; init)`."))
 const _SplatCat = Union{typeof(_splat_hcat),typeof(_splat_vcat),typeof(_splat_numbers),
     typeof(_joined_hcat),typeof(_joined_vcat),typeof(_joined_row),typeof(_joined_numbers)}
-function _ER.augmented_primal(
-        ::_ER.RevConfig, f::EnzymeCore.Const{<:_SplatCat}, ::Type,
-        xs::EnzymeCore.Annotation)
+function augmented_rule(::ReverseConfig, f::_SplatCat, (xs,)::Tuple{Any}, (∂xs,)::Tuple)
     # A prepared shadow fixes each block's shape. Equal total lengths
     # alone do not guarantee that the same columns belong to each block.
-    if xs isa EnzymeCore.Duplicated
-        axes(xs.val) == axes(xs.dval) &&
-            all(i -> axes(xs.val[i]) == axes(xs.dval[i]), eachindex(xs.val)) ||
+    if ∂xs !== nothing
+        axes(xs) == axes(∂xs) &&
+            all(i -> axes(xs[i]) == axes(∂xs[i]), eachindex(xs)) ||
             throw(DimensionMismatch("concatenated block sizes changed; prepare the gradient again"))
     end
-    y = f.val(xs.val)
-    dy = xs isa EnzymeCore.Duplicated ? make_shadow(y) : nothing
-    return _ER.AugmentedReturn(y, dy, dy)
+    y = f(xs)
+    return (y, ∂xs === nothing ? nothing : make_shadow(y), nothing)
 end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{<:_SplatCat},
-        ::Type, dy, xs::EnzymeCore.Annotation)
-    if xs isa EnzymeCore.Duplicated && eltype(xs.dval) <: Number
-        isempty(xs.dval) || (xs.dval .+= vec(dy))
-    elseif xs isa EnzymeCore.Duplicated
+function reverse_rule(::ReverseConfig, ::_SplatCat, dy, _, ::Tuple{Any}, (∂xs,)::Tuple)
+    if ∂xs !== nothing && eltype(∂xs) <: Number
+        isempty(∂xs) || (∂xs .+= vec(dy))
+    elseif ∂xs !== nothing
         offset = 0
-        for dx in xs.dval
+        for dx in ∂xs
             n = length(dx)
             for i in 1:n
                 dx[i] += dy[offset + i]
@@ -358,23 +354,22 @@ Make `w`, a new vector that nothing else refers to, the content of `v`.
     setfield!(v, :size, w.size)
     return nothing
 end
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_assign!)}, ::Type,
-        v::EnzymeCore.Annotation{<:Vector}, w::EnzymeCore.Annotation{<:Vector})
-    old = (v.val.ref, v.val.size)
-    _assign!(v.val, w.val)
-    v isa EnzymeCore.Duplicated ||
-        return _ER.AugmentedReturn(nothing, nothing, (old, nothing))
-    dold = (v.dval.ref, v.dval.size)
+modifies(::typeof(_assign!)) = (1,)
+function augmented_rule(
+        ::ReverseConfig, ::typeof(_assign!), (v, w)::Tuple{Vector,Vector}, (∂v, ∂w)::Tuple)
+    old = (v.ref, v.size)
+    _assign!(v, w)
+    ∂v === nothing &&
+        return (nothing, nothing, (old, nothing))
+    dold = (∂v.ref, ∂v.size)
     # The cotangents of the new content go to the shadow of `w`
-    _assign!(v.dval, w isa EnzymeCore.Duplicated ? w.dval : make_shadow(w.val))
-    return _ER.AugmentedReturn(nothing, nothing, (old, dold))
+    _assign!(∂v, ∂w !== nothing ? ∂w : make_shadow(w))
+    return (nothing, nothing, (old, dold))
 end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_assign!)}, ::Type, (old, dold),
-        v::EnzymeCore.Annotation{<:Vector}, w::EnzymeCore.Annotation{<:Vector})
-    _restore_content!(v.val, old)
-    dold === nothing || _restore_content!(v.dval, dold)
+function reverse_rule(::ReverseConfig, ::typeof(_assign!), _, (old, dold),
+        (v, _)::Tuple{Vector,Vector}, (∂v, _)::Tuple)
+    _restore_content!(v, old)
+    dold === nothing || _restore_content!(∂v, dold)
     return (nothing, nothing)
 end
 @inline function _restore_content!(v::Vector, (ref, size))
@@ -519,19 +514,13 @@ function _is_gpu_reduction(f::FuncRef, types::TypeList)::Bool
            types[2].type <: _NamedReduction && Base.isconcretetype(types[3].type) &&
            is_gpu_array_type(types[3])
 end
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_gpu_reduce)}, ::Type,
-        kw::EnzymeCore.Annotation, f::EnzymeCore.Annotation, x::EnzymeCore.Annotation)
-    y = _gpu_reduce(kw.val, f.val, x.val)
-    dy = x isa EnzymeCore.Duplicated ? make_shadow(y) : nothing
-    return _ER.AugmentedReturn(y, dy, (y, dy))
+function keep(::ReverseConfig, ::typeof(_gpu_reduce), y, ::Tuple{Any,Any,Any})
+    return y
 end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_gpu_reduce)}, ::Type, (y, dy),
-        kw::EnzymeCore.Annotation, f::EnzymeCore.Annotation, x::EnzymeCore.Annotation)
-    if x isa EnzymeCore.Duplicated
-        _gpu_reduce_rev!(f.val, x.dval, x.val, y, dy, kw.val.dims)
-        zero_shadow!(dy)
+function reverse_rule(::ReverseConfig, ::typeof(_gpu_reduce), dy, y,
+        (kw, f, x)::Tuple{Any,Any,Any}, (_, _, ∂x)::Tuple)
+    if ∂x !== nothing
+        _gpu_reduce_rev!(f, ∂x, x, y, dy, kw.dims)
     end
     return (nothing, nothing, nothing)
 end

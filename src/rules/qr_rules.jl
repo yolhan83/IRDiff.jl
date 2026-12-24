@@ -114,17 +114,17 @@ function _qr_cotangent(F::_RealQR, dfactors)
     return _qmul(_qr_q(F), C) / UpperTriangular(R)'
 end
 
-@inline function jvp(::typeof(_qr), xs::Tuple{StridedMatrix}, dxs::Tuple)
+@inline function forward_rule(::typeof(_qr), xs::Tuple{StridedMatrix}, dxs::Tuple)
     F = _qr(xs[1])
     return (F, dxs[1] === nothing ? nothing : _qr_tangent(F, dxs[1]))
 end
-@inline function jvp(::typeof(_qmul), xs::Tuple{_RealQ,Any}, dxs::Tuple)
+@inline function forward_rule(::typeof(_qmul), xs::Tuple{_RealQ,Any}, dxs::Tuple)
     Q, X = xs
     dQ, dX = dxs
     dY = _tadd(dX, dQ === nothing ? nothing : _skew_mul(tril(_qr_factors(dQ), -1), X))
     return (_qmul(Q, X), dY === nothing ? nothing : _qmul(Q, dY))
 end
-@inline function jvp(::typeof(_qtmul), xs::Tuple{_RealQ,Any}, dxs::Tuple)
+@inline function forward_rule(::typeof(_qtmul), xs::Tuple{_RealQ,Any}, dxs::Tuple)
     Q, X = xs
     dQ, dX = dxs
     Y = _qtmul(Q, X)
@@ -132,36 +132,27 @@ end
     return (Y, _tadd(dX === nothing ? nothing : _qtmul(Q, dX), turn))
 end
 
-function _ER.augmented_primal(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_qr)}, ::Type,
-        A::EnzymeCore.Annotation{<:StridedMatrix})
-    F = _qr(A.val)
-    dF = _qr_with(F, zero(_qr_factors(F)))
-    return _ER.AugmentedReturn(F, dF, (F, dF))
+function keep(::ReverseConfig, ::typeof(_qr), F, ::Tuple{StridedMatrix})
+    return F
 end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_qr)}, ::Type, (F, dF),
-        A::EnzymeCore.Annotation{<:StridedMatrix})
+function reverse_rule(
+        ::ReverseConfig, ::typeof(_qr), dF, F, ::Tuple{StridedMatrix}, (∂A,)::Tuple)
     dfactors = _qr_factors(dF)
-    A isa EnzymeCore.Duplicated && (A.dval .+= _qr_cotangent(F, dfactors))
-    fill!(dfactors, zero(eltype(dfactors)))
+    ∂A !== nothing && (∂A .+= _qr_cotangent(F, dfactors))
     return (nothing,)
 end
 for (f, adj, X, Z, sgn) in ((:_qmul, :_qtmul, :X, :dX, :+), (:_qtmul, :_qmul, :Y, :dY, :-))
-    @eval function _ER.augmented_primal(::_ER.RevConfig, ::EnzymeCore.Const{typeof($f)},
-            ::Type, Q::EnzymeCore.Annotation{<:_RealQ}, B::EnzymeCore.Annotation)
-        X = copy(B.val)
-        Y = $f(Q.val, X)
-        dY = zero(Y)
-        return _ER.AugmentedReturn(Y, dY, (Q.val, $X === Y ? copy(Y) : X, dY))
+    @eval function keep(::ReverseConfig, ::typeof($f), Y, (Q, X)::Tuple{_RealQ,Any})
+        return (Q, copy($X))
     end
-    @eval function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof($f)}, ::Type,
-            (Qv, $X, dY), Q::EnzymeCore.Annotation{<:_RealQ}, B::EnzymeCore.Annotation)
+    @eval function reverse_rule(::ReverseConfig, ::typeof($f), dY, (Qv, $X),
+            ::Tuple{_RealQ,Any}, (∂Q, ∂B)::Tuple)
         dX = $adj(Qv, dY)
-        if Q isa EnzymeCore.Duplicated
-            dfactors = _qr_factors(Q.dval)
+        if ∂Q !== nothing
+            dfactors = _qr_factors(∂Q)
             dfactors .= $sgn.(dfactors, _skew_cotangent($Z, $X, size(dfactors, 2)))
         end
-        B isa EnzymeCore.Duplicated && (B.dval .+= dX)
-        fill!(dY, zero(eltype(dY)))
+        ∂B !== nothing && (∂B .+= dX)
         return (nothing, nothing)
     end
 end

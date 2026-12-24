@@ -140,6 +140,29 @@ only(DI.hvp(threaded_sum, second, x, ([1.0, 0.0, 0.0, 0.0],)))
 The loop back runs one task after the other, so threads help less than for a gradient. Reverse over forward throws for a
 function with `@threads`.
 
+## OhMyThreads
+
+`tmapreduce`, `treduce`, `treducemap`, `tmap`, `tmap!`, `tcollect` and `tforeach` of OhMyThreads work in both modes, and for second
+derivatives as above:
+
+```julia
+using OhMyThreads
+f(x) = (a = x[1]; tmapreduce(i -> a * sin(x[i]), +, eachindex(x); ntasks = 4))
+DI.gradient(f, AutoIRDiff(), x)
+```
+
+OhMyThreads runs the tasks, with the scheduler of the program, and the function runs once per element. The reverse pass runs
+the chunks in parallel too. Each task adds to its own copy of the derivative of the arrays that the function captures, so an
+array given as an argument (`tmap(f, x)`) takes less memory than one captured (`tmap(i -> f(x[i]), 1:n)`). When the function
+writes in an array that it captures, as most `tforeach` loops do, or when two chunks may use the same memory, the reverse pass
+runs one chunk after the other.
+
+Julia does not know the type of `tmap(f, x; scheduler = :static)`: the scheduler is only chosen when the program runs. Reverse
+mode needs this type. Write `scheduler = StaticScheduler()`, or give the type of the elements: `tmap(f, Float64, x; scheduler =
+:static)`. `tmapreduce` takes any form.
+
+`@tasks` calls these functions, and works too. Buffers in a `TaskLocalValue` are refused. A buffer per task works with `WithTaskIndex`.
+
 ## What is refused
 
 A loop that IRDiff cannot differentiate throws an error, which says what to write instead.

@@ -105,17 +105,17 @@ end
     return (y, _pack_batch(y, d1, rest))
 end
 
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(sum), xs::Tuple{_NumArray}, dxs::Tuple) where {B}
     y = sum(xs[1])
     dx = dxs[1]
     dx === nothing && return (y, nothing)
     return (y, TangentBatch(ntuple(b -> sum(@inbounds(dx.vals[b])), Val(B))))
 end
-@inline jvp_batch(
+@inline forward_rule(
 ::Val{B}, ::typeof(sum), xs::Tuple{Any,_NumArray}, dxs::Tuple) where {B} = _jvp_mapreduce_batch(
     Val(B), xs[1], dxs[1], Base.add_sum, xs[2], dxs[2], (;))
-@inline function jvp_batch(::Val{B}, ::typeof(Core.kwcall),
+@inline function forward_rule(::Val{B}, ::typeof(Core.kwcall),
         xs::Tuple{NamedTuple,typeof(sum),_NumArray}, dxs::Tuple) where {B}
     y = sum(xs[3]; xs[1]...)
     dx, dinit = dxs[3], _batch_init_tangent(Val(B), xs[1], dxs[1])
@@ -124,49 +124,49 @@ end
         TangentBatch(ntuple(
             b -> _sum_tangent(xs[3], _lane(dx, b), xs[1], _lane(dinit, b)), Val(B))))
 end
-@inline jvp_batch(::Val{B}, ::typeof(Core.kwcall),
+@inline forward_rule(::Val{B}, ::typeof(Core.kwcall),
 xs::Tuple{NamedTuple,typeof(sum),Any,_NumArray}, dxs::Tuple) where {B} = _jvp_mapreduce_batch(
     Val(B), xs[3], dxs[3], Base.add_sum, xs[4], dxs[4], xs[1],
     _batch_init_tangent(Val(B), xs[1], dxs[1]))
 
 for (r, op) in ((prod, Base.mul_prod), (maximum, max), (minimum, min))
     @eval begin
-        @inline jvp_batch(
+        @inline forward_rule(
         ::Val{B}, ::typeof($r), xs::Tuple{_NumArray}, dxs::Tuple) where {B} = _jvp_mapreduce_batch(
             Val(B), identity, nothing, $op, xs[1], dxs[1], (;))
-        @inline jvp_batch(
+        @inline forward_rule(
         ::Val{B}, ::typeof($r), xs::Tuple{Any,_NumArray}, dxs::Tuple) where {B} = _jvp_mapreduce_batch(
             Val(B), xs[1], dxs[1], $op, xs[2], dxs[2], (;))
-        @inline jvp_batch(::Val{B}, ::typeof(Core.kwcall),
+        @inline forward_rule(::Val{B}, ::typeof(Core.kwcall),
         xs::Tuple{NamedTuple,typeof($r),_NumArray}, dxs::Tuple) where {B} = _jvp_mapreduce_batch(
             Val(B), identity, nothing, $op, xs[3], dxs[3], xs[1],
             _batch_init_tangent(Val(B), xs[1], dxs[1]))
-        @inline jvp_batch(::Val{B}, ::typeof(Core.kwcall),
+        @inline forward_rule(::Val{B}, ::typeof(Core.kwcall),
         xs::Tuple{NamedTuple,typeof($r),Any,_NumArray}, dxs::Tuple) where {B} = _jvp_mapreduce_batch(
             Val(B), xs[3], dxs[3], $op, xs[4], dxs[4], xs[1],
             _batch_init_tangent(Val(B), xs[1], dxs[1]))
     end
 end
 
-@inline jvp_batch(::Val{B}, ::typeof(mapreduce),
+@inline forward_rule(::Val{B}, ::typeof(mapreduce),
 xs::Tuple{Any,Any,_NumArray}, dxs::Tuple) where {B} = _jvp_mapreduce_batch(
     Val(B), xs[1], dxs[1], xs[2], xs[3], dxs[3], (;))
-@inline jvp_batch(::Val{B}, ::typeof(Core.kwcall),
+@inline forward_rule(::Val{B}, ::typeof(Core.kwcall),
 xs::Tuple{NamedTuple,typeof(mapreduce),Any,Any,_NumArray}, dxs::Tuple) where {B} = _jvp_mapreduce_batch(
     Val(B), xs[3], dxs[3], xs[4], xs[5], dxs[5], xs[1],
     _batch_init_tangent(Val(B), xs[1], dxs[1]))
 
-@inline jvp_batch(
+@inline forward_rule(
 ::Val{B}, ::typeof(extrema), xs::Tuple{_NumArray}, dxs::Tuple) where {B} = _jvp_extrema_batch(
     Val(B), identity, nothing, xs[1], dxs[1], (;))
-@inline jvp_batch(
+@inline forward_rule(
 ::Val{B}, ::typeof(extrema), xs::Tuple{Any,_NumArray}, dxs::Tuple) where {B} = _jvp_extrema_batch(
     Val(B), xs[1], dxs[1], xs[2], dxs[2], (;))
-@inline jvp_batch(::Val{B}, ::typeof(Core.kwcall),
+@inline forward_rule(::Val{B}, ::typeof(Core.kwcall),
 xs::Tuple{NamedTuple,typeof(extrema),_NumArray}, dxs::Tuple) where {B} = _jvp_extrema_batch(
     Val(B), identity, nothing, xs[3], dxs[3], xs[1],
     _batch_init_tangent(Val(B), xs[1], dxs[1]))
-@inline jvp_batch(::Val{B}, ::typeof(Core.kwcall),
+@inline forward_rule(::Val{B}, ::typeof(Core.kwcall),
 xs::Tuple{NamedTuple,typeof(extrema),Any,_NumArray}, dxs::Tuple) where {B} = _jvp_extrema_batch(
     Val(B), xs[3], dxs[3], xs[4], dxs[4], xs[1],
     _batch_init_tangent(Val(B), xs[1], dxs[1]))

@@ -62,17 +62,12 @@ _is_plain_prod(types::TypeList)::Bool = length(types) == 1 &&
                                         !is_gpu_array_type(types[1]) &&
                                         types[1].type <: StridedArray{<:Base.IEEEFloat} &&
                                         Base.isconcretetype(types[1].type)
-function EnzymeRules.augmented_primal(
-        ::EnzymeRules.RevConfig, ::EnzymeCore.Const{typeof(_prod)}, ::Type,
-        x::EnzymeCore.Annotation{<:StridedArray})
-    y = _prod(x.val)
-    return EnzymeRules.AugmentedReturn(y, nothing, y)
+function keep(::ReverseConfig, ::typeof(_prod), y, ::Tuple{StridedArray})
+    return y
 end
-function EnzymeRules.reverse(
-        ::EnzymeRules.RevConfig, ::EnzymeCore.Const{typeof(_prod)}, dy, y,
-        x::EnzymeCore.Annotation{<:StridedArray})
-    x isa EnzymeCore.Duplicated && dy isa EnzymeCore.Active &&
-        gpu_prod_rev!(x.dval, x.val, y, dy.val)
+function reverse_rule(
+        ::ReverseConfig, ::typeof(_prod), dy, y, (x,)::Tuple{StridedArray}, (∂x,)::Tuple)
+    ∂x !== nothing && gpu_prod_rev!(∂x, x, y, dy)
     return (nothing,)
 end
 

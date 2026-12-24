@@ -6,14 +6,14 @@
 =============================================================================#
 
 # They return new memory filled with zeros
-@inline function jvp(::typeof(_arbitrary_value), xs::Tuple{Type}, dxs::Tuple)
+@inline function forward_rule(::typeof(_arbitrary_value), xs::Tuple{Type}, dxs::Tuple)
     y = _arbitrary_value(xs[1])
     return (
         y, forward_tangent_type(typeof(y)) === Nothing ? nothing : _arbitrary_value(xs[1]))
 end
 # Entries of arrays that become undefined
 for f in _UNSETINDEX_FUNCTIONS
-    @eval @inline function jvp(::typeof($f), xs::Tuple, dxs::Tuple)
+    @eval @inline function forward_rule(::typeof($f), xs::Tuple, dxs::Tuple)
         y = _unsetindex!(xs...)
         dxs[1] === nothing || _unsetindex!(dxs[1], xs[2:end]...)
         return (y, dxs[1])
@@ -23,10 +23,10 @@ end
 # back with it, without reading the `IdDict` that holds the objects through forward mode
 @inline _save_tangent(x, dx) = _save_content(to_component(x, dx))
 @inline _save_tangent(::_SharedObject, dx) = nothing   # a global has no tangent
-@inline function jvp(::typeof(_save_memory), xs::Tuple, dxs::Tuple)
+@inline function forward_rule(::typeof(_save_memory), xs::Tuple, dxs::Tuple)
     return (_save_memory(xs...), map(_save_tangent, xs, dxs))
 end
-@inline function jvp(::typeof(_restore_memory!), xs::Tuple{Tuple}, dxs::Tuple)
+@inline function forward_rule(::typeof(_restore_memory!), xs::Tuple{Tuple}, dxs::Tuple)
     _restore_memory!(xs[1])
     dxs[1] === nothing || _restore_tangents!(dxs[1])
     return (nothing, nothing)
@@ -35,7 +35,7 @@ function _restore_tangents!(saved::Tuple)
     foreach(s -> s === nothing || _restore_memory!(s), saved)
     return nothing
 end
-@inline jvp(::typeof(make_shadow), xs::Tuple{Any}, dxs::Tuple) = (
+@inline forward_rule(::typeof(make_shadow), xs::Tuple{Any}, dxs::Tuple) = (
 y = make_shadow(xs[1]); (y, zero_tangent(y)))
 for f in (zero_tangent, zero_component, _zero_shared, _is_fwd_inactive, zero_tangent_batch,
     _check_const_write, _is_zero_tangent)

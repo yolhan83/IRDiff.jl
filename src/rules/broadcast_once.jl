@@ -141,12 +141,14 @@ function _reduce_of_values(f::F, op::O, x::AbstractArray) where {F,O}
 end
 
 # Reverse mode
-@inline function gpu_fwd(::typeof(_broadcast_once), dest, bc::_BC)
+@inline function augmented_rule(
+        ::ReverseConfig, ::typeof(_broadcast_once), (dest, bc)::Tuple{Any,_BC}, ::Tuple)
     records = _recorded_broadcast(dest, bc)
-    return (_recorded_value.(records), records)
+    y = _recorded_value.(records)
+    return (y, make_shadow(y), records)
 end
-@inline function gpu_rev(
-        ::typeof(_broadcast_once), dy, records, args::Tuple, shadows::Tuple)
+@inline function reverse_rule(::ReverseConfig, ::typeof(_broadcast_once), dy, records,
+        args::Tuple{Any,Any}, shadows::Tuple)
     dy === nothing && return (nothing, nothing)
     bc, sh = args[2], shadows[2]
     sh === nothing || _pull_records!(
@@ -200,7 +202,7 @@ end
     _all_nothing(ds) && return nothing
     return to_tangent(y, _push_kernel(args, ds).(records, _drop_nothing(ds)...))
 end
-@inline function jvp(::typeof(_broadcast_once), xs::Tuple{Any,_BC}, dxs::Tuple)
+@inline function forward_rule(::typeof(_broadcast_once), xs::Tuple{Any,_BC}, dxs::Tuple)
     dest, bc = xs
     d = dxs[2]
     d === nothing && return (_run_once(dest, bc), nothing)
@@ -210,7 +212,7 @@ end
         _push_records(y, records, _flatten(bc).args,
             _flat_tangents(bc.args, _bc_args_tangent(bc, d))))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         w::Val{B}, ::typeof(_broadcast_once), xs::Tuple{Any,_BC}, dxs::Tuple) where {B}
     dest, bc = xs
     d = dxs[2]

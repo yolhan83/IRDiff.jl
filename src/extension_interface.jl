@@ -20,8 +20,20 @@ const _EXTENSION_INTERFACE = (
     :_with_discarded_result,     # configuration of a plan whose caller does not use the result of the function
     :_extract_arg_grad,          # gradient of an argument, from its cotangent and its shadow
     :_store_grad!,               # the same, written in an array of the caller
-    # Forward mode: rules can be added to `jvp` and `jvp_batch`
-    :jvp, :jvp_batch,
+    # The rules, see `rules/rule_system.jl`
+    :augmented_rule, :reverse_rule, :forward_rule,
+    :ReverseConfig, :by_value, :must_restore,
+    :result_shadow,              # shadow of the result of a call
+    :behaves_like, :SimilarCall, # what a function modifies, when it depends on a function that it receives
+    # A rule that differentiates a function that it receives, see `rules/called_functions.jl`
+    :called_plan, :record_call, :replay_call, :CalledRecord,
+    :argument_activity, :passed_shadow, :private_shadow, :add_shadow!, :add_cotangent,
+    :called_effects,             # what this function writes
+    :called_derivative, :forward_call,
+    :PartialMatrix, :accumulate_natural!,
+    :full_tangents, :directions, :from_directions,
+    :_check_const_write,         # throws for a derivative written in an array that has none
+    # Forward mode
     :zero_tangent, :zero_tangent_batch,
     :_is_fwd_inactive,           # whether a type has no derivative
     :_new_from_components,       # an object like another one, with other fields

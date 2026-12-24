@@ -2,7 +2,7 @@
  Arrays: indexing, mutation, and structural functions
 =============================================================================#
 
-Base.@propagate_inbounds function jvp_batch(
+Base.@propagate_inbounds function forward_rule(
         ::Val{B}, ::typeof(getindex), xs::Tuple{AbstractArray,Vararg}, dxs::Tuple) where {B}
     idx = Base.tail(xs)
     y = getindex(xs[1], idx...)
@@ -21,7 +21,7 @@ end
         b -> @inbounds(getindex(@inbounds(dA.vals[b]), idx...))::Y, Val(B)))
 end
 
-Base.@propagate_inbounds function jvp_batch(::Val{B}, ::typeof(setindex!),
+Base.@propagate_inbounds function forward_rule(::Val{B}, ::typeof(setindex!),
         xs::Tuple{AbstractArray,Any,Vararg}, dxs::Tuple) where {B}
     A, v = xs[1], xs[2]
     idx = Base.tail(Base.tail(xs))
@@ -55,7 +55,7 @@ end
 for f in (view, Base.maybeview, reshape, vec, permutedims,
     copy, transpose, adjoint, cumsum, reverse,
     repeat, circshift, diff)
-    @eval @inline function jvp_batch(
+    @eval @inline function forward_rule(
             ::Val{B}, ::typeof($f), xs::Tuple{AbstractArray,Vararg}, dxs::Tuple) where {B}
         y = $f(xs...)
         dA = dxs[1]
@@ -65,7 +65,7 @@ for f in (view, Base.maybeview, reshape, vec, permutedims,
     end
 end
 for f in (conj, real, imag, +, -)
-    @eval @inline function jvp_batch(
+    @eval @inline function forward_rule(
             ::Val{B}, ::typeof($f), xs::Tuple{AbstractArray}, dxs::Tuple) where {B}
         y = $f(xs[1])
         dA = dxs[1]
@@ -73,7 +73,7 @@ for f in (conj, real, imag, +, -)
         return (y, TangentBatch(ntuple(b -> $f(@inbounds(dA.vals[b])), Val(B))))
     end
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(deepcopy), xs::Tuple{Any}, dxs::Tuple) where {B}
     y = deepcopy(xs[1])
     dx = dxs[1]
@@ -81,7 +81,7 @@ end
     return (y, TangentBatch(ntuple(b -> deepcopy(_lane(dx, b)), Val(B))))
 end
 for f in (vcat, hcat)
-    @eval @inline function jvp_batch(
+    @eval @inline function forward_rule(
             ::Val{B}, ::typeof($f), xs::Tuple{Any,Vararg}, dxs::Tuple) where {B}
         y = $f(xs...)
         return (y,
@@ -91,7 +91,7 @@ for f in (vcat, hcat)
     end
 end
 
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(fill!), xs::Tuple{AbstractArray,Number}, dxs::Tuple) where {B}
     fill!(xs[1], xs[2])
     dA, dv = dxs[1], dxs[2]
@@ -106,7 +106,7 @@ end
     return (xs[1], dA)
 end
 
-@inline function jvp_batch(::Val{B}, ::typeof(reverse!),
+@inline function forward_rule(::Val{B}, ::typeof(reverse!),
         xs::_ReverseArgs, dxs::Tuple) where {B}
     y = reverse!(xs...)
     dx = dxs[1]
@@ -114,7 +114,7 @@ end
     return (y, dx)
 end
 
-@inline function jvp_batch(::Val{B}, ::typeof(copyto!),
+@inline function forward_rule(::Val{B}, ::typeof(copyto!),
         xs::Tuple{AbstractArray,AbstractArray}, dxs::Tuple) where {B}
     copyto!(xs[1], xs[2])
     ddst, dsrc = dxs[1], dxs[2]
@@ -132,7 +132,7 @@ end
     end
     return (xs[1], ddst)
 end
-@inline function jvp_batch(::Val{B}, ::typeof(copyto!),
+@inline function forward_rule(::Val{B}, ::typeof(copyto!),
         xs::Tuple{AbstractArray,Integer,AbstractArray,Integer,Integer},
         dxs::Tuple) where {B}
     dst, d0, src, s0, n = xs
@@ -155,7 +155,7 @@ end
 
 # Growable vectors: primal mutated ONCE, all `B` tangent vectors kept in sync
 for f in (resize!, deleteat!, sizehint!, empty!)
-    @eval @inline function jvp_batch(
+    @eval @inline function forward_rule(
             ::Val{B}, ::typeof($f), xs::Tuple{AbstractVector,Vararg}, dxs::Tuple) where {B}
         n = length(xs[1])
         $f(xs...)
@@ -174,7 +174,7 @@ for f in (resize!, deleteat!, sizehint!, empty!)
     end
 end
 for f in (pop!, popfirst!)
-    @eval @inline function jvp_batch(
+    @eval @inline function forward_rule(
             ::Val{B}, ::typeof($f), xs::Tuple{AbstractVector}, dxs::Tuple) where {B}
         y = $f(xs[1])
         dA = dxs[1]
@@ -184,7 +184,7 @@ for f in (pop!, popfirst!)
     end
 end
 for f in (push!, pushfirst!)
-    @eval @inline function jvp_batch(
+    @eval @inline function forward_rule(
             ::Val{B}, ::typeof($f), xs::Tuple{AbstractVector,Any}, dxs::Tuple) where {B}
         $f(xs[1], xs[2])
         dA, dv = dxs[1], dxs[2]
@@ -197,7 +197,7 @@ for f in (push!, pushfirst!)
         return (xs[1], dA)
     end
 end
-@inline function jvp_batch(::Val{B}, ::typeof(insert!),
+@inline function forward_rule(::Val{B}, ::typeof(insert!),
         xs::Tuple{AbstractVector,Integer,Any}, dxs::Tuple) where {B}
     insert!(xs...)
     dA, dv = dxs[1], dxs[3]
@@ -211,7 +211,7 @@ end
     return (xs[1], dA)
 end
 for f in (append!, prepend!)
-    @eval @inline function jvp_batch(::Val{B}, ::typeof($f),
+    @eval @inline function forward_rule(::Val{B}, ::typeof($f),
             xs::Tuple{AbstractVector,AbstractVector}, dxs::Tuple) where {B}
         dA, dv = dxs[1], dxs[2]
         # Before the change: both may be the same vector
@@ -230,7 +230,7 @@ for f in (append!, prepend!)
 end
 
 for f in (cumsum, reverse, repeat, diff)
-    @eval @inline function jvp_batch(::Val{B}, ::typeof(Core.kwcall),
+    @eval @inline function forward_rule(::Val{B}, ::typeof(Core.kwcall),
             xs::Tuple{NamedTuple,typeof($f),_NumArray}, dxs::Tuple) where {B}
         y = $f(xs[3]; xs[1]...)
         dA = dxs[3]
@@ -238,7 +238,7 @@ for f in (cumsum, reverse, repeat, diff)
         return (y, TangentBatch(ntuple(b -> $f(@inbounds(dA.vals[b]); xs[1]...), Val(B))))
     end
 end
-@inline function jvp_batch(::Val{B}, ::typeof(Core.kwcall),
+@inline function forward_rule(::Val{B}, ::typeof(Core.kwcall),
         xs::Tuple{NamedTuple,typeof(cat),Vararg}, dxs::Tuple) where {B}
     As = Base.tail(Base.tail(xs))
     dAs = Base.tail(Base.tail(dxs))

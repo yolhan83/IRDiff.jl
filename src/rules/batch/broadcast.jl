@@ -20,17 +20,17 @@ const _AnyDual = Union{_ScalarDual,_BatchDual}
 @inline _complex_dual(y::Number, dys::Tuple) = Complex(
     _BatchDual(real(y), map(real, dys)), _BatchDual(imag(y), map(imag, dys)))
 @inline _dual_unary(f::F, z::Complex{<:_ScalarDual}) where {F} = _complex_dual(
-    jvp(f, (_dual_val(z),), (_dual_deriv(z),))...)
+    forward_rule(f, (_dual_val(z),), (_dual_deriv(z),))...)
 @inline function _dual_unary(f::F, z::Complex{<:_BatchDual{B}}) where {F,B}
     x = _bdual_val(z)
     return _complex_dual(f(x),
-        ntuple(b -> last(jvp(f, (x,), (_bdual_deriv(z, b),))), Val(B)))
+        ntuple(b -> last(forward_rule(f, (x,), (_bdual_deriv(z, b),))), Val(B)))
 end
 for f in _SCALAR_UNARY_FUNCS
     f in (cbrt, rad2deg, deg2rad) && continue # real functions
     @eval @inline Base.$(nameof(f))(z::Complex{<:_AnyDual}) = _dual_unary($f, z)
 end
-@inline jvp(::typeof(sinc), xs::Tuple{Complex}, dxs::Tuple) = (
+@inline forward_rule(::typeof(sinc), xs::Tuple{Complex}, dxs::Tuple) = (
     sinc(xs[1]), _tscale(cosc(xs[1]), dxs[1]))
 @inline Base.sinc(z::Complex{<:_AnyDual}) = _dual_unary(sinc, z)
 
@@ -587,7 +587,7 @@ end
     return ((y, nothing), (nothing, nothing))
 end
 
-@inline function jvp_batch(w::Val{B}, ::typeof(_buffered_broadcast),
+@inline function forward_rule(w::Val{B}, ::typeof(_buffered_broadcast),
         xs::Tuple{Stack,_BC}, dxs::Tuple) where {B}
     s, bc = xs
     ds, d = dxs
@@ -711,11 +711,11 @@ end
     return _jvp_materialize_lanes(Val(B), bc, d)
 end
 
-@inline jvp_batch(::Val{B}, ::typeof(Base.Broadcast.materialize),
+@inline forward_rule(::Val{B}, ::typeof(Base.Broadcast.materialize),
 xs::Tuple{_BC}, dxs::Tuple) where {B} = _jvp_materialize_batch(Val(B), xs[1], dxs[1])
-@inline jvp_batch(::Val{B}, ::typeof(Base.Broadcast.materialize),
+@inline forward_rule(::Val{B}, ::typeof(Base.Broadcast.materialize),
 xs::Tuple{Any}, dxs::Tuple) where {B} = (xs[1], dxs[1])
-@inline jvp_batch(::Val{B}, ::typeof(copy),
+@inline forward_rule(::Val{B}, ::typeof(copy),
 xs::Tuple{_BC}, dxs::Tuple) where {B} = _jvp_materialize_batch(Val(B), xs[1], dxs[1])
 
 # Unalias a `_BatchBroadcastArray` against each lane's destination
@@ -740,7 +740,7 @@ end
          :(_unalias_batch_op(dest, ddest_vals, getfield(args, $i))) for i in 1:N)...)
 end
 
-@inline function jvp_batch(::Val{B}, ::typeof(Base.Broadcast.materialize!),
+@inline function forward_rule(::Val{B}, ::typeof(Base.Broadcast.materialize!),
         xs::Tuple{AbstractArray,_BC}, dxs::Tuple) where {B}
     dest, bc = xs
     ddest, d = dxs
@@ -760,7 +760,7 @@ end
                 _inactive_values_batch(Val(B), bc, d) : bc), nothing)
         # The derivative is computed apart, and must be zero
         dtmp = zero_tangent_batch(Val(B), dest)
-        jvp_batch(Val(B), Base.Broadcast.materialize!, xs, (dtmp, d))
+        forward_rule(Val(B), Base.Broadcast.materialize!, xs, (dtmp, d))
         _check_const_write(dtmp)
         return (dest, nothing)
     end
@@ -768,9 +768,9 @@ end
     _run_broadcast_batch!(Val(B), style, dest, ddest, bc, d)
     return (dest, ddest)
 end
-@inline function jvp_batch(::Val{B}, ::typeof(Base.Broadcast.materialize!),
+@inline function forward_rule(::Val{B}, ::typeof(Base.Broadcast.materialize!),
         xs::Tuple{AbstractArray,Any}, dxs::Tuple) where {B}
-    return jvp_batch(Val(B), Base.Broadcast.materialize!,
+    return forward_rule(Val(B), Base.Broadcast.materialize!,
         (xs[1], Base.Broadcast.broadcasted(identity, xs[2])),
         (dxs[1],
             dxs[2] === nothing ? nothing :
@@ -1097,7 +1097,7 @@ end
         :(($(Expr(:tuple, ret_elems...)), $(Expr(:tuple, dret_elems...)))))
 end
 
-@inline function jvp_batch(::Val{B}, ::typeof(_bc_fused_rev_prim!),
+@inline function forward_rule(::Val{B}, ::typeof(_bc_fused_rev_prim!),
         xs::Tuple{Tuple,AbstractArray,_Fused,Tuple}, dxs::Tuple) where {B}
     dargs, dy, f, flat_args = xs
     ddargs_raw, ddy, _, dflat_args_raw = dxs
@@ -1109,13 +1109,13 @@ end
     return _bc_fused_rev_batch!(Val(B), dargs, ddargs, dy, ddy, f, flat_args, dflat_args)
 end
 
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(map), xs::Tuple{Any,AbstractArray}, dxs::Tuple) where {B}
     bc = Base.Broadcast.broadcasted(xs[1], xs[2])
     return _jvp_materialize_batch(
         Val(B), bc, StructTangent{_BC}((nothing, dxs[1], (dxs[2],), nothing)))
 end
-@inline function jvp_batch(::Val{B}, ::typeof(map!),
+@inline function forward_rule(::Val{B}, ::typeof(map!),
         xs::Tuple{Any,AbstractArray,AbstractArray,Vararg{AbstractArray}},
         dxs::Tuple) where {B}
     f, dest = xs
@@ -1125,6 +1125,6 @@ end
         _throw_unsupported_forward("`map!` over arrays of different axes")
     d = df === nothing && all(isnothing, dsrcs) ? nothing :
         StructTangent{_BC}((nothing, df, dsrcs, nothing))
-    return jvp_batch(Val(B), Base.Broadcast.materialize!,
+    return forward_rule(Val(B), Base.Broadcast.materialize!,
         (dest, Base.Broadcast.broadcasted(f, srcs...)), (ddest, d))
 end

@@ -459,7 +459,7 @@ end
 
 # A rule outside the transfer table must still discover the active carry.
 @noinline custom_square(x) = x * x
-function D.jvp(::typeof(custom_square), xs::Tuple{Float64}, ds::Tuple)
+function D.forward_rule(::typeof(custom_square), xs::Tuple{Float64}, ds::Tuple)
     (custom_square(xs[1]), 2xs[1] * ds[1])
 end
 function delayed_rule(x)

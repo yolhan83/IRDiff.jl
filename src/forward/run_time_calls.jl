@@ -2,7 +2,7 @@
  Run-time rule resolution (dynamic dispatch)
 =============================================================================#
 
-@inline _entry_jvp(f::F, xs::Tuple, dxs::Tuple) where {F} = jvp(
+@inline _entry_rule(f::F, xs::Tuple, dxs::Tuple) where {F} = forward_rule(
     f, xs, _entry_tangents(f, dxs))
 
 const _FWD_RULE_CACHE = Dict{Tuple{Type,IRDiffConfig},Tuple{Symbol,UInt}}()
@@ -12,9 +12,11 @@ _clear_forward_rules!() = (empty!(_FWD_RULE_CACHE); nothing)
 @inline _to_tangent_or_nothing_batch(w::Val{B}, x, dx) where {B} = to_tangent_batch(
     w, x, dx)
 
-function _forward_call_jvp(config::IRDiffConfig, f, xs::Tuple, d::Tuple)
-    config.width == 1 ? jvp(f, xs, _entry_tangents(f, d)) :
-    _entry_jvp_batch(Val(config.width), f, xs, d)
+function _forward_call_rule(config::IRDiffConfig, f, xs::Tuple, d::Tuple)
+    _forward_rule_takes_config(FuncRef(f), TypeRef(Tuple{map(Core.Typeof, xs)...})) &&
+        return forward_rule(config, f, xs, d)
+    config.width == 1 ? forward_rule(f, xs, _entry_tangents(f, d)) :
+    _entry_rule_batch(Val(config.width), f, xs, d)
 end
 function _forward_call_enzyme(
         config::IRDiffConfig, f, dfm, R, xs::Tuple, d::Tuple, world::UInt)
@@ -116,8 +118,8 @@ function forward_call(config::IRDiffConfig, f, df, xs::Tuple, dxs::Tuple)
     end
     if rule === :inactive
         return (f(xs...), nothing)
-    elseif rule === :jvp
-        return Base.invokelatest(_forward_call_jvp, config, f, xs, d)
+    elseif rule === :rule
+        return Base.invokelatest(_forward_call_rule, config, f, xs, d)
     elseif rule === :enzyme || rule === :enzyme_scalar
         R = infer_return_type(FuncRef(f), Tuple{map(Core.Typeof, xs)...}, world)
         return Base.invokelatest(_forward_call_enzyme, config, f, dfm, R, xs, d, world)
@@ -178,8 +180,9 @@ function _pushforward_plan(::Val{B}, config, plan, xs, ds) where {B}
 end
 
 for f in (forward_call, _call_opaque)
-    @eval jvp(::typeof($f), args::Tuple, ds::Tuple) = _nested_forward(Val(1), $f, args, ds)
-    @eval jvp_batch(w::Val, ::typeof($f), args::Tuple, ds::Tuple) = _nested_forward(
+    @eval forward_rule(::typeof($f), args::Tuple, ds::Tuple) = _nested_forward(
+        Val(1), $f, args, ds)
+    @eval forward_rule(w::Val, ::typeof($f), args::Tuple, ds::Tuple) = _nested_forward(
         w, $f, args, ds)
 end
 

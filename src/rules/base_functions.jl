@@ -60,20 +60,13 @@ end
 _kept_for_cumulated(::typeof(cumsum), X) = nothing
 _kept_for_cumulated(::typeof(cumprod), X) = copy(X)
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_cumulate)}, ::Type,
-        dims::EnzymeCore.Annotation, f::EnzymeCore.Annotation, A::EnzymeCore.Annotation)
-    B = _cumulate(dims.val, f.val, A.val)
-    dB = make_shadow(B)
+function keep(::ReverseConfig, ::typeof(_cumulate), B, (_, f, A)::Tuple{Any,Any,Any})
     # The program may modify both arrays before the reverse pass
-    return _ER.AugmentedReturn(B, dB,
-        (dB, _kept_for_cumulated(f.val, A.val), _kept_for_cumulated(f.val, B)))
+    return (_kept_for_cumulated(f, A), _kept_for_cumulated(f, B))
 end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_cumulate)}, ::Type, (dB, X, B),
-        dims::EnzymeCore.Annotation, f::EnzymeCore.Annotation, A::EnzymeCore.Annotation)
-    A isa EnzymeCore.Duplicated && _add_cumulated!(f.val, A.dval, dB, X, B, dims.val)
-    fill!(dB, zero(eltype(dB)))
+function reverse_rule(::ReverseConfig, ::typeof(_cumulate), dB, (X, B),
+        (dims, f, _)::Tuple{Any,Any,Any}, (_, _, ∂A)::Tuple)
+    ∂A !== nothing && _add_cumulated!(f, ∂A, dB, X, B, dims)
     return (nothing, nothing, nothing)
 end
 
@@ -135,19 +128,11 @@ function _range_cotangents(f, dr)
     # `a:step:b` stops before `b`, which does not move the elements
     return (start, step, f isa Colon ? zero(start) : nothing)
 end
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_float_range)}, ::Type,
-        f::EnzymeCore.Annotation, args::Vararg{EnzymeCore.Annotation,3})
-    r = _float_range(f.val, map(a -> a.val, args)...)
-    dr = make_shadow(r)
-    return _ER.AugmentedReturn(r, dr, dr)
-end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_float_range)}, ::Type, dr,
-        f::EnzymeCore.Annotation, args::Vararg{EnzymeCore.Annotation,3})
-    grads = map((a, d) -> a isa EnzymeCore.Active ? d : nothing, args,
-        _range_cotangents(f.val, dr))
-    fill!(dr, zero(eltype(dr)))
-    return (nothing, grads...)
+function reverse_rule(config::ReverseConfig, ::typeof(_float_range), dr, _,
+        (f, _...)::Tuple{Any,Vararg{Any,3}}, ::Tuple)
+    grads = _range_cotangents(f, dr)
+    return (
+        nothing, ntuple(k -> by_value(config, k + 1) ? grads[k] : nothing, Val(3))...)
 end
 
 _step_of(r) = step(r)
@@ -182,24 +167,14 @@ function _range_operation(f::_RangeOperator, x::Number, r::_FloatRange)
     return _range_through(y, f(x, r[1]), f(x, r[n]))
 end
 @noinline _range_through(y::_ConstantRange, first, last) = y.r
-function _ER.augmented_primal(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_range_through)},
-        ::Type, y::EnzymeCore.Annotation, first::EnzymeCore.Annotation,
-        last::EnzymeCore.Annotation)
-    # By a call, whose rule gives the derivative of the range to a forward mode around this one
-    r = _range_through(y.val, first.val, last.val)
-    dy = make_shadow(r)
-    return _ER.AugmentedReturn(r, dy, dy)
-end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_range_through)}, ::Type, dy,
-        y::EnzymeCore.Annotation, first::EnzymeCore.Annotation, last::EnzymeCore.Annotation)
+function reverse_rule(config::ReverseConfig, ::typeof(_range_through), dy,
+        _, (_, first, last)::Tuple{Any,Any,Any}, ::Tuple)
     a, b, _ = _range_cotangents(Base.range_start_stop_length, dy)
-    fill!(dy, zero(eltype(dy)))
     return (
-        nothing, first isa EnzymeCore.Active ? _value_cotangent(first.val, a) : nothing,
-        last isa EnzymeCore.Active ? _value_cotangent(last.val, b) : nothing)
+        nothing, by_value(config, 2) ? _value_cotangent(first, a) : nothing,
+        by_value(config, 3) ? _value_cotangent(last, b) : nothing)
 end
-@inline function jvp(
+@inline function forward_rule(
         ::typeof(_range_through), xs::Tuple{_ConstantRange,Any,Any}, dxs::Tuple)
     # By a call too, for a forward mode around this one
     y = _range_through(xs...)
@@ -237,17 +212,14 @@ end
 
 @noinline _splat_hypot(x::Vector{T}) where {T} = hypot(x...)::T
 _hypot_partial(h, a) = iszero(h) ? zero(h) : a / h
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_splat_hypot)}, ::Type,
-        x::EnzymeCore.Annotation{<:Vector})
-    h = _splat_hypot(x.val)
-    return _ER.AugmentedReturn(h, nothing, (h, copy(x.val)))
+function keep(::ReverseConfig, ::typeof(_splat_hypot), h, (x,)::Tuple{Vector})
+    return (h, copy(x))
 end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_splat_hypot)}, dh, (h, a),
-        x::EnzymeCore.Annotation{<:Vector})
-    if x isa EnzymeCore.Duplicated && dh isa EnzymeCore.Active
+function reverse_rule(
+        ::ReverseConfig, ::typeof(_splat_hypot), dh, (h, a), ::Tuple{Vector}, (∂x,)::Tuple)
+    if ∂x !== nothing
         for i in eachindex(a)
-            x.dval[i] += dh.val * _hypot_partial(h, a[i])
+            ∂x[i] += dh * _hypot_partial(h, a[i])
         end
     end
     return (nothing,)
@@ -259,11 +231,11 @@ function _hypot_tangent(h, x, dx)
     end
     return d
 end
-@inline function jvp(::typeof(_splat_hypot), xs::Tuple{Vector}, dxs::Tuple)
+@inline function forward_rule(::typeof(_splat_hypot), xs::Tuple{Vector}, dxs::Tuple)
     h = _splat_hypot(xs[1])
     return (h, dxs[1] === nothing ? nothing : _hypot_tangent(h, xs[1], dxs[1]))
 end
-@inline function jvp_batch(
+@inline function forward_rule(
         ::Val{B}, ::typeof(_splat_hypot), xs::Tuple{Vector}, dxs::Tuple) where {B}
     h = _splat_hypot(xs[1])
     dxs[1] === nothing && return (h, nothing)
@@ -284,30 +256,19 @@ function _cat_block(dY, d::Int, As::Tuple, k::Int)
     places = (before + 1):(before + _size_along(As[k], d))
     return view(dY, ntuple(i -> i == d ? places : 1:size(dY, i), Val(ndims(dY)))...)
 end
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_cat_along)}, ::Type,
-        R::EnzymeCore.Annotation, dims::EnzymeCore.Annotation,
-        As::Vararg{EnzymeCore.Annotation,N}) where {N}
-    Y = _cat_along(R.val, dims.val, map(A -> A.val, As)...)
-    dY = make_shadow(Y)
-    return _ER.AugmentedReturn(Y, dY, dY)
-end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_cat_along)}, ::Type, dY,
-        R::EnzymeCore.Annotation, dims::EnzymeCore.Annotation,
-        As::Vararg{EnzymeCore.Annotation,N}) where {N}
-    vals = map(A -> A.val, As)
+function reverse_rule(config::ReverseConfig, ::typeof(_cat_along), dY, _,
+        (_, dims, As...)::Tuple{Any,Any,Vararg{Any,N}}, (_, _, ∂As...)::Tuple) where {N}
     grads = ntuple(Val(N)) do k
-        A = As[k]
-        if A isa EnzymeCore.Duplicated
-            A.dval .+= reshape(_cat_block(dY, dims.val, vals, k), size(A.val))
+        ∂A = ∂As[k]
+        if ∂A !== nothing
+            ∂A .+= reshape(_cat_block(dY, dims, As, k), size(As[k]))
             nothing
-        elseif A isa EnzymeCore.Active
-            _value_cotangent(A.val, only(_cat_block(dY, dims.val, vals, k)))
+        elseif by_value(config, k + 2)
+            _value_cotangent(As[k], only(_cat_block(dY, dims, As, k)))
         else
             nothing
         end
     end
-    fill!(dY, zero(eltype(dY)))
     return (nothing, nothing, grads...)
 end
 
@@ -321,21 +282,16 @@ function _slice_order(kw::NamedTuple, A::Matrix)
         collect(eachslice(A; dims = kw.dims)); Base.structdiff(kw, NamedTuple{(:dims,)})...)
 end
 _slice(A::Matrix, dims::Integer, i::Int) = dims == 1 ? view(A, i, :) : view(A, :, i)
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_sorted_slices)}, ::Type,
-        kw::EnzymeCore.Annotation, A::EnzymeCore.Annotation{<:Matrix})
-    Y = _sorted_slices(kw.val, A.val)
-    dY = make_shadow(Y)
-    return _ER.AugmentedReturn(Y, dY, (dY, _slice_order(kw.val, A.val)))
+function keep(::ReverseConfig, ::typeof(_sorted_slices), _, (kw, A)::Tuple{Any,Matrix})
+    return _slice_order(kw, A)
 end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_sorted_slices)}, ::Type,
-        (dY, order), kw::EnzymeCore.Annotation, A::EnzymeCore.Annotation{<:Matrix})
-    if A isa EnzymeCore.Duplicated
+function reverse_rule(::ReverseConfig, ::typeof(_sorted_slices), dY,
+        order, (kw, _)::Tuple{Any,Matrix}, (_, ∂A)::Tuple)
+    if ∂A !== nothing
         for (new, old) in enumerate(order)
-            _slice(A.dval, kw.val.dims, old) .+= _slice(dY, kw.val.dims, new)
+            _slice(∂A, kw.dims, old) .+= _slice(dY, kw.dims, new)
         end
     end
-    fill!(dY, zero(eltype(dY)))
     return (nothing, nothing)
 end
 
@@ -371,23 +327,18 @@ function _lu_in_place!(A::_RealMat)
     F.info == 0 || throw(LinearAlgebra.SingularException(F.info))
     return LinearAlgebra.LU{eltype(A),typeof(A),typeof(F.ipiv)}(A, F.ipiv, F.info)
 end
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_lu_unchecked)}, ::Type,
-        A::EnzymeCore.Annotation{<:_RealMat})
-    F = _lu_unchecked(A.val)
-    dF = typeof(F)(zero(F.factors), F.ipiv, F.info)
+function keep(::ReverseConfig, ::typeof(_lu_unchecked), F, ::Tuple{_RealMat})
     # `F` itself: `_lu_in_place!` only reads it
-    return _ER.AugmentedReturn(F, dF, (F, dF))
+    return F
 end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_lu_unchecked)}, ::Type, (F, dF),
-        A::EnzymeCore.Annotation{<:_RealMat})
-    A isa EnzymeCore.Duplicated && (A.dval .+= _lu_cotangent(F, dF.factors))
-    fill!(dF.factors, zero(eltype(dF.factors)))
+function reverse_rule(
+        ::ReverseConfig, ::typeof(_lu_unchecked), dF, F, ::Tuple{_RealMat}, (∂A,)::Tuple)
+    ∂A !== nothing && (∂A .+= _lu_cotangent(F, dF.factors))
     return (nothing,)
 end
-@inline jvp(::typeof(_lu_unchecked), xs::Tuple{_RealMat}, dxs::Tuple) = jvp(lu, xs, dxs)
-@inline jvp_batch(b::Val, ::typeof(_lu_unchecked), xs::Tuple{_RealMat}, dxs::Tuple) = jvp_batch(
+@inline forward_rule(::typeof(_lu_unchecked), xs::Tuple{_RealMat}, dxs::Tuple) = forward_rule(
+    lu, xs, dxs)
+@inline forward_rule(b::Val, ::typeof(_lu_unchecked), xs::Tuple{_RealMat}, dxs::Tuple) = forward_rule(
     b, lu, xs, dxs)
 
 function _write_triangle!(A::AbstractMatrix, F::AbstractMatrix, upper::Bool)
@@ -419,41 +370,30 @@ const _RealPivoted = LinearAlgebra.CholeskyPivoted{<:LinearAlgebra.BlasReal,<:Ma
 _with_factors(F::_RealPivoted, X) = typeof(F)(X, F.uplo, F.piv, F.rank, F.tol, F.info)
 _without_pivot(F::_RealPivoted) = LinearAlgebra.Cholesky(F.factors, F.uplo, F.info)
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_cholesky_pivoted)},
-        ::Type, A::EnzymeCore.Annotation{<:_RealMat})
-    F = _cholesky_pivoted(A.val)
-    dF = _with_factors(F, zero(F.factors))
-    return _ER.AugmentedReturn(F, dF, (F, dF))
+function keep(::ReverseConfig, ::typeof(_cholesky_pivoted), F, ::Tuple{_RealMat})
+    return F
 end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_cholesky_pivoted)}, ::Type,
-        (F, dF), A::EnzymeCore.Annotation{<:_RealMat})
-    A isa EnzymeCore.Duplicated &&
-        (view(A.dval, F.piv, F.piv) .+= _cholesky_cotangent(_without_pivot(F), dF.factors))
-    fill!(dF.factors, zero(eltype(dF.factors)))
+function reverse_rule(::ReverseConfig, ::typeof(_cholesky_pivoted),
+        dF, F, ::Tuple{_RealMat}, (∂A,)::Tuple)
+    ∂A !== nothing &&
+        (view(∂A, F.piv, F.piv) .+= _cholesky_cotangent(_without_pivot(F), dF.factors))
     return (nothing,)
 end
 function _pivoted_tangent(F::_RealPivoted, dA)
     return _with_factors(F, _cholesky_tangent(_without_pivot(F), dA[F.piv, F.piv]).factors)
 end
 
-function _ER.augmented_primal(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_solve_pivoted)},
-        ::Type, F::EnzymeCore.Annotation{<:_RealPivoted}, B::EnzymeCore.Annotation)
-    X = _solve_pivoted(F.val, B.val)
-    dX = make_shadow(X)
-    return _ER.AugmentedReturn(
-        X, dX, (dX, copy(X), _with_factors(F.val, copy(F.val.factors))))
+function keep(::ReverseConfig, ::typeof(_solve_pivoted), X, (F, _)::Tuple{_RealPivoted,Any})
+    return (copy(X), _with_factors(F, copy(F.factors)))
 end
-function _ER.reverse(::_ER.RevConfig, ::EnzymeCore.Const{typeof(_solve_pivoted)}, ::Type,
-        (dX, X, G), F::EnzymeCore.Annotation{<:_RealPivoted}, B::EnzymeCore.Annotation)
+function reverse_rule(::ReverseConfig, ::typeof(_solve_pivoted), dX,
+        (X, G), ::Tuple{_RealPivoted,Any}, (∂F, ∂B)::Tuple)
     dB = _solve_pivoted(G, dX)
-    if F isa EnzymeCore.Duplicated
-        _solve_factors_rev!(_without_pivot(F.dval), _without_pivot(G),
+    if ∂F !== nothing
+        _solve_factors_rev!(_without_pivot(∂F), _without_pivot(G),
             _rows(dB, G.piv), _rows(X, G.piv))
     end
-    B isa EnzymeCore.Duplicated && (B.dval .+= dB)
-    fill!(dX, zero(eltype(dX)))
+    ∂B !== nothing && (∂B .+= dB)
     return (nothing, nothing)
 end
 function _solve_pivoted_tangent(F::_RealPivoted, X, dF, dB)
@@ -477,19 +417,13 @@ end
 @noinline _sqrt_equation(S::Matrix, C::Matrix) = LinearAlgebra.sylvester(S, S, -C)
 _like_factor(S::Matrix, C) = Matrix{eltype(S)}(C)
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dense_sqrt)}, ::Type,
-        A::EnzymeCore.Annotation{<:_RealMat})
-    S = _dense_sqrt(A.val)
-    dS = make_shadow(S)
-    return _ER.AugmentedReturn(S, dS, (copy(S), dS))
+function keep(::ReverseConfig, ::typeof(_dense_sqrt), S, ::Tuple{_RealMat})
+    return copy(S)
 end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_dense_sqrt)}, ::Type, (S, dS),
-        A::EnzymeCore.Annotation{<:_RealMat})
-    A isa EnzymeCore.Duplicated &&
-        (A.dval .+= real(_sqrt_equation(Matrix(S'), Matrix(_natural(dS)))))
-    zero_shadow!(dS)
+function reverse_rule(
+        ::ReverseConfig, ::typeof(_dense_sqrt), dS, S, ::Tuple{_RealMat}, (∂A,)::Tuple)
+    ∂A !== nothing &&
+        (∂A .+= real(_sqrt_equation(Matrix(S'), Matrix(_natural(dS)))))
     return (nothing,)
 end
 _dense_sqrt_tangent(S, dA) = _sqrt_equation(S, _like_factor(S, dA))
@@ -507,12 +441,12 @@ for (call, X, tangent) in (
     (:_sqrt_equation, :(Tuple{Matrix,Matrix}),
         :((y, xs, d) -> _sqrt_equation_tangent(xs[1], y, d[1], d[2]))))
     @eval begin
-        @inline function jvp(::typeof($call), xs::$X, dxs::Tuple)
+        @inline function forward_rule(::typeof($call), xs::$X, dxs::Tuple)
             y = $call(xs...)
             all(isnothing, dxs) && return (y, nothing)
             return (y, to_tangent(y, $tangent(y, xs, dxs)))
         end
-        @inline function jvp_batch(
+        @inline function forward_rule(
                 ::Val{B}, ::typeof($call), xs::$X, dxs::Tuple) where {B}
             y = $call(xs...)
             all(isnothing, dxs) && return (y, nothing)

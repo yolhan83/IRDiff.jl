@@ -1,4 +1,5 @@
-# Forward mode in several directions at once: batched tangents (`TangentBatch{B,T}`), `_BatchDual{B,T}`, and `jvp_batch` rules
+# Forward mode in several directions at once: batched tangents (`TangentBatch{B,T}`), `_BatchDual{B,T}`, and the rules
+# for several directions
 #
 # Evaluates `B` directional derivatives simultaneously in a single primal pass.
 # All mutating operations mutate the primal ONCE and update all `B` tangent lanes.

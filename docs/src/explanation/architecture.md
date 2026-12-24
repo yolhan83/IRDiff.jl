@@ -48,7 +48,7 @@ reachability seeds belong to individual queries. They never alter the structural
 | `src/core/` | types and configuration, shadows, tape, plans already compiled |
 | `src/compiler/` | capture of the code, passes that change it before it is differentiated, compilation of the result |
 | `src/analysis/` | facts about the code: activity, memory, values to record, derivatives that would be lost |
-| `src/rules/` | rules of reverse mode; `arrays/` for whole arrays, `forward/` and `batch/` for forward mode |
+| `src/rules/` | the rules: how they are written is in `rule_system.jl`. `arrays/` for whole arrays, `forward/` and `batch/` for forward mode |
 | `src/reverse/` | the two passes of reverse mode, and the functions that prepare and run them |
 | `src/forward/` | the single pass of forward mode, and the functions that prepare and run it |
 

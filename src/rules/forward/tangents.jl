@@ -1,4 +1,4 @@
-# Forward mode: tangent representation and `jvp` rules
+# Forward mode: tangent representation and `forward_rule` rules
 #
 # The tangent of a value `x::T` is either `nothing` (statically constant) or another `T`
 # (non-differentiable components such as integers or array sizes are copied from the primal).

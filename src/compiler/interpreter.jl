@@ -2,7 +2,7 @@
 
 # The code inferred for one configuration contains its inlining decisions: the owner holds every option that
 # `CC.src_inlining_policy` reads. Forward and reverse mode, for instance, keep different calls atomic.
-# `rule_world` partitions the cache whenever a new AD rule (rrule/frule/EnzymeRules/@import_chainrule/jvp)
+# `rule_world` partitions the cache whenever a new AD rule (rrule/frule/EnzymeRules/@import_chainrule/forward_rule)
 # is defined, so previously inlined callees are re-inferred with updated inlining barriers.
 #
 # A search of the types of boxed variables (`boxes.jl`) has a cache of its own: each inference must see all the writes. Two
@@ -147,7 +147,7 @@ const _ALWAYS_INLINE_HELPERS = _functions([
     return false
 end
 
-# Additional calls kept atomic in forward mode only (each one has a `jvp` or an `frule`).
+# Additional calls kept atomic in forward mode only (each one has a `forward_rule` or an `frule`).
 const _FWD_BLOCKED_MATH_FUNCS = _functions([
     Base.rem, Base.mod, Base.mod2pi, Base.rem2pi, Base.ldexp,
     Base.sinpi, Base.cospi, Base.sincospi, Base.sinc, Base.cosc,
@@ -177,6 +177,8 @@ function _should_block_inlining_forward(
         _kw_enzyme_rule(
             f_val, TypeRef(Tuple{_raw_types(arg_params)...}), interp.config, true) !==
         :recurse &&
+            return true
+        _forward_rule_takes_config(f_val, TypeRef(Tuple{_raw_types(arg_params)...})) &&
             return true
         K = _unwrap_type(arg_params[2])
         if K.type isa DataType && isdefined(K.type, :instance) &&
@@ -209,11 +211,10 @@ function _should_block_inlining_forward(
     catch
         return false
     end)
-    # `jvp` rules of other packages; those of Base and its standard libraries are covered above
+    # The rules for functions of other packages; those of Base and its standard libraries are covered above
     mi.def isa Method &&
         !(nameof(Base.moduleroot(mi.def.module)) in (:Core, :Base, :LinearAlgebra)) &&
-        hasmethod(
-            jvp, Tuple{Core.Typeof(f_val.f),Tuple{_raw_types(arg_params)...},Tuple}) &&
+        has_forward_rule(f_val, argtypes) &&
         return true
     is_enzyme_inactive(f_val, argtypes, true) && return true
     # Its code is differentiated
@@ -466,7 +467,7 @@ function _is_rewritten_operation(f::FuncRef, args::TypeList, types::TypeList)::B
            _is_object_copy(f, types)
 end
 
-# Registered EnzymeRules & imported ChainRules (`src/rules/`)
+# The rules of IRDiff, those of `EnzymeRules`, and those imported from ChainRules (`src/rules/`)
 function _has_reverse_rule(
         interp::IRDiffInterpreter, mi::MethodInstance, f::FuncRef, args::TypeList)::Bool
     config = interp.config
@@ -477,9 +478,10 @@ function _has_reverse_rule(
     end)
     is_enzyme_inactive(f, tt, true) && return true
     _kw_enzyme_rule(f, tt, config, false) === :enzyme && return true
+    has_rule(f, tt) && return true
     # Its code is differentiated
     ignores_rules(f, tt) && return false
-    has_enzyme_rule(f, tt, !config.enzyme_rules) && return true
+    config.enzyme_rules && has_enzyme_rule(f, tt) && return true
     is_imported_chainrule(f, tt) && return true
     # The rules of ChainRules.jl for Base functions are slower than differentiating their body
     in_linalg = mi.def isa Method && mi.def.module === LinearAlgebra

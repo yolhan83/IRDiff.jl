@@ -80,42 +80,40 @@ function _remove_position!(
     return nothing
 end
 
+modifies(::typeof(_set_entry!)) = (1,)
+
 _value_cotangent(v::Real, d) = convert(typeof(v), real(d))
 _value_cotangent(v, d) = convert(typeof(v), d)
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_set_entry!)}, ::Type,
-        A::EnzymeCore.Annotation{<:_SparseStore}, v::EnzymeCore.Annotation,
-        I::Vararg{EnzymeCore.Annotation})
-    k, added, n, old = _run_set_entry!(A.val, v.val, map(i -> i.val, I)...)
-    added && A isa EnzymeCore.Duplicated && _add_zero_entry!(A.dval, A.val, k)
-    return _ER.AugmentedReturn(nothing, nothing, (k, added, n, old))
+function augmented_rule(::ReverseConfig, ::typeof(_set_entry!),
+        (A, v, I...)::Tuple{_SparseStore,Any,Vararg{Any}}, (∂A, _, _...)::Tuple)
+    k, added, n, old = _run_set_entry!(A, v, I...)
+    added && ∂A !== nothing && _add_zero_entry!(∂A, A, k)
+    return (nothing, nothing, (k, added, n, old))
 end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_set_entry!)}, ::Type, (
+function reverse_rule(config::ReverseConfig, ::typeof(_set_entry!), _, (
             k, added, n, old),
-        A::EnzymeCore.Annotation{<:_SparseStore}, v::EnzymeCore.Annotation,
-        I::Vararg{EnzymeCore.Annotation})
-    d = zero(eltype(A.val))
+        (A, v, I...)::Tuple{_SparseStore,Any,Vararg{Any}}, (∂A, _, _...)::Tuple)
+    d = zero(eltype(A))
     if k != 0
-        if A isa EnzymeCore.Duplicated
-            values = SparseArrays.nonzeros(A.dval)
+        if ∂A !== nothing
+            values = SparseArrays.nonzeros(∂A)
             d = values[k]
             values[k] = zero(d)
         end
         if added
-            entries, idx = SparseArrays.nnz(A.val), map(i -> i.val, I)
-            if A isa EnzymeCore.Duplicated
-                _remove_value!(SparseArrays.nonzeros(A.dval), n, entries, k)
+            entries, idx = SparseArrays.nnz(A), I
+            if ∂A !== nothing
+                _remove_value!(SparseArrays.nonzeros(∂A), n, entries, k)
             end
-            _remove_value!(SparseArrays.nonzeros(A.val), n, entries, k)
-            _remove_position!(A.val, n, entries, k, idx...)
-            A isa EnzymeCore.Duplicated && _share_positions!(A.dval, A.val)
+            _remove_value!(SparseArrays.nonzeros(A), n, entries, k)
+            _remove_position!(A, n, entries, k, idx...)
+            ∂A !== nothing && _share_positions!(∂A, A)
         else
-            SparseArrays.nonzeros(A.val)[k] = old
+            SparseArrays.nonzeros(A)[k] = old
         end
     end
-    return (nothing, v isa EnzymeCore.Active ? _value_cotangent(v.val, d) : nothing,
+    return (nothing, by_value(config, 2) ? _value_cotangent(v, d) : nothing,
         map(_ -> nothing, I)...)
 end
 
@@ -126,13 +124,13 @@ function _set_entry_tangent!(dA::_SparseStore, A, dv, k::Int, added::Bool)
     k == 0 || (SparseArrays.nonzeros(dA)[k] = dv === nothing ? zero(eltype(dA)) : dv)
     return nothing
 end
-function jvp(
+function forward_rule(
         ::typeof(_set_entry!), xs::Tuple{_SparseStore,Number,Vararg{Integer}}, dxs::Tuple)
     k, added, _, _ = _run_set_entry!(xs...)
     _set_entry_tangent!(dxs[1], xs[1], dxs[2], k, added)
     return (nothing, nothing)
 end
-function jvp_batch(::Val{B}, ::typeof(_set_entry!),
+function forward_rule(::Val{B}, ::typeof(_set_entry!),
         xs::Tuple{_SparseStore,Number,Vararg{Integer}}, dxs::Tuple) where {B}
     k, added, _, _ = _run_set_entry!(xs...)
     for b in 1:B
@@ -157,6 +155,8 @@ Returns nothing.
     end
     return nothing
 end
+
+modifies(::typeof(_set_region!)) = (1,)
 
 # The element of `C` that an entry of `A` receives, nothing for an entry outside of the region
 struct _RegionMap{P}
@@ -220,41 +220,39 @@ end
 _add_to_source!(dC::PartialMatrix, d, J::CartesianIndex) = _add_entry!(dC, d, Tuple(J)...)
 _add_to_source!(dC::AbstractArray, d, J::CartesianIndex) = (dC[J] += d; nothing)
 
-function _ER.augmented_primal(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_set_region!)}, ::Type,
-        A::EnzymeCore.Annotation{<:_SparseStore}, C::EnzymeCore.Annotation,
-        how::EnzymeCore.Annotation, idx::Vararg{EnzymeCore.Annotation})
-    old = copy(A.val)
-    _set_region!(A.val, C.val, how.val, map(i -> i.val, idx)...)
-    A isa EnzymeCore.Duplicated && _set_content!(A.dval, _zero_like(A.val, eltype(A.val)))
-    return _ER.AugmentedReturn(nothing, nothing, old)
+function augmented_rule(::ReverseConfig, ::typeof(_set_region!),
+        (A, C, how, idx...)::Tuple{_SparseStore,Any,Any,Vararg{Any}},
+        (∂A, _, _, _...)::Tuple)
+    old = copy(A)
+    _set_region!(A, C, how, idx...)
+    ∂A !== nothing && _set_content!(∂A, _zero_like(A, eltype(A)))
+    return (nothing, nothing, old)
 end
-function _ER.reverse(
-        ::_ER.RevConfig, ::EnzymeCore.Const{typeof(_set_region!)}, ::Type, old,
-        A::EnzymeCore.Annotation{<:_SparseStore}, C::EnzymeCore.Annotation,
-        how::EnzymeCore.Annotation, idx::Vararg{EnzymeCore.Annotation})
-    dv = zero(eltype(A.val))
-    if A isa EnzymeCore.Duplicated
-        at = map(i -> i.val, idx)
-        region, region_size = _region_map(A.val, at...), _region_size(A.val, at...)
-        before, new = _zero_like(old, eltype(A.val)), copy(SparseArrays.nonzeros(A.dval))
+function reverse_rule(config::ReverseConfig, ::typeof(_set_region!), _, old,
+        (A, C, how, idx...)::Tuple{_SparseStore,Any,Any,Vararg{Any}},
+        (∂A, ∂C, _, _...)::Tuple)
+    dv = zero(eltype(A))
+    if ∂A !== nothing
+        at = idx
+        region, region_size = _region_map(A, at...), _region_size(A, at...)
+        before, new = _zero_like(old, eltype(A)), copy(SparseArrays.nonzeros(∂A))
         total = Ref(dv)
-        _each_entry(A.val) do k, I
+        _each_entry(A) do k, I
             J = _place(region, I)
             if J === nothing
                 _add_entry!(before, new[k], Tuple(I)...)
-            elseif C isa EnzymeCore.Active
+            elseif by_value(config, 2)
                 total[] += new[k]
-            elseif C isa EnzymeCore.Duplicated
+            elseif ∂C !== nothing
                 _add_to_source!(
-                    C.dval, new[k], _source_index(C.val, how.val, region_size, J))
+                    ∂C, new[k], _source_index(C, how, region_size, J))
             end
         end
         dv = total[]
-        _set_content!(A.dval, before)
+        _set_content!(∂A, before)
     end
-    _set_content!(A.val, old)
-    return (nothing, C isa EnzymeCore.Active ? _value_cotangent(C.val, dv) : nothing,
+    _set_content!(A, old)
+    return (nothing, by_value(config, 2) ? _value_cotangent(C, dv) : nothing,
         nothing, map(_ -> nothing, idx)...)
 end
 
@@ -290,11 +288,12 @@ function _set_region_tangents!(dAs::Tuple, dCs::Tuple, A, C, how, idx...)
     end
     return nothing
 end
-function jvp(::typeof(_set_region!), xs::Tuple{_SparseStore,Any,Any,Vararg}, dxs::Tuple)
+function forward_rule(
+        ::typeof(_set_region!), xs::Tuple{_SparseStore,Any,Any,Vararg}, dxs::Tuple)
     _set_region_tangents!((dxs[1],), (dxs[2],), xs...)
     return (nothing, nothing)
 end
-function jvp_batch(::Val{B}, ::typeof(_set_region!),
+function forward_rule(::Val{B}, ::typeof(_set_region!),
         xs::Tuple{_SparseStore,Any,Any,Vararg}, dxs::Tuple) where {B}
     _set_region_tangents!(
         ntuple(b -> _lane(dxs[1], b), Val(B)), ntuple(b -> _lane(dxs[2], b), Val(B)), xs...)

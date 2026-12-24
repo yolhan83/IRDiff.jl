@@ -115,7 +115,7 @@ Check whether a custom `EnzymeCore.EnzymeRules.augmented_primal` method exists
 for `(IRDiffRevConfig, Const{typeof(f)}, ...)` or `(RevConfig, Annotation{typeof(f)}, ...)`,
 ignoring generic fallbacks.
 """
-function has_enzyme_rule(f::FuncRef, argtypes::TypeRef, own_only::Bool = false,
+function has_enzyme_rule(f::FuncRef, argtypes::TypeRef,
         kw::TypeRef = TypeRef(Nothing))::Bool
     ts = _type_list(argtypes.type)
     FT = Core.Typeof(f.f)
@@ -137,7 +137,6 @@ function has_enzyme_rule(f::FuncRef, argtypes::TypeRef, own_only::Bool = false,
 
     dummy_func_ann = EnzymeCore.Const{_IRDiffDummyCallable}
     for m in ms
-        own_only && m.module !== IRDiff && continue
         kw.type !== Nothing && !_accepts_keywords(m, kw) && continue
         typeintersect(m.sig, full_query_sig.type) === Union{} && continue
         params = _params(m.sig)
@@ -225,7 +224,7 @@ function _kw_enzyme_rule(
     ignores_rules(inner, inner_tt) && return :recurse
     _inactive(ts[1].type) || _has_inactive_kwarg(F, inner_tt.type) || return :recurse
     if !forward
-        return has_enzyme_rule(inner, inner_tt, false, ts[1]) ? :enzyme : :recurse
+        return has_enzyme_rule(inner, inner_tt, ts[1]) ? :enzyme : :recurse
     end
     return has_enzyme_forward_rule(inner, inner_tt, false, ts[1], 0) ? :enzyme : :recurse
 end

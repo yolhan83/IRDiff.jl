@@ -110,3 +110,41 @@ function _annotated_argument!(annotate::A, s::_PassStmt, a::Operand)::_Annotated
     return _Annotated(
         Operand(emit!(s, Expr(:call, EnzymeCore.Const, _raw(x)), D)), D, Operand(nothing))
 end
+
+# What a rule of IRDiff receives (`rules/rule_system.jl`), the same in both passes
+function _rule_config(s::_PassStmt, call::CallParts)::Operand
+    result = _return_annotation(s.ctx, s.act, call.fn, call.args, s.typ) <:
+             EnzymeCore.Active
+    values = Bool[_orig_activity(s, a) == ACT_ACTIVE for a in call.args]
+    restores = s.idx in s.ctx.analysis.overwritten_stmts
+    return Operand(_reverse_config(result, values, restores, s.ctx.config))
+end
+# The values and the shadows, as two tuples, and the references where the rule accumulates the derivative of the arguments
+# that hold both numbers and memory
+function _rule_arguments!(
+        s::_PassStmt, args::Vector{Operand})::Tuple{Operand,Operand,Vector{Operand}}
+    xs, dxs = _resolve_all(s, args), Operand[]
+    refs = fill(Operand(nothing), length(args))
+    for (k, a) in enumerate(args)
+        sh, act, T = get_shadow(s, a), _orig_activity(s, a),
+        TypeRef(widen_type(_orig_type(s, a).type))
+        if _raw(sh) === nothing || act == ACT_CONST || act == ACT_ACTIVE
+            # Those of a broadcast go to its `_BCShadow`, whatever its activity
+            T.type <: Base.Broadcast.Broadcasted || (sh = Operand(nothing))
+        elseif act == ACT_MIXED && !(T.type <: Base.Broadcast.Broadcasted)
+            sh = Operand(emit!(s,
+                Expr(:call, GlobalRef(IRDiff, :_to_mixed_ref), _raw(xs[k]), _raw(sh)),
+                TypeRef(Base.RefValue{T.type})))
+            refs[k] = sh
+        elseif !(T.type <: Union{Base.Broadcast.Broadcasted,AbstractRange})
+            # The shadow of a range is an array
+            sh = _full_shadow!(s, xs[k], sh, T)
+        end
+        push!(dxs, sh)
+    end
+    function tuple!(vs)
+        Operand(emit!(
+            s, Expr(:call, Core.tuple, _raws(vs)...), _builder_tuple_type(s, vs)))
+    end
+    return tuple!(xs), tuple!(dxs), refs
+end
