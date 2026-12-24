@@ -51,6 +51,10 @@ end
     return (z isa C ? z : d)::C
 end
 
+@inline function _open_mixed_cotangent(::Type{MixedCotangent{C,F}}, d, sh) where {C,F}
+    return MixedCotangent{C,F}(_union_cotangent(C, d), sh)
+end
+
 # Cotangent of a returned value that came as `nothing` (no derivative): zero, any other is kept as it is
 @inline _nothing_cotangent(::Type{C}, ::Nothing) where {C} = zero_rgrad(C)
 @inline _nothing_cotangent(::Type{C}, d) where {C} = d

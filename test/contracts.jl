@@ -34,6 +34,19 @@ _ct_set!(b, v) = (b.v = v; nothing)
 @noinline _ct_int(x::Integer) = x + 1
 @noinline _ct_int(x::Int) = x + 100
 
+@noinline _ct_arrays(x, c::Bool) = (m = c ? sum(x; dims = 1) : nothing; (x .^ 2, m, 2x))
+@noinline _ct_number_and_array(x, c::Bool) = (m = c ? 3 .* x : nothing; (sum(x), m))
+@noinline _ct_array_and_number(x, c::Bool) = (s = c ? sum(x) : nothing; (x .^ 2, s))
+@noinline _ct_two_kinds(x, c::Bool) = (m = c ? x[:, 1] : x .^ 2; (2x, m))
+@noinline _ct_receives(t::Tuple) = sum(t[1]) + (t[2] === nothing ? 0.0 : t[2]^2)
+@noinline function _ct_in_place(x, c::Bool)
+    y = similar(x)
+    y .= x .^ 2
+    m = c ? similar(x, size(x, 2)) : nothing
+    m === nothing || (m .= x[1, :])
+    return y, m
+end
+
 abstract type _CtShape end
 for n in 1:6
     T = Symbol(:_CtShape, n)
@@ -399,6 +412,40 @@ _ct_through(x, b) = (b .= x; sum(abs2, b))
         @test @invokelatest(m.plan(Base.get_world_counter())) == (8.0, 12.0)
         @test @invokelatest(m.plan(world)) == (4.0, 4.0)
         @test @invokelatest(m.plan(Base.get_world_counter())) == (8.0, 12.0)
+    end
+
+    # The type of such a tuple is not concrete for Julia: `Tuple{Matrix{Float64},Union{Nothing,Matrix{Float64}}}`
+    @testset "A tuple with an element that may be nothing" begin
+        x = [0.3 0.7 1.1; 0.9 0.4 1.3]
+        total(m) = m === nothing ? 0.0 : sum(abs2, m)
+        in_loop(x) =
+            sum(1:3) do k
+                y, m = _ct_in_place(x, isodd(k))
+                k * sum(abs2, y) + total(m)
+            end
+        # The arrays of the result are modified afterwards
+        function modified(x)
+            y, m = _ct_in_place(x, true)
+            y .*= 2
+            m === nothing || (m .= m .^ 2)
+            return sum(y) + total(m)
+        end
+        fs = Any[in_loop, modified]
+        for c in (true, false)
+            push!(fs, x -> sum(_ct_arrays(x, c)[1]))
+            push!(fs, x -> ((y, m, r) = _ct_arrays(x, c); sum(y .* r) + total(m)))
+            push!(fs, x -> ((s, m) = _ct_number_and_array(x, c); s^2 + total(m)))
+            push!(
+                fs, x -> ((y, s) = _ct_array_and_number(x, c); sum(y) * something(s, 1.0)))
+            push!(fs, x -> ((y, m) = _ct_two_kinds(x, c); sum(y .^ 2) + sum(abs2, m)))
+            push!(fs, x -> _ct_receives(_ct_array_and_number(x, c)))
+        end
+        for f in fs, backend in _CT_BOTH
+            @test vec(DI.gradient(f, backend, x))≈_ct_fd(f, x) rtol=1e-6
+        end
+        g = fs[4]
+        H = DI.hessian(g, DI.SecondOrder(_CT_F, _CT_R), x)
+        @test H ≈ DI.hessian(g, DI.SecondOrder(_CT_F, _CT_F), x)
     end
 
     @testset "The tape drops its references" begin

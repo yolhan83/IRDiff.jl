@@ -134,6 +134,14 @@ end
     return Expr(:block, stmts...)
 end
 
+# A tuple whose elements have a known type, or one of a few: `Tuple{Matrix{Float64},Union{Nothing,Matrix{Float64}}}` for `return y, m` where
+# `m` may be `nothing`. Julia does not call it concrete, but a value has one of a few concrete types: its elements tell how to
+# differentiate it.
+Base.@assume_effects :foldable function _is_choice_of_tuples(@nospecialize(T))
+    T isa DataType && T <: Tuple && !Base.isvatuple(T) || return false
+    return all(F -> all(Base.isconcretetype, Base.uniontypes(F)), fieldtypes(T))
+end
+
 @inline function classify_type(::Type{T})::ActivityKind where {T}
     T === Union{} && return ACT_CONST
     T === Any && return ACT_ACTIVE
@@ -154,7 +162,7 @@ end
         return is_inactive_type(eltype(T)) ? ACT_CONST : ACT_DUPLICATED
     end
     if T <: Tuple || T <: NamedTuple
-        if !Base.isconcretetype(T)
+        if !Base.isconcretetype(T) && !_is_choice_of_tuples(T)
             return ACT_ACTIVE
         end
         fc = fieldcount(T)

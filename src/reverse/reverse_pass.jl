@@ -566,8 +566,13 @@ function _mixed_seed!(s::_RevStmt, sh::Operand)::Operand
     C, F = TypeRef(cotangent_type(R.type)), TypeRef(_mixed_fshadow_type(R))
     dy = _raw(s.dy) === nothing ?
          Operand(_materialize_zero_val!(s.b, s.block, R, C)) : s.dy
-    return Operand(emit!(s, Expr(:call, MixedCotangent, _raw(dy), _raw(sh)),
-        TypeRef(MixedCotangent{C.type,F.type})))
+    M = TypeRef(MixedCotangent{C.type,F.type})
+    # With elements of several possible types, the function called expects the type that covers them all
+    call = isconcretetype(C.type) && isconcretetype(F.type) ?
+           Expr(:call, MixedCotangent, _raw(dy), _raw(sh)) :
+           Expr(
+        :call, GlobalRef(IRDiff, :_open_mixed_cotangent), M.type, _raw(dy), _raw(sh))
+    return Operand(emit!(s, call, M))
 end
 # The cotangent of the result, as the reverse of the function called expects it
 function _child_seed!(s::_RevStmt, act::ActivityKind, R::TypeRef, layout::TapeLayout,
