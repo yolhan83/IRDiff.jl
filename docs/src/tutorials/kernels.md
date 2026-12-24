@@ -51,10 +51,15 @@ A kernel cannot make an array longer, so the memory of the reverse mode is reser
 first launch counts what must be kept, on copies of the arrays that the kernel writes: a gradient then launches three kernels. This
 memory grows with the number of items and of iterations.
 
+The memory of a group (`@localmem`) and that of an item (`@private`) end with the kernel, but the reverse pass needs them again. In
+the derivative, in both modes, they are parts of an array of the back end, also reserved before the launch. The items wait at the same
+barriers in the reverse pass, in the opposite order.
+
 Items that read the same entry of an array add to the same derivative. These sums are atomic, and their order is not fixed: the last
 digits of a gradient may change from one run to the next.
 
-KernelAbstractions 0.10.9 or later is needed.
+KernelAbstractions 0.10.9 or later is needed: before, its kernels did not go through KernelInterface. The rest of IRDiff works with
+KernelAbstractions 0.9 too.
 
 ## What works
 
@@ -66,8 +71,11 @@ KernelAbstractions 0.10.9 or later is needed.
 | `@index`, `@ndrange`, `@groupsize`, and the functions of KernelInterface that give a position or a size | yes | yes |
 | `@atomic y[i] += x`, `@atomic y[i] -= x` | yes | yes |
 | Any `@atomic` on an array of integers | yes | yes |
-| `@private` | yes | [planned](@ref Planned) |
-| `@synchronize`, `KI.barrier`, `KI.sub_group_barrier` | yes | [planned](@ref Planned) |
+| `@localmem`, `KI.localmemory`, `@private` | yes | yes |
+| `@synchronize`, `KI.barrier`, `KI.sub_group_barrier` | yes | yes |
+| `KI.shfl`, `KI.shfl_up`, `KI.shfl_down`, `KI.shfl_xor` | yes | yes |
+| `KI.sub_group_reduce`, `KI.sub_group_scan`, `KI.sub_group_exclusive_scan`, with any operation | yes | yes |
+| `KI.sub_group_any`, `KI.sub_group_all`, `KI.sub_group_ballot` | yes | yes |
 
 Second derivatives work with forward over reverse, and forward over forward:
 
@@ -84,12 +92,12 @@ which says to pass it as a `DI.Cache`.
 
 These throw an error that names the function, and never give a wrong derivative.
 
-- In reverse mode: `@private`, `@synchronize`, `KI.barrier` and `KI.sub_group_barrier`; a number that depends on the differentiated
-  arguments and that the function captures (pass it as an argument); arrays whose elements mix numbers of several types.
+- In reverse mode: a number that depends on the differentiated arguments and that the function captures (pass it as an argument);
+  arrays whose elements mix numbers of several types.
 - The second derivative, forward over reverse, of a kernel whose function captures arrays with derivatives.
-- `@localmem`, and `KI.localmemory`.
-- The functions of KernelInterface that exchange values between the items of a group: `shfl`, `shfl_up`, `shfl_down`,
-  `shfl_xor`, `sub_group_any`, `sub_group_all`, `sub_group_ballot`, `sub_group_reduce`, `sub_group_scan` and
-  `sub_group_exclusive_scan`.
 - `@print` and `KI._print`.
 - `@atomic` with another operation than `+` and `-`, and the atomic reads and writes, on an array with derivatives.
+- Groups as large as those of the kernel itself: a derivative uses more memory on the stack, so the back end may only accept smaller groups
+  for it. Its error gives the largest size.
+- A kernel that works in sub-groups, compiled by `KI.kernel_function` with other keyword arguments than `sub_group_size`: IRDiff cannot
+  find the width of its sub-groups.

@@ -372,6 +372,7 @@ function rewrite_calls!(
     numbers, verify = TypeRef(config.numbers.type), config.verify_ir
     # Reverse over forward reuses the already differentiated structured body.
     differentiated = !isempty(arg_types) && arg_types[1].type <: _ForwardClosure
+    config.overlay === nothing || _take_memory!(sci, arg_types)
     _rewrite_splats!(sci, arg_types)
     # Turn fully static `_apply_iterate` calls into direct calls (see below).
     _rewrite_static_apply!(sci.entry)

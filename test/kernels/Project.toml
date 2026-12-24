@@ -15,4 +15,4 @@ IRDiff = {path = "../.."}
 
 [compat]
 JLArrays = "0.5"
-KernelAbstractions = "0.10.9"
+KernelAbstractions = "0.10.10"

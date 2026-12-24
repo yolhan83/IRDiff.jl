@@ -14,6 +14,12 @@ Base.@assume_effects :foldable _is_value_array(@nospecialize(T))=T isa DataType 
                                                                  !(T <: DenseArray) &&
                                                                  isbitstype(T) &&
                                                                  fieldcount(T) > 0
+# A view of the array of a kernel, or a reshaped one. Its shadow is that of this array, which it shares, but its elements are still read
+# as any call: only the accesses to the array itself add with atomic operations.
+Base.@assume_effects :foldable function _wraps_memory(@nospecialize(T))
+    return any(
+        F -> F <: DenseArray || F <: AbstractArray && _wraps_memory(F), fieldtypes(T))
+end
 
 """
     _is_recursive_type(T)
@@ -59,7 +65,7 @@ end
        T === Core.TypeName || T === Method || T === Core.MethodInstance ||
        T <: AbstractADPlan || T <: _AbstractForwardClosure ||
        T <: MistyClosure || T <: Core.OpaqueClosure ||
-       T <: IRDiffConfig
+       T <: IRDiffConfig || T <: Val
         return true
     end
     EnzymeCore.EnzymeRules.inactive_type(T) && return true
@@ -142,7 +148,7 @@ end
     end
     if T <: AbstractArray || T <: Core.GenericMemory || T <: Core.GenericMemoryRef
         is_inactive_type(eltype(T)) && return ACT_CONST
-        return _is_value_array(T) ? ACT_ACTIVE : ACT_DUPLICATED
+        return _is_value_array(T) && !_wraps_memory(T) ? ACT_ACTIVE : ACT_DUPLICATED
     end
     if T <: Base.RefValue
         return is_inactive_type(eltype(T)) ? ACT_CONST : ACT_DUPLICATED

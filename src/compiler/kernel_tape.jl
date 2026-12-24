@@ -177,6 +177,8 @@ end
     data = T <: Base.IEEEFloat ? a.data : reinterpret(typeof(parts[1]), a.data)
     return _add_parts!(data, parts, (i - 1) * length(parts))
 end
+@inline atomic_add!(a::_SliceArray, x, i::Int) = atomic_add!(
+    KernelArray(a.data.data), x, a.data.offset + i)
 @inline _add_parts!(data, ::Tuple{}, start::Int) = nothing
 @inline function _add_parts!(data, parts::Tuple, start::Int)
     device_atomic_add!(data, convert(eltype(data), parts[1]), start + 1)
@@ -216,6 +218,8 @@ end
     dA, dy, _linear_index(dA, idx...))
 @inline _linear_index(dA::KernelArray, i::Integer) = i % Int
 @inline _linear_index(dA::KernelArray, i::CartesianIndex) = _linear_index(dA, Tuple(i)...)
+@inline _linear_index(dA::KernelArray, idx::Union{Integer,CartesianIndex}...) = _linear_index(
+    dA, Tuple(CartesianIndex(idx...))...)
 @inline _linear_index(dA::KernelArray, idx::Integer...) = Base._sub2ind(
     size(dA), map(i -> i % Int, idx)...)
 
@@ -279,6 +283,7 @@ function kernel_passes(
         config::ReverseConfig, table::Core.MethodTable, unsupported::Function,
         signature::Type{<:Tuple}, activities::Tuple; aliased::Bool = true)::_KernelPasses
     ad = _derived_config(_child_config(config.ad, aliased, false); overlay = table)
+    signature, target = _host_signature(signature)
     _check_kernel(ad, unsupported, signature)
     for (T, act) in zip(fieldtypes(signature), activities)
         act == ACT_CONST || _check_elements(T)
@@ -286,10 +291,10 @@ function kernel_passes(
     _check_lost_writes(TypeRef(signature), activities, ad)
     plan = get_or_compile_plan_by_type(signature, activities, ad)
     forward, reverse = _kernel_code(signature) do
-        (_to_static_closure(plan.fwds_mc.oc, true),
-            _to_static_closure(plan.rev_mc.oc, true))
+        (_to_static_closure(plan.fwds_mc.oc, target),
+            _to_static_closure(plan.rev_mc.oc, target))
     end
-    T = plan.tape_type.type
+    T = _with_device_arrays(plan.tape_type.type, target)
     writes = _call_params(TypeRef(signature), ad, get_world_counter()).mutated
     return _KernelPasses(
         forward, reverse, T, _tape_capacities(_static_source(forward), T), writes)
@@ -335,20 +340,6 @@ function _may_alias(xs::Tuple)::Bool
     return any(k -> ranges[k][2] > ranges[k + 1][1], 1:(length(ranges) - 1))
 end
 
-# What the reverse of a launch needs
-struct KernelRecord{P<:_KernelPasses,S<:Tuple,W<:Union{Nothing,_ArrayCopies},T}
-    passes::P
-    stacks::S
-    written::W             # the old content of the arrays, if the program needs it again
-    tangents::T            # those of `stacks`, for a second derivative
-end
-# What the tape of the program keeps: one type, also for a second derivative, whose records hold more. `nothing` when no item is asked.
-struct KernelKept{R<:Base.RefValue}
-    record::R
-end
-KernelKept(record::Union{Nothing,KernelRecord}) = KernelKept(Ref{Any}(record))
-EnzymeCore.EnzymeRules.inactive_type(::Type{<:KernelKept}) = true
-
 """
     KernelCall(launch, allocate, f, xs, df, dxs, activities[, tangents])
 
@@ -380,6 +371,49 @@ function KernelCall(launch, allocate, f, xs, df, dxs, activities, config::IRDiff
     return KernelCall(launch, allocate, f, xs, df, map(passed_shadow, dxs, activities),
         activities, (; config, xs = txs, df = tdf, dxs = passed))
 end
+function with_launch(c::KernelCall, launch::L) where {L}
+    return KernelCall(launch, c.allocate, c.f, c.xs, c.df, c.dxs, c.activities, c.tangents)
+end
+# The same call, with the memory that the kernel makes
+function call_with_memory(
+        c::KernelCall, sites::Vector{_MemorySite}, items::Int, groups::Int)
+    isempty(sites) && return c
+    xs, t = new_memory(c.allocate, sites, items, groups), c.tangents
+    return _add_memory(
+        c, xs, new_shadows(xs), t === nothing ? nothing : new_tangents(t.config, xs),
+        t === nothing ? nothing : new_tangents(t.config, xs))
+end
+function _add_memory(c::KernelCall, xs::Tuple, dxs::Tuple, txs, tdxs)
+    t = c.tangents
+    tangents = t === nothing ? nothing :
+               (; t.config, xs = (t.xs..., txs), t.df, dxs = (t.dxs..., tdxs))
+    return KernelCall(c.launch, c.allocate, KernelWithMemory(c.f), (c.xs..., xs),
+        c.df === nothing ? nothing : KernelWithMemory(c.df), (c.dxs..., dxs),
+        (c.activities..., ACT_DUPLICATED), tangents)
+end
+# The call `c` with the memory of the call `recorded`, and launched as it was
+function _with_memory_of(c::KernelCall, recorded::KernelCall)
+    c, t = with_launch(c, recorded.launch), recorded.tangents
+    recorded.f isa KernelWithMemory || return c
+    return _add_memory(c, recorded.xs[end], recorded.dxs[end],
+        t === nothing ? nothing : t.xs[end], t === nothing ? nothing : t.dxs[end])
+end
+# What the reverse of a launch needs
+struct KernelRecord{
+    C<:KernelCall,P<:_KernelPasses,S<:Tuple,W<:Union{Nothing,_ArrayCopies},T}
+    call::C                # with the memory that the kernel makes, see `kernel_memory.jl`
+    passes::P
+    stacks::S
+    written::W             # the old content of the arrays, if the program needs it again
+    tangents::T            # those of `stacks`, for a second derivative
+end
+# What the tape of the program keeps: one type, also for a second derivative, whose records hold more. `nothing` when no item is asked.
+struct KernelKept{R<:Base.RefValue}
+    record::R
+end
+KernelKept(record::Union{Nothing,KernelRecord}) = KernelKept(Ref{Any}(record))
+EnzymeCore.EnzymeRules.inactive_type(::Type{<:KernelKept}) = true
+
 # The tangent of a tuple, from those of its elements
 function _tuple_tangent(config::IRDiffConfig, xs::Tuple, ts::Tuple)
     lanes = ntuple(b -> map(t -> directions(config, t)[b], ts), config.width)
@@ -403,7 +437,7 @@ _zero_stacks(s::KernelSubtapes) = KernelSubtapes(_zero_stacks(s.stacks))
 function _zero_stacks(s::KernelStack{E}) where {E}
     # The forward pass writes the tangent of an array of the device before the reverse pass reads it: it has no zero
     data = is_inactive_type(E) ? s.data :
-           _is_summable(E) ? zero_component(s.data) : similar(s.data)
+           _is_summable(E) ? fill!(similar(s.data), _zero_bits(E)) : similar(s.data)
     return KernelStack(data, s.count, s.item, s.items, s.capacity)
 end
 
@@ -452,7 +486,7 @@ function record_kernel(c::KernelCall, config::ReverseConfig, passes::_KernelPass
     passes.capacities === nothing && !_fits_in(tape_counts(stacks), capacities) &&
         throw(ArgumentError("IRDiff cannot differentiate this kernel in reverse mode: the number of iterations of its loops changes \
             from one launch to the next."))
-    return KernelRecord(passes, stacks, written, dstacks)
+    return KernelRecord(c, passes, stacks, written, dstacks)
 end
 
 """
@@ -461,6 +495,8 @@ end
 Reverse pass: adds to the shadows, and gives the cotangent of the numbers of each argument, with its tangent.
 """
 function replay_kernel(c::KernelCall, r::KernelRecord)
+    n = length(c.xs)
+    c = _with_memory_of(c, r.call)
     templates = map(c.xs, c.activities) do x, act
         act == ACT_ACTIVE ? zero_rgrad(typeof(x)) :
         act == ACT_MIXED ? _rgrad_part(x, nothing) : nothing
@@ -486,7 +522,7 @@ function replay_kernel(c::KernelCall, r::KernelRecord)
         _run_pass(
             c, pass, r.stacks, c.xs, r.tangents, (sums,), (from_directions(config, dsums),))
         lanes = map(numbers, dsums)
-        tangents = ntuple(k -> from_directions(config, map(l -> l[k], lanes)), length(c.xs))
+        tangents = ntuple(k -> from_directions(config, map(l -> l[k], lanes)), n)
     end
     r.written === nothing || _copy_back!(r.written)
     return numbers(sums), tangents
@@ -503,7 +539,8 @@ function device_array end
 function kernel_call(launch::L, backend, callable::C, config::ReverseConfig, args::Tuple,
         shadows::Tuple) where {L,C}
     f, df = callable(args[2]), shadows[2] === nothing ? nothing : callable(shadows[2])
-    xs, dxs = args[3:end], shadows[3:end]
+    f, df, xs = hold_types(f, df, args[3:end])
+    dxs = shadows[3:end]
     return KernelCall(launch, (E, n) -> device_array(backend, E, n), f, xs, df, dxs,
         kernel_activities(config, xs, dxs, 3))
 end

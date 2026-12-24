@@ -153,7 +153,7 @@ const _ALIAS_CALLS = let s = _functions([
         Base.transpose, LinearAlgebra.transpose,
         Base.adjoint, LinearAlgebra.adjoint,
         Base.pointer, Base.unsafe_wrap, Base.reinterpret,
-        Base.PermutedDimsArray,
+        Base.PermutedDimsArray, memory_slice,
         LinearAlgebra.UpperTriangular, LinearAlgebra.LowerTriangular,
         LinearAlgebra.Symmetric, LinearAlgebra.Diagonal
     ])

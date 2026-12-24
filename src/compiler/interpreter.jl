@@ -92,6 +92,8 @@ end
 function CC.compute_inlining_cost(
         interp::IRDiffInterpreter, result::CC.InferenceResult, @nospecialize(optresult))
     !interp.config.forward && _is_threads_body(result.linfo) && return CC.MIN_INLINE_COST
+    interp.config.overlay !== nothing && optresult.ir isa IRCode &&
+        _needs_the_kernel(optresult.ir) && return CC.MIN_INLINE_COST
     return invoke(CC.compute_inlining_cost,
         Tuple{CC.AbstractInterpreter,CC.InferenceResult,Any}, interp, result, optresult)
 end
@@ -616,6 +618,20 @@ end
 function _infer_ir(interp::IRDiffInterpreter,
         mi::Core.MethodInstance)::Tuple{Union{Nothing,IRCode},TypeRef}
     return invoke(_ir_entry, _IR_METHOD[], interp, mi)::Tuple{Union{Nothing,IRCode},TypeRef}
+end
+# The type of the result of a rule. In a kernel, the functions that it calls may only have code on the device, for which the table of
+# the kernels has stand-ins.
+function _rule_return_type(
+        f::FuncRef, tt::TypeRef, config::IRDiffConfig, world::UInt)::TypeRef
+    config.overlay === nothing && return TypeRef(infer_return_type(f, tt.type, world))
+    signature = TypeRef(Tuple{Core.Typeof(f.f),_raw_types(_params_from(tt.type, 1))...})
+    mi = try
+        resolve_method_instance(signature.type, world)
+    catch
+        _rethrow_interrupt()
+        return TypeRef(Any)
+    end
+    return _infer_ir(IRDiffInterpreter(config; world), mi)[2]
 end
 const _DEPENDENCY_METHOD = Ref(only(methods(_dependency_entry)))
 const _IR_METHOD = Ref(only(methods(_ir_entry)))

@@ -197,7 +197,7 @@ function _emit_materialized!(b::FwdBuilder, block::Block, e::FwdEnv, orig::Opera
 end
 
 function _infer(b::FwdBuilder, @nospecialize(f), tt::TypeRef)
-    T = TypeRef(infer_return_type(FuncRef(f), tt.type, b.world))
+    T = _rule_return_type(FuncRef(f), tt, b.config, b.world)
     return T.type === Union{} ? Any : T.type
 end
 

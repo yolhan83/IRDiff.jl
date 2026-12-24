@@ -86,7 +86,7 @@ function _forward_call!(
     elseif !_any_tangent(c)
         y = primal!()
         # The array of a kernel is made of bits, but refers to memory
-        c.ct.type !== Nothing && (!isbitstype(typ.type) || c.fn.f === private_array) &&
+        c.ct.type !== Nothing && !isbitstype(typ.type) &&
             _returns_new_memory(c) &&
             _zero_result!(b, e, block, idx, y)
     elseif is_inactive_call(stmt)

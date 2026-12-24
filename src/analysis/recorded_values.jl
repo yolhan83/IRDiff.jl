@@ -6,7 +6,7 @@ const _LINEAR_OPS = let s = _functions([
         Base.:+, Base.:-, Base.copy, Base.deepcopy,
         Base.transpose, LinearAlgebra.transpose,
         Base.adjoint, LinearAlgebra.adjoint,
-        Base.view, Base.maybeview, Base.reshape, Base.vec,
+        Base.view, Base.maybeview, Base.reshape, Base.vec, memory_slice,
         Core.tuple, Core.getfield, Base.getfield,
         Base.real, Base.imag, Base.conj, Base.complex, Base.float,
         Base.convert, Base.promote, Base.identity,

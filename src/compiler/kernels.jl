@@ -31,6 +31,25 @@ macro kernel_table(name)
             IRDiff._UNKNOWN[] = 2
             return nothing
         end
+        for f in (:local_array, :private_array)
+            @eval Base.Experimental.@overlay $name @noinline function IRDiff.$(Expr(:$, :f))(
+                    ::Type{T}, ::Val{S}) where {T,S}
+                IRDiff._UNKNOWN[] = 2
+                return IRDiff._unknown(IRDiff._slice_type(T, S, IRDiff._NewArray{T}))
+            end
+        end
+        Base.Experimental.@overlay $name @noinline function IRDiff.memory_slice(
+                a::IRDiff.KernelArray{T,1,D}, ::Val{S}, place::Int) where {T,S,D}
+            return IRDiff._unknown(IRDiff._slice_type(T, S, D))
+        end
+        Base.Experimental.@overlay $name @noinline IRDiff.device_item() = IRDiff._unknown(Int)
+        Base.Experimental.@overlay $name @noinline IRDiff.device_group() = IRDiff._unknown(Int)
+        # The values and their derivatives wait at the same barrier. The write keeps the call at its place.
+        Base.Experimental.@overlay $name @noinline function IRDiff.kernel_barrier(
+                barrier, args...)
+            IRDiff._UNKNOWN[] = 2
+            return nothing
+        end
     end)
 end
 
@@ -49,10 +68,11 @@ function kernel_derivative(
         config::IRDiffConfig, table::Core.MethodTable, unsupported::Function,
         signature::Type{<:Tuple}, active::Tuple)
     config = _derived_config(_with_discarded_result(config, false); overlay = table)
+    signature, target = _host_signature(signature)
     _check_kernel(config, unsupported, signature)
     plan = _checked_forward_plan(signature, active, config)
     return _kernel_code(
-        () -> _StaticForwardClosure(_to_static_closure(plan.closure.oc, true)), signature)
+        () -> _StaticForwardClosure(_to_static_closure(plan.closure.oc, target)), signature)
 end
 function _check_kernel(
         config::IRDiffConfig, unsupported::Function, signature::Type{<:Tuple})
@@ -155,14 +175,6 @@ function device_derivative end
 [`kernel_passes`](@ref) with the functions of KernelInterface.
 """
 function device_passes end
-
-"""
-    private_array(context, T, ::Val{size})
-
-New memory of one item of a kernel. A function of IRDiff, whose analyses then know that nothing else refers to this memory.
-Its method is in the extension for KernelAbstractions.
-"""
-function private_array end
 
 # The kernel launched in the place of that of `f`. The arrays are wrapped on the device: before, the back end converts them.
 struct ForwardKernel{D,F,DF}

@@ -13,12 +13,8 @@ const _STATIC_LOCK = ReentrantLock()
 # a package, and must not serve for another one
 const _STATIC_SRCS = Dict{UInt,Core.CodeInfo}()
 const _STATIC_MEMO = IdDict{Any,Any}()
-const _DEVICE_MEMO = IdDict{Any,Any}()       # the same for a kernel (`kernels.jl`)
-const _STATIC_MAX_ARGS = 64
 # The sources stay: the closures already made refer to them by their key
-_clear_static_closures!() = (@lock _STATIC_LOCK (empty!(_STATIC_MEMO);
-empty!(_DEVICE_MEMO));
-nothing)
+_clear_static_closures!() = (@lock _STATIC_LOCK empty!(_STATIC_MEMO); nothing)
 
 struct _StaticClosure{ID,A<:Tuple,R} end
 
@@ -133,10 +129,11 @@ function _check_static_invoke_target(@nospecialize(mi))
     return nothing
 end
 
-# `device`: for a kernel
-function _static_conv(@nospecialize(x), device::Bool = false)
+# `device`: for a kernel, see `_DeviceTarget`
+function _static_conv(@nospecialize(x), device::Union{Nothing,_DeviceTarget} = nothing)
     _check_static_forbidden(x)
     x === _matrix_exp && return _static_matrix_exp
+    device !== nothing && x isa DataType && return _with_device_arrays(x, device)
     if x isa QuoteNode
         y = _static_conv(x.value, device)
         return y === x.value ? x : QuoteNode(y)
@@ -163,7 +160,8 @@ function _static_conv(@nospecialize(x), device::Bool = false)
     elseif x isa Core.GotoIfNot
         return Core.GotoIfNot(_static_conv(x.cond, device), x.dest)
     elseif x isa Core.PiNode
-        return Core.PiNode(_static_conv(x.val, device), x.typ)
+        return Core.PiNode(_static_conv(x.val, device),
+            device === nothing ? x.typ : _with_device_arrays(x.typ, device))
     elseif x isa Core.PhiNode
         values = Vector{Any}(undef, length(x.values))
         for i in eachindex(values)
@@ -334,7 +332,8 @@ function _inline_constant_captures!(src::Core.CodeInfo, @nospecialize(captures))
 end
 
 function _to_static_closure(
-        @nospecialize(oc::Core.OpaqueClosure{A,R}), device::Bool = false) where {A,R}
+        @nospecialize(oc::Core.OpaqueClosure{A,R}),
+        device::Union{Nothing,_DeviceTarget} = nothing) where {A,R}
     m = oc.source::Method
     m.isva && throw(ArgumentError(
         "static_prep cannot convert a varargs `OpaqueClosure`."))
@@ -342,7 +341,7 @@ function _to_static_closure(
     nargs <= _STATIC_MAX_ARGS || throw(ArgumentError(
         "static_prep supports closures with at most $_STATIC_MAX_ARGS arguments (got $nargs)."))
     lock(_STATIC_LOCK) do
-        memo = device ? _DEVICE_MEMO : _STATIC_MEMO
+        memo = device === nothing ? _STATIC_MEMO : _device_memo(device)
         existing = get(memo, oc, nothing)
         existing !== nothing && return existing
         src = copy(Base.uncompressed_ir(m))
@@ -366,8 +365,8 @@ function _to_static_closure(
                 "static_prep cannot convert an `OpaqueClosure` with captured variables."))
         end
         src.code = Any[_static_conv(a, device) for a in src.code]
-        device && _for_device!(src)
         id = hash((getpid(), time_ns(), length(_STATIC_SRCS)))
+        device === nothing || _for_device!(src)
         _STATIC_SRCS[id] = src
         sc = _StaticClosure{id,A,R}()
         memo[oc] = sc

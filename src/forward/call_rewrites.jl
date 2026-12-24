@@ -13,6 +13,7 @@ end
 
 function _rewrite_forward_calls!(
         sci::StructuredIRCode, arg_types::TypeList, config::IRDiffConfig)
+    config.overlay === nothing || _take_memory!(sci, arg_types)
     verify = config.verify_ir
     _rewrite_splats!(sci, arg_types)
     verify && _verify_structured_ir(sci)

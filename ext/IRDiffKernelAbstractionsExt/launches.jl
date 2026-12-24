@@ -5,40 +5,42 @@
  from the compiler on purpose, to save compilation time: the rule is on the whole launch, instead of `KI.call_kernel` (see
  `IRDiffKernelInterfaceExt.jl`).
 =============================================================================#
-module IRDiffKernelAbstractionsExt
-
-using IRDiff
-import KernelAbstractions as KA
-const KI = KA.KI
-using IRDiff: IRDiffConfig, ReverseConfig, @kernel_rules, ACT_CONST, ACT_DUPLICATED,
-              KernelArray, by_value,
-              record_kernel, kernel_arrays, ForwardKernel,
-              argument_tangents, directions, from_directions
-
 # KernelAbstractions has rules of `EnzymeRules` for its launches, which need the compiler of Enzyme
 IRDiff._is_ignored_rule(::KA.Kernel, @nospecialize(argtypes)) = true
-
-# `@private`, a memory of each item, only exists on the device too. Its accesses are those of a `KernelArray`.
-@inline function IRDiff.private_array(ctx, ::Type{T}, size::Val) where {T}
-    return KernelArray(KA.Scratchpad(ctx, T, size))
+# A kernel has a derivative through what its function captures. The size of its groups, in its type, may not be known.
+function IRDiff.is_inactive_type(::Type{T}) where {T<:KA.Kernel}
+    T === Union{} && return true
+    F = Base.unwrap_unionall(T).parameters[4]
+    return F isa Type && IRDiff.is_inactive_type(F)
 end
+
+# `@private`, a memory of each item, only exists here: see `src/compiler/kernel_memory.jl`
 const _KernelInterfaceExt = Base.get_extension(IRDiff, :IRDiffKernelInterfaceExt)
 Base.Experimental.@overlay _KernelInterfaceExt.DEVICE @inline function KA.Scratchpad(
-        ctx, ::Type{T}, size::Val) where {T}
-    return IRDiff.private_array(ctx, T, size)
+        ctx, ::Type{T}, ::Val{S}) where {T,S}
+    return IRDiff.private_array(T, Val((S...,)))
 end
-Base.Experimental.@overlay _KernelInterfaceExt.DEVICE @noinline function IRDiff.private_array(
-        ctx, ::Type{T}, ::Val{D}) where {T,D}
-    return IRDiff._unknown(KernelArray{
-        T,length(D),KA.PrivateArray{T,Tuple{D...},length(D),prod(D)}})
+function _memory(config::IRDiffConfig, kernel::KA.Kernel, context, args::Tuple)
+    return kernel_memory(
+        config, _KernelInterfaceExt.DEVICE, _signature(kernel, context, args))
 end
-@inline function IRDiff.zero_component(
-        ::KernelArray{T,N,KA.PrivateArray{T,S,N,L}}) where {T,N,S,L}
-    dx = IRDiff.private_array(nothing, T, Val(Tuple(S.parameters)))
-    for i in 1:length(dx)
-        @inbounds dx[i] = zero(T)
-    end
-    return dx
+# The keyword arguments of a launch with the groups of the kernel itself: those of its derivative must be the same when its
+# items wait for each other. KernelAbstractions gives to a kernel without a size of groups the size that it finds the best.
+function _with_groups(kernel::KA.Kernel, kw::NamedTuple, context, args::Tuple)
+    KA.workgroupsize(kernel) <: KA.NDIteration.DynamicSize &&
+        get(kw, :workgroupsize, nothing) === nothing || return kw
+    backend, range = KA.backend(kernel), KA.ndrange(context)
+    _, types = KA.prepare_arguments(backend, kernel.f, context, args)
+    compiled = KI.kernel_function(backend, kernel.f, types)
+    size = KI.launch_configuration(compiled; nitems = length(range)).workgroupsize
+    size = KA.launch_workgroupsize(backend, context.launch, size, Base.size(range))
+    return merge(kw, (; workgroupsize = size))
+end
+# How many items and groups run, with those that complete the last groups
+function _counts(context)
+    space = KA.__iterspace(context)
+    groups = length(KA.NDIteration.blocks(space))
+    return groups * length(KA.NDIteration.workitems(space)), groups
 end
 
 # The kernel launched. A launch may tell in the type of the context that no item is out of the range: the derivative is made
@@ -66,11 +68,31 @@ function _launch(
         config, map(d -> d === nothing ? nothing : d.f,
             directions(config, dkernel)))
     ds = argument_tangents(config, args, dargs)
+    f, df, args = hold_types(f, df, args, config)
+    kernel = similar(kernel, f)
+    f, args, df, ds, kw = _with_memory(config, kw, kernel, args, df, ds)
+    kernel = similar(kernel, f)
     derivative = _derivative(config, kw, kernel, args, (df, nothing, ds...))
     # Nothing to run, nor to compile
     derivative === nothing && return nothing, nothing
     similar(kernel, ContextKernel(ForwardKernel(derivative, f, df)))(args, ds; kw...)
     return nothing, nothing
+end
+# The arguments of a launch, followed by the memory that the kernel makes
+function _with_memory(
+        config::IRDiffConfig, kw::NamedTuple, kernel::KA.Kernel, args::Tuple, df, ds::Tuple)
+    unchanged = (kernel.f, args, df, ds, kw)
+    context = _context(kernel, kw)
+    context === nothing && return unchanged
+    sites, uses_groups = _memory(config, kernel, context, args)
+    uses_groups || return unchanged
+    kw = _with_groups(kernel, kw, context, args)
+    isempty(sites) && return kernel.f, args, df, ds, kw
+    backend = KA.backend(kernel)
+    arrays = new_memory((E, n) -> IRDiff.device_array(backend, E, n), sites,
+        _counts(_context(kernel, kw)::KA.CompilerMetadata)...)
+    return KernelWithMemory(kernel.f), (args..., arrays),
+    wrapped_tangent(KernelWithMemory, config, df), (ds..., new_tangents(config, arrays)), kw
 end
 function _derivative(
         config::IRDiffConfig, kw::NamedTuple, kernel::KA.Kernel, args::Tuple, dxs::Tuple)
@@ -88,14 +110,14 @@ function _context(kernel::KA.Kernel, kw::NamedTuple)
         kernel, ndrange, space, KA.select_launch(kernel, workgroupsize, space)))
 end
 function _signature(kernel::KA.Kernel, context, args::Tuple)
-    on_device(x) = typeof(kernel_arrays(KI.argconvert(KA.backend(kernel), x)))
+    on_device(x) = Core.Typeof(kernel_arrays(KI.argconvert(KA.backend(kernel), x)))
     return Tuple{on_device(kernel.f),on_device(context),map(on_device, args)...}
 end
 # Without derivative
-function IRDiff.forward_rule(::typeof(_derivative), xs::Tuple, dxs::Tuple)
-    (_derivative(xs...), nothing)
+for f in (_derivative, _context, _memory, _with_groups, _counts)
+    @eval IRDiff.forward_rule(::typeof($f), xs::Tuple, dxs::Tuple) = ($f(xs...), nothing)
+    @eval IRDiff.is_opaque(::typeof($f), ::Type{<:Tuple}) = true
 end
-IRDiff.is_opaque(::typeof(_derivative), ::Type{<:Tuple}) = true
 const _Launch = Tuple{KA.Kernel,Tuple}
 const _KwLaunch = Tuple{NamedTuple,typeof(KA.launch_tuple),KA.Kernel,Tuple}
 function IRDiff.forward_rule(
@@ -116,13 +138,20 @@ IRDiff.is_opaque(::typeof(Core.kwcall), ::Type{<:_KwLaunch}) = true
  Reverse mode. The rule is on the call of the kernel itself, `kernel(args...; kw...)`: it receives the shadow of each argument.
 =#
 
-struct ContextPass{P}
+# `ALL`: the items that complete the last group run too, since the others may wait for them. The code of KernelAbstractions then checks
+# which items are in the range.
+struct ContextPass{ALL,P}
     pass::P
 end
-IRDiff.Adapt.@adapt_structure ContextPass
-@inline function (k::ContextPass)(ctx, args::Vararg{Any,N}) where {N}
+ContextPass{ALL}(pass::P) where {ALL,P} = ContextPass{ALL,P}(pass)
+function IRDiff.Adapt.adapt_structure(to, k::ContextPass{ALL}) where {ALL}
+    ContextPass{ALL}(IRDiff.Adapt.adapt(
+        to, k.pass))
+end
+@inline function (k::ContextPass{ALL})(ctx, args::Vararg{Any,N}) where {ALL,N}
     ctx isa KA.ConstArgs && return nothing
     context = _checked(ctx)
+    ALL && return k.pass((context,), IRDiff.device_item(), args...)
     # The items out of the range have no place in the tape
     KA.__validindex(context) || return nothing
     return k.pass((context,), KA.__index_Global_Linear(context) % Int, args...)
@@ -132,23 +161,37 @@ const _KwCall = Tuple{NamedTuple,KA.Kernel,Vararg}
 function _reverse_call(config::ReverseConfig, args::Tuple, shadows::Tuple, outer...)
     shadows[2] isa Union{Nothing,KA.Kernel} && !by_value(config, 2) || throw(ArgumentError(
         "IRDiff reverse mode cannot differentiate a kernel whose function captures a number that depends on the differentiated arguments. Pass this number as an argument of the kernel."))
-    kw, kernel = args[1], args[2]
-    launch(pass, xs) = (similar(kernel, ContextPass(pass))(xs...; kw...); nothing)
-    function launch(pass, xs, config, dxs)
-        (_launch(
-            config, kw, similar(kernel, ContextPass(pass)), xs, nothing, dxs);
-        nothing)
-    end
+    kernel = args[2]
     return IRDiff.kernel_call(
-        launch, KA.backend(kernel), k -> k.f, config, args, shadows, outer...)
+        _launcher(kernel, args[1], Val(false)), KA.backend(kernel), k -> k.f, config, args, shadows, outer...)
+end
+function _launcher(kernel::KA.Kernel, kw::NamedTuple, ::Val{ALL}) where {ALL}
+    launch(pass, xs) = (similar(kernel, ContextPass{ALL}(pass))(xs...; kw...); nothing)
+    function launch(pass, xs, config, dxs)
+        _launch(config, kw, similar(kernel, ContextPass{ALL}(pass)), xs, nothing, dxs)
+        return nothing
+    end
+    return launch
 end
 function _record(config::ReverseConfig, args::Tuple, call)
-    context = _context(args[2], args[1])
+    kw, kernel = args[1], args[2]
+    context = _context(kernel, kw)
     context === nothing && return nothing
-    passes = IRDiff.device_passes(config, _signature(args[2], context, call.xs),
+    kernel = similar(kernel, call.f)
+    items = length(KA.ndrange(context))
+    sites, uses_groups = _memory(config.ad, kernel, context, call.xs)
+    if uses_groups
+        kw = _with_groups(kernel, kw, context, call.xs)
+        context = _context(kernel, kw)::KA.CompilerMetadata
+        items, groups = _counts(context)
+        call = call_with_memory(
+            with_launch(call, _launcher(kernel, kw, Val(true))), sites, items, groups)
+    end
+    passes = IRDiff.device_passes(
+        config, _signature(similar(kernel, call.f), context, call.xs),
         (call.df === nothing ? ACT_CONST : ACT_DUPLICATED, ACT_CONST, call.activities...);
         aliased = IRDiff._may_alias((call.f, call.xs...)))
-    return record_kernel(call, config, passes, length(KA.ndrange(context)), 1)
+    return record_kernel(call, config, passes, items, 1)
 end
 @kernel_rules _KwCall _reverse_call _record
 function IRDiff.modifies(::typeof(Core.kwcall), T::Type{<:_KwCall})
@@ -156,5 +199,3 @@ function IRDiff.modifies(::typeof(Core.kwcall), T::Type{<:_KwCall})
         k -> k + 1, fieldcount(T) - 1)
 end
 IRDiff.is_opaque(::typeof(Core.kwcall), ::Type{<:_KwCall}) = true
-
-end

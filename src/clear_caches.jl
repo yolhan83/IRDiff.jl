@@ -12,6 +12,7 @@ function clear_plan_cache!()
         _clear_opaque_plans!()
         _clear_forward_rules!()
         _clear_static_closures!()
+        _clear_device_code!()
         _clear_known_kernels!()
     finally
         unlock(_PLAN_CACHE_LOCK)

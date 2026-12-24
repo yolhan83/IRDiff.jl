@@ -286,7 +286,7 @@ const _READ_ONLY_CALLS = _functions([
 const _READONLY_ARRAY_OPS = _functions([
     Base.getindex, Base.size, Base.length, Base.axes, Base.eachindex, Base.ndims,
     Base.eltype, Base.firstindex, Base.lastindex, Base.stride, Base.strides,
-    Core.getfield, Core.tuple, Base.view, Base.reshape, Base.vec,
+    Core.getfield, Core.tuple, Base.view, Base.reshape, Base.vec, memory_slice,
     Base.transpose, Base.adjoint, Base.permutedims,
     Base.sum, Base.prod, Base.maximum, Base.minimum, Base.mapreduce,
     Base.:*, Base.:+, Base.:-, Base.:\,

@@ -34,9 +34,13 @@ const _EXTENSION_INTERFACE = (
     :full_tangents, :full_tangent, :directions, :from_directions,
     :_check_const_write,         # throws for a derivative written in an array that has none
     # Kernels, see `compiler/kernels.jl`
-    :KernelArray, :zero_component, :_UNKNOWN, :kernel_arrays, Symbol("@kernel_table"),
+    :KernelArray, :_UNKNOWN, :kernel_arrays, Symbol("@kernel_table"),
     :_unknown, :kernel_derivative, :device_derivative,
-    :ForwardKernel, :argument_tangents, :private_array,
+    :ForwardKernel, :argument_tangents,
+    :hold_types, :wrapped_tangent, :kernel_memory, :calls_any,
+    :new_memory, :new_tangents, :KernelWithMemory,
+    :call_with_memory, :with_launch, :local_array, :private_array, :device_item, :device_group,
+    :kernel_barrier, :depends_on_groups,
     :kernel_passes, :device_passes, :kernel_call, Symbol("@kernel_rules"), :record_kernel,
     :atomic_add!, :device_atomic_add!, :_linear_index, :device_array,
     :_may_alias,

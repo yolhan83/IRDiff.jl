@@ -284,7 +284,13 @@ function _reverse_field!(::typeof(Core.setfield!), s::_RevStmt, call::CallParts)
 end
 
 const _REVERSED = (Base.getindex, Core.memoryrefget, Base.setindex!, Core.memoryrefset!,
-    Core.tuple, Core.typeassert)
+    Core.tuple, Core.typeassert, kernel_barrier)
+
+# What an item read after the barrier, another one wrote before it: its reverse waits for that of the reader
+function _reverse_call!(::typeof(kernel_barrier), s::_RevStmt, call::CallParts)::Bool
+    _run!(s, Expr(:call, _raw(call.callee), _raws(_resolve_all(s, call.args))...))
+    return true
+end
 
 function _reverse_call!(::typeof(Base.getindex), s::_RevStmt, call::CallParts)::Bool
     args = call.args
@@ -670,10 +676,11 @@ function _reverse_rule!(s::_RevStmt, call::CallParts, tape, d::Operand)
     config = _rule_config(s, call)
     xs, dxs, refs = _rule_arguments!(s, args)
     tape_type = _builder_val_type(s, Operand(tape))
-    inferred = TypeRef(infer_return_type(FuncRef(reverse_rule),
-        Tuple{_constant_type(config).type,Core.Typeof(fn.f),
+    inferred = _rule_return_type(FuncRef(reverse_rule),
+        TypeRef(Tuple{_constant_type(config).type,Core.Typeof(fn.f),
             _builder_val_type(s, d).type,tape_type.type,
-            _builder_val_type(s, xs).type,_builder_val_type(s, dxs).type}, s.ctx.world))
+            _builder_val_type(s, xs).type,_builder_val_type(s, dxs).type}),
+        s.ctx.config, s.ctx.world)
     grads = Operand(emit!(s,
         Expr(:call, reverse_rule, _raw(config),
             _raw(resolve_val(s, call.callee)), _raw(d), tape,

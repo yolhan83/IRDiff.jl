@@ -25,6 +25,10 @@ Base.@propagate_inbounds _store!(a::KernelArray, v, i::Integer...) = (a.data[i..
 struct _ToKernelArrays end
 Adapt.adapt_storage(::_ToKernelArrays, a::DenseArray) = KernelArray(a)
 Adapt.adapt_storage(::_ToKernelArrays, a::KernelArray) = a
+# As it was made: `reshape` checks the sizes again, with an error message that a device cannot make
+@inline function Adapt.adapt_structure(to::_ToKernelArrays, a::Base.ReshapedArray)
+    return Base.ReshapedArray(Adapt.adapt(to, a.parent), a.dims, a.mi)
+end
 # `map` loses the types of a tuple of more than 31 elements, which a device cannot run
 @inline @generated function _map_tuple(f::F, xs::Tuple) where {F}
     return Expr(:tuple, (:(f(getfield(xs, $k))) for k in 1:fieldcount(xs))...)
@@ -40,3 +44,52 @@ function Adapt.adapt_structure(to, t::TangentBatch)
     TangentBatch(map(
         x -> Adapt.adapt(to, x), t.vals))
 end
+
+# The part of an array that belongs to a group or to an item
+struct KernelSlice{T,N,S,D<:AbstractVector{T}} <: DenseArray{T,N}
+    data::D
+    offset::Int
+end
+@inline Base.size(::KernelSlice{T,N,S}) where {T,N,S} = S
+@inline Base.length(::KernelSlice{T,N,S}) where {T,N,S} = prod(S)
+@inline _position(s::KernelSlice, i::Integer) = s.offset + i % Int
+@inline _position(s::KernelSlice, idx::Integer...) = s.offset + Base._sub2ind(
+    size(s), map(
+        i -> i % Int, idx)...)
+Base.@propagate_inbounds function Base.getindex(s::KernelSlice, idx::Integer...)
+    @boundscheck checkbounds(s, idx...)
+    return @inbounds s.data[_position(s, idx...)]
+end
+Base.@propagate_inbounds function Base.setindex!(s::KernelSlice, x, idx::Integer...)
+    @boundscheck checkbounds(s, idx...)
+    @inbounds s.data[_position(s, idx...)] = x
+    return s
+end
+const _SliceArray{T,N,S,D} = KernelArray{T,N,KernelSlice{T,N,S,D}}
+
+"""
+    memory_slice(a::KernelArray, ::Val{size}, place)
+
+The slice of `a` for the group or the item `place`. It shares the memory of `a`, as a view.
+"""
+@inline function memory_slice(
+        a::KernelArray{T,1,D}, ::Val{S}, place::Int) where {T,S,D}
+    return KernelArray(KernelSlice{T,length(S),S,D}(a.data, (place - 1) * prod(S)))
+end
+_slice_type(::Type{T}, S::Tuple, ::Type{D}) where {T,D} = _SliceArray{T,length(S),S,D}
+
+"""
+    kernel_barrier(barrier, args...)
+
+A barrier of a kernel. The items that wait there also wait at the same place of the reverse pass.
+"""
+@inline kernel_barrier(barrier::F, args::Vararg{Any,N}) where {F,N} = (barrier(args...); nothing)
+
+"""
+    depends_on_groups(f) -> Bool
+
+Whether the result of `f`, in a kernel, depends on the items that run with this one. A kernel that calls such a function must have the same
+groups in each of its passes.
+"""
+depends_on_groups(f) = false
+depends_on_groups(::typeof(kernel_barrier)) = true

@@ -172,6 +172,9 @@ include("rules/called_functions.jl")
 
 # From the generated code to a function of Julia
 include("compiler/liveness.jl")
+# The largest number of arguments of a closure turned into an ordinary function
+const _STATIC_MAX_ARGS = 64
+include("compiler/kernel_memory.jl")
 include("compiler/static_closure.jl")
 include("compiler/kernels.jl")
 include("compiler/kernel_tape.jl")

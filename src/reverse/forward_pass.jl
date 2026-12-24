@@ -544,7 +544,8 @@ function _augment_view!(s::_FwdStmt, call::CallParts)
     parent = get_shadow(s, call.args[1])
     if !_is_nothing(parent)
         T = TypeRef(_duplicated_shadow_type(s.typ))
-        view_call = if call.fn.f === Core.memoryrefnew || call.fn.f === Base.memoryref
+        view_call = if call.fn.f === Core.memoryrefnew ||
+                       call.fn.f === Base.memoryref || call.fn.f === memory_slice
             Expr(:call, _raw(f), _raw(parent), _raws(rest)...)
         elseif call.fn.f === Base.view
             Expr(:call, _view_shadow, _raw(parent), val, _raws(rest)...)
@@ -735,7 +736,7 @@ function _augment_by_rule!(s::_FwdStmt, call::CallParts, config::Operand)
     xs, dxs, _ = _rule_arguments!(s, call.args)
     tt = TypeRef(Tuple{_constant_type(config).type,Core.Typeof(fn.f),
         _builder_val_type(s, xs).type,_builder_val_type(s, dxs).type})
-    inferred = TypeRef(infer_return_type(FuncRef(augmented_rule), tt.type, s.ctx.world))
+    inferred = _rule_return_type(FuncRef(augmented_rule), tt, s.ctx.config, s.ctx.world)
     D, K = TypeRef(_tuple_element_type(inferred, 2)),
     TypeRef(_tuple_element_type(inferred, 3))
     res = emit!(s,

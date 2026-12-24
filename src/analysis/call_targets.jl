@@ -81,7 +81,8 @@ end
 function _is_zero_copy_view_fn(fn::FuncRef)::Bool
     return fn.f === Base.view || fn.f === Base.reshape || fn.f === Base.vec ||
            fn.f === LinearAlgebra.transpose || fn.f === LinearAlgebra.adjoint ||
-           fn.f === Core.memoryrefnew || fn.f === Base.memoryref
+           fn.f === Core.memoryrefnew || fn.f === Base.memoryref ||
+           fn.f === memory_slice
 end
 # A view that shares the shadow of its array. That of a value array (`SVector`) is a new value, without shadow: it is
 # differentiated as any call

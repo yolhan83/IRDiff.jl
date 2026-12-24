@@ -254,7 +254,7 @@ end
 # Whether the call may write in differentiated memory: its result does not say it (`push!` and the functions that modify
 # a dictionary give `nothing` once rewritten), and its reverse must run all the same
 function _modifies_memory(ctx::DiffContext, idx::Int, fn::FuncRef)::Bool
-    return _is_mutating_builtin(fn) || _has_known_targets(fn) ||
+    return _is_mutating_builtin(fn) || _has_known_targets(fn) || fn.f === kernel_barrier ||
            idx in ctx.analysis.mutating_calls || idx in ctx.analysis.overwritten_stmts
 end
 
