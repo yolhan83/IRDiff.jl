@@ -81,3 +81,22 @@ jobs:
         run: |
           julia --project=test/jet -e 'using Pkg; Pkg.instantiate()'
           julia --project=test/jet test/jet/runtests.jl
+
+  kernels:
+    name: "Kernels - Julia ${{ inputs.version }}"
+    runs-on: ${{ inputs.os }}
+    continue-on-error: ${{ inputs.allow_failure }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ inputs.version }}
+          arch: ${{ inputs.arch }}
+      - name: Use Julia cache
+        uses: julia-actions/cache@v3
+      # The kernels run on the processor, with an environment of their own (see the file)
+      - name: Run the tests of the kernels
+        run: |
+          julia --project=test/kernels -e 'using Pkg; Pkg.instantiate()'
+          julia --project=test/kernels test/kernels/runtests.jl

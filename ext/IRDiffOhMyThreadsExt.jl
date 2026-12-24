@@ -185,7 +185,7 @@ end
 function _check(c::_Call, scheduler::Scheduler, fs::Tuple, As::Tuple)
     if c.g === tmap && (scheduler isa GreedyScheduler ||
         OMT.chunking_enabled(scheduler) && OMT.has_chunksplit(scheduler) &&
-        OMT.chunksplit(scheduler) != OMT.Consecutive())
+        !(OMT.chunksplit(scheduler) isa OMT.Consecutive))
         c.g(c.args...; c.kw...)
     end
     scheduler isa SerialScheduler && return nothing
@@ -551,12 +551,13 @@ function _forward_pass(::typeof(tmap), outer, config, c::_Call, args, shadows, k
 end
 function _reverse_pass(::typeof(tmap), config, c::_Call, kept::_Recorded, dys, args,
         shadows)
-    first_of = cumsum([0; map(length, _results(kept.run, 1))])
-    totals = _replay!(kept.run,
+    run = kept.run::_Run
+    first_of = cumsum([0; map(length, _results(run, 1))])
+    totals = _replay!(run,
         _pick(shadows, 1:1),
         i -> map(dys) do dy
             dy === nothing ? nothing :
-            kept.run.split.parts === nothing ? dy :
+            run.split.parts === nothing ? dy :
             vec(dy)[(first_of[i] + 1):first_of[i + 1]]
         end)
     return map(t -> (t..., map(_ -> nothing, c.args[2:end])...), totals), nothing
@@ -591,7 +592,7 @@ function _forward_pass(::typeof(tmap!), outer, config, c::_Call, args, shadows, 
 end
 function _reverse_pass(::Union{typeof(tmap!),typeof(tforeach)}, config, c::_Call,
         kept::_Recorded, dys, args, shadows)
-    totals = _replay!(kept.run, _pick(shadows, 1:1), _ -> map(_ -> nothing, dys))
+    totals = _replay!(kept.run::_Run, _pick(shadows, 1:1), _ -> map(_ -> nothing, dys))
     return map(t -> (t..., map(_ -> nothing, c.args[2:end])...), totals), nothing
 end
 

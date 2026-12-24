@@ -5,11 +5,13 @@
     _is_value_array(T)
 
 Immutable arrays stored in line (`StaticArrays.SVector`, `ForwardDiff.Partials`, ...). Reverse mode treats them
-as structs holding numbers: they have a cotangent of the same type rather than a shadow that is mutated.
+as structs holding numbers: they have a cotangent of the same type rather than a shadow that is mutated. The arrays of a kernel
+are immutable too, but refer to memory: they are `DenseArray`s.
 """
 Base.@assume_effects :foldable _is_value_array(@nospecialize(T))=T isa DataType &&
                                                                  T <: AbstractArray &&
                                                                  !(T <: AbstractRange) &&
+                                                                 !(T <: DenseArray) &&
                                                                  isbitstype(T) &&
                                                                  fieldcount(T) > 0
 

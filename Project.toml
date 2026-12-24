@@ -21,18 +21,24 @@ SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 WrappedUnions = "325db55a-9c6c-5b90-b1a2-ec87e7a38c44"
 
 [weakdeps]
+Atomix = "a9b6321e-bd34-4604-b9c9-b65b8de01458"
 ComponentArrays = "b0b7db55-cfe3-40fc-9ded-d10e2dbeff66"
 DifferentiationInterface = "a0c0ee7d-e4b9-4e03-894e-1c5f64a51d63"
+KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
+KernelInterface = "4ee993da-d684-4d17-a7dd-4e58e78d92bf"
 OhMyThreads = "67456a42-1dca-4109-a031-0a68de7e3ad5"
 
 [extensions]
 IRDiffComponentArraysExt = "ComponentArrays"
 IRDiffDifferentiationInterfaceExt = "DifferentiationInterface"
+IRDiffKernelAbstractionsExt = ["KernelAbstractions", "KernelInterface", "Atomix"]
+IRDiffKernelInterfaceExt = ["KernelInterface", "Atomix"]
 IRDiffOhMyThreadsExt = "OhMyThreads"
 
 [compat]
 ADTypes = "1"
 Adapt = "4"
+Atomix = "1.6"
 ChainRules = "1"
 ChainRulesCore = "1"
 ComponentArrays = "0.15"
@@ -42,6 +48,8 @@ DifferentiationInterface = "0.7"
 EnzymeCore = "0.8.21"
 GPUArraysCore = "0.2"
 IRStructurizer = "0.8.1"
+KernelAbstractions = "0.9, 0.10.9"
+KernelInterface = "0.4.7, 0.5"
 LinearAlgebra = "1"
 MistyClosures = "2"
 OhMyThreads = "0.8.9"

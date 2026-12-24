@@ -36,7 +36,7 @@ IRDiff aims at a right derivative or an error. This page lists what throws, then
 | Active value written into a global, a captured buffer or a `DI.Constant`, then read | error | error, also if it is not read | `DI.Cache`, or a rule |
 | `Dict` whose keys are active | error | yes | active values, not keys |
 | `IdDict` whose type of values is not concrete, iteration on one whose keys may be active | error | error | `IdDict{Symbol,Float64}()` |
-| Function only known when the program runs (`Ref{Any}`, arguments splatted from an `Any`), kernels of KernelAbstractions | error | yes, kernels excepted | an argument or a `const` |
+| Function only known when the program runs (`Ref{Any}`, arguments splatted from an `Any`) | error | yes | an argument or a `const` |
 | `invoke` of a method that is not the most specific one, on active values | error | error | a function with its own name |
 | Active value whose inferred type is abstract (a type of your own), returned by a call or read from a field, an array or a `Dict` | error | yes | a concrete type, or a small `Union` |
 | Recursive functions | error | yes | a loop, or a rule |

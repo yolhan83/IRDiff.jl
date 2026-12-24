@@ -48,11 +48,21 @@ Whether the reverse must return the cotangent of the argument `k`.
 
 """
     modifies(f) -> Tuple of Int
+    modifies(f, argtypes::Type{<:Tuple})
 
 Positions of the arguments that a function with a rule writes. The rule of a function that is not declared here must not
-write any.
+write any. The second form is for `Core.kwcall`, whose arguments start with the keyword arguments and the function.
 """
 modifies(f) = ()
+modifies(f, argtypes) = modifies(f)
+
+"""
+    is_opaque(f, argtypes::Type{<:Tuple})::Bool
+
+Whether no analysis reads the code of `f`, a function that compiles others for instance. Its rule must then refuse itself to write a
+derivative in a constant. For this, the derivative of a tuple of arguments is a tuple, with `nothing` for the constants.
+"""
+is_opaque(f, argtypes) = false
 
 """
     SimilarCall(signature::Type{<:Tuple}, positions::Int...)

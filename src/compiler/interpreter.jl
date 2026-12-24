@@ -27,6 +27,7 @@ struct IRDiffCacheOwner
     rule_world::UInt
     boxes::TypeRef
     search::Union{Nothing,_BoxSearch}
+    overlay::Union{Nothing,Core.MethodTable}
 end
 
 # Julia 1.14 keeps the local inference results in an `InferenceCache`, 1.13 in a vector
@@ -36,7 +37,8 @@ const _InferenceCache = isdefined(CC, :InferenceCache) ? CC.InferenceCache :
 struct IRDiffInterpreter <: CC.AbstractInterpreter
     world::UInt
     rule_world::UInt
-    method_table::CC.CachedMethodTable{CC.InternalMethodTable}
+    method_table::Union{CC.CachedMethodTable{CC.InternalMethodTable},
+        CC.CachedMethodTable{CC.OverlayMethodTable}}
     inf_cache::_InferenceCache
     inf_params::CC.InferenceParams
     opt_params::CC.OptimizationParams
@@ -47,7 +49,9 @@ end
 function IRDiffInterpreter(
         config::IRDiffConfig = IRDiffConfig(); world::UInt = get_world_counter(),
         search::Union{Nothing,_BoxSearch} = nothing)
-    mt = CC.CachedMethodTable(CC.InternalMethodTable(world))
+    overlay = config.overlay
+    mt = overlay === nothing ? CC.CachedMethodTable(CC.InternalMethodTable(world)) :
+         CC.CachedMethodTable(CC.OverlayMethodTable(world, overlay))
     inf_cache = _InferenceCache()
     inf_params = CC.InferenceParams()
     opt_params = CC.OptimizationParams(
@@ -65,7 +69,7 @@ CC.get_inference_cache(i::IRDiffInterpreter) = i.inf_cache
 function CC.cache_owner(i::IRDiffInterpreter)
     IRDiffCacheOwner(
         i.config.forward, i.config.numbers, i.config.chainrules_fallback,
-        i.config.enzyme_rules, i.rule_world, i.config.boxes, i.search)
+        i.config.enzyme_rules, i.rule_world, i.config.boxes, i.search, i.config.overlay)
 end
 CC.method_table(i::IRDiffInterpreter) = i.method_table
 

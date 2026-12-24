@@ -35,6 +35,7 @@ import SparseArrays
 include("core/types.jl")
 include("core/static.jl")
 include("core/placeholder.jl")
+include("core/kernel_array.jl")
 include("core/type_activity.jl")
 include("core/shadows.jl")
 include("core/shadow_form.jl")
@@ -172,6 +173,7 @@ include("rules/called_functions.jl")
 # From the generated code to a function of Julia
 include("compiler/liveness.jl")
 include("compiler/static_closure.jl")
+include("compiler/kernels.jl")
 include("compiler/strict.jl")
 
 export AutoIRDiff, AutoIRDiffForward, Revolve, IRDiffConfig,

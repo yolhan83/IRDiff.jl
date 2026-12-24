@@ -98,7 +98,7 @@ function DI.value_and_pullback(
         IRDiff.reset!(adprep.tape)
         shadows = IRDiff._start_shadows!(adprep, f!, y, x, ctx_vals...)
         IRDiff._call_ad(plan.fwds_mc, adprep.tape, f!, y, x, ctx_vals..., shadows...)
-        ptrs = IRDiff.checkpoint_ptrs(adprep.tape)
+        ptrs = IRDiff.checkpoint_ptrs(adprep.tape::Tape)
         tx = ntuple(Val(B)) do b
             b > 1 && IRDiff.restore_ptrs!(adprep.tape, ptrs)
             IRDiff.zero_shadow!(shadows)
@@ -173,7 +173,7 @@ function DI.value_and_pullback!(
         IRDiff.reset!(adprep.tape)
         shadows = IRDiff._start_shadows!(adprep, f!, y, x, ctx_vals...)
         IRDiff._call_ad(plan.fwds_mc, adprep.tape, f!, y, x, ctx_vals..., shadows...)
-        ptrs = IRDiff.checkpoint_ptrs(adprep.tape)
+        ptrs = IRDiff.checkpoint_ptrs(adprep.tape::Tape)
         ntuple(Val(B)) do b
             b > 1 && IRDiff.restore_ptrs!(adprep.tape, ptrs)
             IRDiff.zero_shadow!(shadows)

@@ -223,6 +223,8 @@ struct IRDiffConfig
     reverse_rules::Bool
     # Whether `hcat(xs...)` is supposed to join something: without arrays it gives an `Any[]` (`base_calls.jl`)
     nonempty_splats::Bool
+    # Methods that the inference sees in the place of the others: those of the functions of a device (`kernels.jl`)
+    overlay::Union{Nothing,Core.MethodTable}
 end
 
 # The configuration `c` with other values for the fields that a compilation changes
@@ -231,10 +233,11 @@ function _derived_config(c::IRDiffConfig; numbers::TypeRef = c.numbers,
         width::Int = c.width, restore_inputs::Bool = c.restore_inputs,
         ignored_rules::TypeRef = c.ignored_rules, boxes::TypeRef = c.boxes,
         reverse_rules::Bool = c.reverse_rules,
-        nonempty_splats::Bool = c.nonempty_splats)
+        nonempty_splats::Bool = c.nonempty_splats,
+        overlay::Union{Nothing,Core.MethodTable} = c.overlay)
     return IRDiffConfig(c.checkpointing, c.chainrules_fallback, c.verify_ir, c.forward,
         numbers, aliased, discard_result, width, c.enzyme_rules, c.chainrules_warn, c.boxes_warn,
-        restore_inputs, ignored_rules, boxes, reverse_rules, nonempty_splats)
+        restore_inputs, ignored_rules, boxes, reverse_rules, nonempty_splats, overlay)
 end
 _with_numbers(c::IRDiffConfig, numbers::TypeRef) = _derived_config(c; numbers)
 function _child_config(c::IRDiffConfig, aliased::Bool, restore::Bool)
@@ -261,7 +264,7 @@ function IRDiffConfig(;
 )
     IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, forward,
         TypeRef(Union{}), false, false, width, enzyme_rules, chainrules_warn, boxes_warn, false,
-        TypeRef(Union{}), TypeRef(Union{}), false, false)
+        TypeRef(Union{}), TypeRef(Union{}), false, false, nothing)
 end
 
 function IRDiffConfig(backend::AutoIRDiff)

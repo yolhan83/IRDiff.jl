@@ -704,7 +704,7 @@ function _augment_rule!(s::_FwdStmt, call::CallParts, types::TypeRef)
     ctx, fn = s.ctx, call.fn
     config = _rule_config(s, call)
     isempty(_declared_writes(
-        fn, _similar_call(fn, types), ctx.config, ctx.world).mutated) ||
+        fn, types, _similar_call(fn, types), ctx.config, ctx.world).mutated) ||
         (s.b.has_overwrites = true)
     _has_augmented_rule(fn, types) && return _augment_by_rule!(s, call, config)
     f, args = resolve_val(s, call.callee), _resolve_all(s, call.args)

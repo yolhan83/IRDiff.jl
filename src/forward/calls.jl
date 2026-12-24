@@ -85,7 +85,9 @@ function _forward_call!(
         _forward_region_output!(c)
     elseif !_any_tangent(c)
         y = primal!()
-        c.ct.type !== Nothing && !isbitstype(typ.type) && _returns_new_memory(c) &&
+        # The array of a kernel is made of bits, but refers to memory
+        c.ct.type !== Nothing && (!isbitstype(typ.type) || c.fn.f === private_array) &&
+            _returns_new_memory(c) &&
             _zero_result!(b, e, block, idx, y)
     elseif is_inactive_call(stmt)
         y = primal!()
@@ -490,12 +492,14 @@ Base.@constprop :none function _forward_function!(c::_FwdCall)
         return _forward_opaque!(c, precision)
 
     if !_among(
-        c.fn.f, (Base.Broadcast.materialize, Base.Broadcast.materialize!, _broadcast_once))
+        c.fn.f, (Base.Broadcast.materialize, Base.Broadcast.materialize!, _broadcast_once)) &&
+       !(c.fn.f !== nothing && _is_opaque(c.fn, TypeRef(_tuple_type(c.types))))
         c = _with_tangents(c, c.df,
             Operand[!_is_nothing(d) && _is_lazy_tangent(_emitted_type(b, d)) ?
                     _emit_materialized!(b, c.block, c.e, a, T, d) : d
                     for (a, T, d) in zip(c.args, c.types, c.ds)])
     end
+    b.config.overlay === nothing || _check_kernel_write(c)
     argts = TypeRef(_tuple_type(c.types))
     is_concrete = Base.isdispatchtuple(Tuple{FT.type,_raw_types(c.types)...})
     rule = c.fn.f === nothing ? :recurse :
@@ -540,6 +544,19 @@ Base.@constprop :none function _forward_function!(c::_FwdCall)
         _emit_rule!(c, forward_call, Operand[Operand(b.config), c.f, c.df])
     end
     return nothing
+end
+# A device cannot tell that a derivative is lost: the kernel is refused here, before its launch
+function _check_kernel_write(c::_FwdCall)
+    length(c.args) >= 2 && _is_nothing(c.ds[1]) && !all(_is_nothing, c.ds) &&
+        (c.fn.f === setindex! || c.fn.f !== nothing && _declares_first_written(c)) ||
+        return nothing
+    throw(ArgumentError("IRDiff cannot differentiate a kernel that writes a value which depends on the differentiated arguments into an \
+        array without derivative: this derivative would be lost. If this array is a buffer, pass it to the differentiated \
+        function as `DI.Cache` instead of a global or a `DI.Constant`."))
+end
+function _declares_first_written(c::_FwdCall)::Bool
+    argtypes = TypeRef(_tuple_type(c.types))
+    return has_forward_rule(c.fn, argtypes) && 2 in _declared_positions(c.fn, argtypes)
 end
 # The same rule for any width
 function _emit_rule!(c::_FwdCall, @nospecialize(rule), head::Vector{Operand})

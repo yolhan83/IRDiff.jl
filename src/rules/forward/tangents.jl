@@ -11,8 +11,9 @@
 =============================================================================#
 
 const _PlainFloat = Union{Base.IEEEFloat,Complex{<:Base.IEEEFloat}}
-# `:foldable`: otherwise inference gives up on the recursion over the fields of nested types
-Base.@assume_effects :foldable function _is_fwd_inactive(@nospecialize(T))::Bool
+# Foldable: otherwise inference gives up on the recursion over the fields of nested types. The answer is the same on a GPU, whose
+# compiler must know it too: `_inactive` cannot run there.
+@_foldable_everywhere function _is_fwd_inactive(@nospecialize(T))::Bool
     T isa TypeVar && return _is_fwd_inactive(T.ub)
     T isa Type || return false
     T === Union{} && return true

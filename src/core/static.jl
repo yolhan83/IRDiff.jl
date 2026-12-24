@@ -289,8 +289,16 @@ function _enzyme_forward_dispatch(f::FuncRef, tt::TypeRef, R::TypeRef,
 end
 
 # See `modifies` and `behaves_like`
-function _declared_positions(f::FuncRef)::Vector{Int}
-    return Int[k + 1 for k in Base.invokelatest(modifies, f.f)::Tuple{Vararg{Int}}]
+function _declared_positions(f::FuncRef, argtypes::TypeRef)::Vector{Int}
+    return Int[k + 1
+               for k in Base.invokelatest(modifies, f.f, argtypes.type)::Tuple{Vararg{Int}}]
+end
+function _is_opaque(f::FuncRef, argtypes::TypeRef)::Bool
+    return Base.invokelatest(is_opaque, f.f, argtypes.type)::Bool
+end
+# See `kernel_derivative`
+function _is_unsupported(@nospecialize(unsupported), @nospecialize(call))::Bool
+    return Base.invokelatest(unsupported, call)::Bool
 end
 function _similar_call(f::FuncRef, argtypes::TypeRef)::SimilarCall
     return Base.invokelatest(behaves_like, f.f, argtypes.type)::SimilarCall

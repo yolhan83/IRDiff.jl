@@ -30,6 +30,14 @@ function infer_return_type(f::FuncRef, @nospecialize(tt::Type{<:Tuple}),
     end
 end
 
+# `Base.@assume_effects :foldable`, also for a compiler that replaces methods, as those of the GPUs: it only runs a function when it
+# compiles if it knows that none of them changes the result (`:consistent_overlay`, which the macro of Base does not take)
+macro _foldable_everywhere(def)
+    override = Base.EffectsOverride(; consistent = true, effect_free = true,
+        terminates_globally = true, noub = true, nortcall = true, consistent_overlay = true)
+    return esc(Base.pushmeta!(def, Base.form_purity_expr(override)))
+end
+
 function resolve_method_instance(
         @nospecialize(tt::Type{<:Tuple}), world::UInt = get_world_counter())::MethodInstance
     matches = Base._methods_by_ftype(tt, 1, world)

@@ -288,16 +288,19 @@ function _is_one_of_many(s::_MemoryFlow, x::_Site)
 end
 
 # Numbers stored in the value itself, not behind a reference to an object
-function _has_inline_number(T::TypeRef)::Bool
+function _has_inline_number(T::TypeRef, seen::Set{TypeRef} = Set{TypeRef}())::Bool
     T = TypeRef(widen_type(T.type))
     T.type === Union{} && return false
-    T.type isa Union && return any(_has_inline_number, _union_members(T))
+    # The type of a list or of a tree holds itself: its other fields give the answer
+    T in seen && return false
+    push!(seen, T)
+    T.type isa Union && return any(S -> _has_inline_number(S, seen), _union_members(T))
     (_inactive(T.type) || T.type <: Union{Ptr,DenseArray,Core.GenericMemoryRef}) &&
         return false
     T.type <: Number && return true
     Base.isconcretetype(T.type) || return true
     return isstructtype(T.type) && !ismutabletype(T.type) &&
-           any(_has_inline_number, _field_types(T.type))
+           any(S -> _has_inline_number(S, seen), _field_types(T.type))
 end
 
 # Arrays of integers have no derivative, but the reverse of `y[I]` reads `I`
@@ -900,6 +903,13 @@ function _memory_summary(tt::TypeRef, config::IRDiffConfig, world::UInt,
     cached = lock(() -> get(_MEMORY_SUMMARIES, key, nothing), _PLAN_CACHE_LOCK)
     cached === nothing || return cached
     types = _params_from(tt.type, 1)
+    # Its rule looks at the constants
+    F = types[1]
+    if F.type isa DataType && isdefined(F.type, :instance) &&
+       _is_opaque(
+           FuncRef(F.type.instance), TypeRef(Tuple{_raw_types(types[2:end])...}))
+        return _unknown_summary(types, any_memory, any_memory)
+    end
     in_progress = get!(() -> _Key[], task_local_storage(), :IRDiff_summaries)::Vector{_Key}
     key in in_progress && return _unknown_summary(types, any_memory, suppose)
     push!(in_progress, key)

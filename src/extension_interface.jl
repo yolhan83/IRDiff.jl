@@ -31,8 +31,14 @@ const _EXTENSION_INTERFACE = (
     :called_effects,             # what this function writes
     :called_derivative, :forward_call,
     :PartialMatrix, :accumulate_natural!,
-    :full_tangents, :directions, :from_directions,
+    :full_tangents, :full_tangent, :directions, :from_directions,
     :_check_const_write,         # throws for a derivative written in an array that has none
+    # Kernels, see `compiler/kernels.jl`
+    :KernelArray, :zero_component, :_UNKNOWN, :kernel_arrays, Symbol("@kernel_table"),
+    :_unknown, :kernel_derivative, :device_derivative,
+    :ForwardKernel, :argument_tangents, :private_array,
+    :_is_ignored_rule,           # a function whose rules of other packages are not used
+    :modifies, :is_opaque,
     # Forward mode
     :zero_tangent, :zero_tangent_batch,
     :_is_fwd_inactive,           # whether a type has no derivative

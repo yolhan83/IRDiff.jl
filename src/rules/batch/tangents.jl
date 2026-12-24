@@ -32,9 +32,10 @@ end
  Batched tangent lifecycle & builtin helpers
 =============================================================================#
 
+# The lanes may share a zero made of bits, but not the memory that the array of a kernel refers to
 @inline function zero_tangent_batch(::Val{B}, x::T) where {B,T}
     _is_fwd_inactive(T) && return nothing
-    if isbitstype(T)
+    if isbitstype(T) && !(T <: KernelArray)
         z = zero_tangent(x)
         return TangentBatch(ntuple(_ -> z, Val(B)))
     end
@@ -42,7 +43,7 @@ end
 end
 
 @inline function zero_component_batch(::Val{B}, x::T) where {B,T}
-    if isbitstype(T)
+    if isbitstype(T) && !(T <: KernelArray)
         z = zero_component(x)
         return TangentBatch(ntuple(_ -> z, Val(B)))
     end

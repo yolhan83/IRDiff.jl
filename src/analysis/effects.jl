@@ -152,8 +152,9 @@ function _collect_call_effects!(
             isempty(p.closed) || (out.closed_args[inst.ssa_idx] = callees[p.closed])
             p.mutated
         elseif rule === :rule
-            like = _similar_call(f, TypeRef(Tuple{_raw_types(types[2:end])...}))
-            p = _declared_writes(f, like, config, world)
+            argtypes = TypeRef(Tuple{_raw_types(types[2:end])...})
+            like = _similar_call(f, argtypes)
+            p = _declared_writes(f, argtypes, like, config, world)
             if like.signature.type !== Union{}
                 out.returned_args[inst.ssa_idx] = callees[p.returned]
                 isempty(p.closed) || (out.closed_args[inst.ssa_idx] = callees[p.closed])
@@ -172,9 +173,10 @@ end
 
 # The same for a function with a rule of IRDiff: positions among the function and its arguments
 function _declared_writes(
-        f::FuncRef, like::SimilarCall, config::IRDiffConfig, world::UInt)::_CallParams
+        f::FuncRef, argtypes::TypeRef, like::SimilarCall, config::IRDiffConfig,
+        world::UInt)::_CallParams
     like.signature.type === Union{} && return (
-        mutated = _declared_positions(f), returned = Int[], closed = Int[])
+        mutated = _declared_positions(f, argtypes), returned = Int[], closed = Int[])
     p = _call_params(like.signature, config, world)
     # The first one is the function itself
     function places(ks)
