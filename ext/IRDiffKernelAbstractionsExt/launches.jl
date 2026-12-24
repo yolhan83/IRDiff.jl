@@ -49,6 +49,7 @@ struct ContextKernel{K}
     kernel::K
 end
 IRDiff.Adapt.@adapt_structure ContextKernel
+Base.nameof(k::ContextKernel) = nameof(k.kernel)
 @inline function (k::ContextKernel)(ctx, args::Tuple, dargs::Tuple)
     # KernelAbstractions asks which arguments are `@Const`
     ctx isa KA.ConstArgs && return nothing
@@ -138,23 +139,16 @@ IRDiff.is_opaque(::typeof(Core.kwcall), ::Type{<:_KwLaunch}) = true
  Reverse mode. The rule is on the call of the kernel itself, `kernel(args...; kw...)`: it receives the shadow of each argument.
 =#
 
-# `ALL`: the items that complete the last group run too, since the others may wait for them. The code of KernelAbstractions then checks
-# which items are in the range.
-struct ContextPass{ALL,P}
+# The items that complete the last group run too: others may wait for them, or `unsafe_indices=true` lets them work. The code of
+# KernelAbstractions checks which items are in the range, when it must.
+struct ContextPass{P}
     pass::P
 end
-ContextPass{ALL}(pass::P) where {ALL,P} = ContextPass{ALL,P}(pass)
-function IRDiff.Adapt.adapt_structure(to, k::ContextPass{ALL}) where {ALL}
-    ContextPass{ALL}(IRDiff.Adapt.adapt(
-        to, k.pass))
-end
-@inline function (k::ContextPass{ALL})(ctx, args::Vararg{Any,N}) where {ALL,N}
+IRDiff.Adapt.@adapt_structure ContextPass
+Base.nameof(k::ContextPass) = nameof(k.pass)
+@inline function (k::ContextPass)(ctx, args::Vararg{Any,N}) where {N}
     ctx isa KA.ConstArgs && return nothing
-    context = _checked(ctx)
-    ALL && return k.pass((context,), IRDiff.device_item(), args...)
-    # The items out of the range have no place in the tape
-    KA.__validindex(context) || return nothing
-    return k.pass((context,), KA.__index_Global_Linear(context) % Int, args...)
+    return k.pass((_checked(ctx),), IRDiff.device_item(), args...)
 end
 
 const _KwCall = Tuple{NamedTuple,KA.Kernel,Vararg}
@@ -163,12 +157,12 @@ function _reverse_call(config::ReverseConfig, args::Tuple, shadows::Tuple, outer
         "IRDiff reverse mode cannot differentiate a kernel whose function captures a number that depends on the differentiated arguments. Pass this number as an argument of the kernel."))
     kernel = args[2]
     return IRDiff.kernel_call(
-        _launcher(kernel, args[1], Val(false)), KA.backend(kernel), k -> k.f, config, args, shadows, outer...)
+        _launcher(kernel, args[1]), KA.backend(kernel), k -> k.f, config, args, shadows, outer...)
 end
-function _launcher(kernel::KA.Kernel, kw::NamedTuple, ::Val{ALL}) where {ALL}
-    launch(pass, xs) = (similar(kernel, ContextPass{ALL}(pass))(xs...; kw...); nothing)
+function _launcher(kernel::KA.Kernel, kw::NamedTuple)
+    launch(pass, xs) = (similar(kernel, ContextPass(pass))(xs...; kw...); nothing)
     function launch(pass, xs, config, dxs)
-        _launch(config, kw, similar(kernel, ContextPass{ALL}(pass)), xs, nothing, dxs)
+        _launch(config, kw, similar(kernel, ContextPass(pass)), xs, nothing, dxs)
         return nothing
     end
     return launch
@@ -178,15 +172,13 @@ function _record(config::ReverseConfig, args::Tuple, call)
     context = _context(kernel, kw)
     context === nothing && return nothing
     kernel = similar(kernel, call.f)
-    items = length(KA.ndrange(context))
-    sites, uses_groups = _memory(config.ad, kernel, context, call.xs)
-    if uses_groups
-        kw = _with_groups(kernel, kw, context, call.xs)
-        context = _context(kernel, kw)::KA.CompilerMetadata
-        items, groups = _counts(context)
-        call = call_with_memory(
-            with_launch(call, _launcher(kernel, kw, Val(true))), sites, items, groups)
-    end
+    sites, _ = _memory(config.ad, kernel, context, call.xs)
+    # The two passes have the same groups: the second one computes again what depends on them
+    kw = _with_groups(kernel, kw, context, call.xs)
+    context = _context(kernel, kw)::KA.CompilerMetadata
+    items, groups = _counts(context)
+    call = call_with_memory(
+        with_launch(call, _launcher(kernel, kw)), sites, items, groups)
     passes = IRDiff.device_passes(
         config, _signature(similar(kernel, call.f), context, call.xs),
         (call.df === nothing ? ACT_CONST : ACT_DUPLICATED, ACT_CONST, call.activities...);
@@ -199,3 +191,4 @@ function IRDiff.modifies(::typeof(Core.kwcall), T::Type{<:_KwCall})
         k -> k + 1, fieldcount(T) - 1)
 end
 IRDiff.is_opaque(::typeof(Core.kwcall), ::Type{<:_KwCall}) = true
+IRDiff.reads_back(::typeof(Core.kwcall), ::Type{<:_KwCall}) = false

@@ -300,6 +300,23 @@ function _is_unhandled_node(@nospecialize(x))::Bool
                Core.UpsilonNode,Core.NewvarNode,LineNumberNode})
 end
 
+# Under `@inbounds`, Julia keeps the checks of an inlined function with a test that is false: its code generation removes them. Left
+# here, they put an exit in the middle of the loops. `--check-bounds=yes` asks for all of them.
+function _remove_disabled_checks(ir::IRCode)::IRCode
+    Base.JLOptions().check_bounds == 1 && return ir
+    found = false
+    for i in 1:length(ir.stmts)
+        inst = ir[SSAValue(i)]
+        stmt = inst[:stmt]
+        if stmt isa Expr && stmt.head === :boundscheck && !isempty(stmt.args) &&
+           stmt.args[1] === false
+            inst[:stmt] = false
+            found = true
+        end
+    end
+    return found ? CC.compact!(ir, true) : ir
+end
+
 """
     make_misty_closure(ir::IRCode, env...; verify=true, do_compile=true, optimize=true)
 

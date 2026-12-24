@@ -65,6 +65,7 @@ end
 # Calling convention: fwds_mc(tape, a1..aN, s1..sN)
 function _forward_pass(ctx::DiffContext, sci::StructuredIRCode,
         activities::Vector{ActivityKind}, layout::TapeLayout)::Tuple{StructuredIRCode,Bool}
+    _is_kernel(ctx) && _record_outside_loops!(ctx, sci.entry)
     # Pre-scan primal needs on entry block so TBR slots are complete
     _, extra_tbr = _compute_block_primal_needs(ctx, sci.entry, Set{Int}())
     _collect_rev_needed!(ctx, sci.entry)

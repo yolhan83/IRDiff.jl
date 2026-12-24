@@ -43,8 +43,16 @@ Whether the reverse must return the cotangent of the argument `k`.
 @inline by_value(::ReverseConfig{R,A}, k::Int) where {R,A} = A[k]::Bool
 "Whether `dy` is the cotangent of the result, and not its shadow."
 @inline result_by_value(::ReverseConfig{R}) where {R} = R::Bool
-"Whether the program uses, before the call, the content of an argument that the call overwrites."
-@inline must_restore(::ReverseConfig{R,A,S}) where {R,A,S} = S::Bool
+"""
+    must_restore(config)::Bool
+    must_restore(config, k)::Bool
+
+Whether the program uses, before the call, the content of an argument that the call overwrites, or that of the argument `k`.
+"""
+@inline must_restore(::ReverseConfig{R,A,S}) where {R,A,S} = S isa Bool ? S : any(S)
+@inline must_restore(::ReverseConfig{R,A,S}, k::Int) where {R,A,S} = S isa Bool ? S :
+                                                                     k <= length(S) &&
+                                                                     S[k]::Bool
 
 """
     modifies(f) -> Tuple of Int
@@ -55,6 +63,14 @@ write any. The second form is for `Core.kwcall`, whose arguments start with the 
 """
 modifies(f) = ()
 modifies(f, argtypes) = modifies(f)
+
+"""
+    reads_back(f, argtypes::Type{<:Tuple})::Bool
+
+Whether the reverse rule of `f` reads the arrays that `f` writes. When it does not, [`must_restore`](@ref) only tells what the rest of the program
+needs.
+"""
+reads_back(f, argtypes) = true
 
 """
     is_opaque(f, argtypes::Type{<:Tuple})::Bool
@@ -131,6 +147,10 @@ end
 function _reverse_config(
         result::Bool, values::Vector{Bool}, restores::Bool, ad::IRDiffConfig)
     return _construct(ReverseConfig{result,Tuple(values),restores}, ad)
+end
+function _reverse_config(
+        result::Bool, values::Vector{Bool}, restores::Vector{Bool}, ad::IRDiffConfig)
+    return _construct(ReverseConfig{result,Tuple(values),Tuple(restores)}, ad)
 end
 _constant_type(x::Operand)::TypeRef = TypeRef(typeof(_raw(x)))
 

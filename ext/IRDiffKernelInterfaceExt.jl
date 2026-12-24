@@ -64,6 +64,12 @@ const _OfSubGroup = Union{
             KI.get_sub_group_id, KI.get_sub_group_local_id))...}
 _is_of_sub_group(f) = f isa _OfSubGroup
 IRDiff.depends_on_groups(::_OfSubGroup) = true
+const _Position = Union{map(typeof,
+    (KI.get_local_id, KI.get_local_size, KI.get_group_id, KI.get_num_groups,
+        KI.get_global_id, KI.get_global_size, KI.get_sub_group_size, KI.get_max_sub_group_size,
+        KI.get_num_sub_groups, KI.get_sub_group_id, KI.get_sub_group_local_id,
+        IRDiff.device_item, IRDiff.device_group))...}
+IRDiff.is_of_the_item(::_Position) = true
 
 @inline function IRDiff.forward_rule(
         f::_Shuffle, xs::Tuple{Any,Vararg{Integer}}, dxs::Tuple)
@@ -489,6 +495,7 @@ struct ItemPass{P}
     pass::P
 end
 IRDiff.Adapt.@adapt_structure ItemPass
+Base.nameof(k::ItemPass) = nameof(k.pass)
 @inline function (k::ItemPass)(args::Vararg{Any,N}) where {N}
     return k.pass((), IRDiff.device_item(), args...)
 end
@@ -533,5 +540,7 @@ function IRDiff.modifies(::typeof(Core.kwcall), T::Type{<:_KwCall})
         k -> k + 1, fieldcount(T) - 1)
 end
 IRDiff.is_opaque(::typeof(Core.kwcall), ::Type{<:_KwCall}) = true
+# The forward pass records what the reverse pass needs of the arrays that the kernel writes
+IRDiff.reads_back(::typeof(Core.kwcall), ::Type{<:_KwCall}) = false
 
 end

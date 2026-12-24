@@ -116,7 +116,15 @@ function _rule_config(s::_PassStmt, call::CallParts)::Operand
     result = _return_annotation(s.ctx, s.act, call.fn, call.args, s.typ) <:
              EnzymeCore.Active
     values = Bool[_orig_activity(s, a) == ACT_ACTIVE for a in call.args]
-    restores = s.idx in s.ctx.analysis.overwritten_stmts
+    types = _map_types(a -> widen_type(_orig_type(s, a).type), call.args)
+    analysis = s.ctx.analysis
+    _reads_back(call.fn, TypeRef(_tuple_type(types))) && return Operand(_reverse_config(
+        result, values, s.idx in analysis.overwritten_stmts, s.ctx.config))
+    # Only the arguments that the rest of the program reads
+    targets = get(analysis.restored_targets, s.idx, Operand[])
+    is_restored(a) = any(t -> _raw(t) === _raw(a), targets)
+    restores = all(t -> any(a -> _raw(t) === _raw(a), call.args), targets) ?
+               Bool[is_restored(a) for a in call.args] : fill(true, length(call.args))
     return Operand(_reverse_config(result, values, restores, s.ctx.config))
 end
 # The values and the shadows, as two tuples, and the references where the rule accumulates the derivative of the arguments

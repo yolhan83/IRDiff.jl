@@ -47,9 +47,12 @@ together. In reverse mode there are two: one for the values, which keeps what th
 The back end compiles these kernels as any other: IRDiff has no code for a given GPU. The tests run on `Array` and on `JLArray`,
 which use the processor.
 
-A kernel cannot make an array longer, so the memory of the reverse mode is reserved before the launch. When the kernel has a loop, a
-first launch counts what must be kept, on copies of the arrays that the kernel writes: a gradient then launches three kernels. This
-memory grows with the number of items and of iterations.
+The first kernel keeps little: the second one computes again what follows from the arguments, from the position of the item and from the
+arrays that the kernel only reads.
+
+A kernel cannot make an array longer, so the memory of the reverse mode is reserved before the launch. When something must be kept at
+each iteration of a loop, a first launch counts how much, on copies of the arrays that the kernel writes: a gradient then launches
+three kernels. This memory grows with the number of items and of iterations.
 
 The memory of a group (`@localmem`) and that of an item (`@private`) end with the kernel, but the reverse pass needs them again. In
 the derivative, in both modes, they are parts of an array of the back end, also reserved before the launch. The items wait at the same

@@ -40,12 +40,12 @@ const _EXTENSION_INTERFACE = (
     :hold_types, :wrapped_tangent, :kernel_memory, :calls_any,
     :new_memory, :new_tangents, :KernelWithMemory,
     :call_with_memory, :with_launch, :local_array, :private_array, :device_item, :device_group,
-    :kernel_barrier, :depends_on_groups,
+    :kernel_barrier, :depends_on_groups, :is_of_the_item,
     :kernel_passes, :device_passes, :kernel_call, Symbol("@kernel_rules"), :record_kernel,
     :atomic_add!, :device_atomic_add!, :_linear_index, :device_array,
     :_may_alias,
     :_is_ignored_rule,           # a function whose rules of other packages are not used
-    :modifies, :is_opaque,
+    :modifies, :reads_back, :is_opaque,
     # Forward mode
     :zero_tangent, :zero_tangent_batch,
     :_is_fwd_inactive,           # whether a type has no derivative

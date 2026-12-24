@@ -529,6 +529,7 @@ struct AnalysisResult
     mutated_roots::Set{IRKey}          # Argument/SSAValue roots mutated inside the function
     dead_throw_ssas::Set{Int}          # Terminal throw/unreachable SSA indices (primal-only)
     restore_calls::Set{Int}          # Calls whose writes must be undone for an earlier read
+    restored_targets::Dict{Int,Vector{Operand}}   # The arguments of these calls that hold the memory to put back
     mutating_calls::Set{Int}           # Calls of functions without rule that modify an active argument
     # Statements that overwrite constant memory whose old value is needed in reverse, with this memory
     constant_overwrites::Dict{Int,Vector{Operand}}

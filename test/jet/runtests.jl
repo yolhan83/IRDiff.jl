@@ -127,10 +127,10 @@ end
     static = read(joinpath(pkgdir(IRDiff), "src", "core", "static.jl"), String)
     @test !occursin(latest, first(split(static, "Boundary with open code")))
     # Both files are pinned: the boundary of `static.jl` must not grow silently either
-    # (it was previously excluded from the count — audit §5.4, hole T1). The last four: `modifies`, `behaves_like`, `is_opaque`, and the
+    # (it was previously excluded from the count — audit §5.4, hole T1). The last six: `modifies`, `behaves_like`, `is_opaque`, `reads_back`, `is_of_the_item`, and the
     # calls that a kernel cannot make (`kernel_derivative`).
     @test counts == Dict(
-        "src/forward/run_time_calls.jl" => 3, "src/core/static.jl" => 28)
+        "src/forward/run_time_calls.jl" => 3, "src/core/static.jl" => 30)
 end
 
 # Those for kernels are checked in `test/kernels`

@@ -87,7 +87,7 @@ function _record_value!(s::_FwdStmt)
     return nothing
 end
 function _record_shadow!(s::_FwdStmt, sh::Operand, T::TypeRef, kind::Symbol = :shadow_alias)
-    s.record || return nothing
+    s.record && !_is_known_shadow!(s.ctx, s.idx, T) || return nothing
     slot, _ = _ensure_shadow_tbr_slot!(s.ctx, s.b, s.idx, T; kind)
     emit_push!(s, slot, T, sh)
     return nothing

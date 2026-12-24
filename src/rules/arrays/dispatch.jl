@@ -110,9 +110,10 @@ end
     Base.Broadcast.materialize!(dest, src)
     return (dest, shadows[1], saved)
 end
-@inline function augmented_rule(::ReverseConfig, ::typeof(LinearAlgebra.mul!),
+@inline function augmented_rule(config::ReverseConfig, ::typeof(LinearAlgebra.mul!),
         (C, A, B)::Tuple{Any,Any,Any}, shadows::Tuple)
-    y, saved = gpu_mul_fwd!(C, A, B, Val(true))
+    y, saved = must_restore(config) ? gpu_mul_fwd!(C, A, B, Val(true)) :
+               gpu_mul_fwd!(C, A, B, Val(false))
     return (y, shadows[1], saved)
 end
 @inline function augmented_rule(::ReverseConfig, ::typeof(LinearAlgebra.mul!),
@@ -121,19 +122,21 @@ end
     return (y, shadows[1], saved)
 end
 @inline function augmented_rule(
-        ::ReverseConfig, ::typeof(copyto!), (dst, src)::Tuple{Any,Any}, shadows::Tuple)
-    y, saved = gpu_copyto_fwd!(dst, src, Val(true))
+        config::ReverseConfig, ::typeof(copyto!), (dst, src)::Tuple{Any,Any}, shadows::Tuple)
+    y, saved = must_restore(config) ? gpu_copyto_fwd!(dst, src, Val(true)) :
+               gpu_copyto_fwd!(dst, src, Val(false))
     return (y, shadows[1], saved)
 end
 @inline function augmented_rule(
-        ::ReverseConfig, ::typeof(fill!), (A, v)::Tuple{Any,Any}, shadows::Tuple)
-    saved = copy(A)
+        config::ReverseConfig, ::typeof(fill!), (A, v)::Tuple{Any,Any}, shadows::Tuple)
+    saved = must_restore(config) ? copy(A) : nothing
     fill!(A, v)
     return (A, shadows[1], saved)
 end
-@inline function augmented_rule(::ReverseConfig, ::typeof(setindex!),
+@inline function augmented_rule(config::ReverseConfig, ::typeof(setindex!),
         (A, v, idx...)::Tuple{Any,Any,Vararg{Any}}, shadows::Tuple)
-    y, saved = gpu_setindex_fwd!(A, v, Val(true), idx...)
+    y, saved = must_restore(config) ? gpu_setindex_fwd!(A, v, Val(true), idx...) :
+               gpu_setindex_fwd!(A, v, Val(false), idx...)
     return (y, shadows[1], saved)
 end
 
@@ -320,8 +323,13 @@ end
     return _cat_number_cotangents(args, dy, 1, 2)
 end
 
-@inline function reverse_rule(::ReverseConfig, ::typeof(Base.fill!), dy, rtape,
+@inline function reverse_rule(config::ReverseConfig, ::typeof(Base.fill!), dy, rtape,
         args::Tuple{Any,Any}, shadows::Tuple)
+    if !by_value(config, 2)
+        rtape === nothing || copyto!(args[1], rtape)
+        shadows[1] === nothing || fill!(shadows[1], zero(eltype(shadows[1])))
+        return (nothing, nothing)
+    end
     dv = prim_fill!_rev!(shadows[1], args[1], rtape, Val(rtape !== nothing))
     return (nothing, dv === nothing ? zero(args[2]) : dv)
 end

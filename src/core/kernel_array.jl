@@ -92,4 +92,10 @@ Whether the result of `f`, in a kernel, depends on the items that run with this 
 groups in each of its passes.
 """
 depends_on_groups(f) = false
+"""
+    is_of_the_item(f) -> Bool
+
+Whether `f`, in a kernel, gives the position of the item, or a size of the launch: always the same for this item.
+"""
+is_of_the_item(f) = false
 depends_on_groups(::typeof(kernel_barrier)) = true

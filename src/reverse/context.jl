@@ -55,6 +55,7 @@ struct DiffContext
     remat_getfield::Dict{Int,_RematGetfield}           # by orig ssa_idx
     remat_getindex::Dict{Int,_RematGetindex}
     remat_ops::Dict{Int,_RematOp}
+    remat_shadows::Dict{Int,TypeRef}                   # in a kernel, see `_is_known_shadow!`
     known_sizes::Dict{Int,Int}                         # see `_is_known!`
     remat_seen::Vector{Int}  # scratch for a bounded walk of the expression DAG
     bc_arg_tuples::Set{Int}                            # tuples holding the arguments of a `Broadcasted`

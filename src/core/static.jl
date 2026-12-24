@@ -296,6 +296,12 @@ end
 function _is_opaque(f::FuncRef, argtypes::TypeRef)::Bool
     return Base.invokelatest(is_opaque, f.f, argtypes.type)::Bool
 end
+# See `reads_back`
+function _reads_back(f::FuncRef, argtypes::TypeRef)::Bool
+    return Base.invokelatest(reads_back, f.f, argtypes.type)::Bool
+end
+# See `is_of_the_item`
+_is_of_the_item(f::FuncRef)::Bool = Base.invokelatest(is_of_the_item, f.f)::Bool
 # See `kernel_derivative`
 function _is_unsupported(@nospecialize(unsupported), @nospecialize(call))::Bool
     return Base.invokelatest(unsupported, call)::Bool

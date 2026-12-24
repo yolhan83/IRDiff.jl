@@ -410,6 +410,110 @@ end
     end
 end
 
+# With `unsafe_indices=true`, the items that complete the last group work too: here, the last one of each group writes
+@kernel inbounds=true unsafe_indices=true function group_sums!(y, @Const(x))
+    g, l = @index(Group, Linear), @index(Local, Linear)
+    n = prod(@groupsize())
+    if l == n
+        s = zero(eltype(y))
+        for j in 1:n
+            k = (g - 1) * n + j
+            k <= length(x) && (s += x[k]^2)
+        end
+        y[g] = s
+    end
+end
+@kernel unsafe_indices=true function group_items!(y, @Const(x))
+    g, l = @index(Group, Linear), @index(Local, Linear)
+    i = (g - 1) * prod(@groupsize()) + l
+    if i <= length(x)
+        @inbounds y[i] = x[i]^3 * x[1]
+    end
+end
+@testset "Options of a kernel" begin
+    x10 = X[1:10]
+    @test check(x -> (y = zeros_like(x, 3);
+        group_sums!(KI.get_backend(x), 4)(y, x; ndrange = 10);
+        sum(y .^ 3)); x = x10)
+    @test check(x -> (y = zeros_like(x);
+        group_items!(KI.get_backend(x), 4)(y, x; ndrange = 10);
+        sum(y .^ 3)); x = x10)
+end
+
+@kernel function product!(y, @Const(x), @Const(w))
+    i = @index(Global)
+    @inbounds y[i] = x[i] * w[end + 1 - i] * sin(x[i])
+end
+# It reads again what it wrote, and writes in both arrays
+@kernel function mixed!(y, x)
+    i = @index(Global)
+    @inbounds y[i] = x[i]^2
+    @inbounds y[i] = y[i] * x[i]
+    @inbounds x[i] = y[i]^2 + x[i]
+end
+# The reads of the second loop depend on a number that the first one computes
+@kernel function deviation!(y, @Const(x))
+    j = @index(Global)
+    n, m, v = size(x, 1), zero(eltype(y)), zero(eltype(y))
+    @inbounds for i in 1:n
+        m += x[i, j]
+    end
+    m /= n
+    @inbounds for i in 1:n
+        v += (x[i, j] - m)^2
+    end
+    @inbounds y[j] = sqrt(v / n)
+end
+# The barrier is in the loop, and each iteration reads what another item wrote during the one before
+@kernel function relay!(y, @Const(x))
+    i, l = @index(Global, Linear), @index(Local, Linear)
+    t = @localmem eltype(x) (4,)
+    @inbounds t[l] = x[i]
+    @synchronize
+    for k in 1:3
+        @inbounds v = t[1 + l % 4] * x[i]
+        @synchronize
+        @inbounds t[l] = v + x[i]^k
+        @synchronize
+    end
+    @inbounds y[i] = t[l]
+end
+@testset "What the reverse pass computes again" begin
+    # The program changes the arrays after the kernel
+    @test check(x -> begin
+        y, w = zeros_like(x), 2x
+        run!(product!, y, x, w)
+        fill!(w, 0)
+        s = sum(abs2, y)
+        w .= x
+        s + sum(w)
+    end)
+    @test check(x -> begin
+        y, z, u = zeros_like(x), zeros_like(x), copy(x)
+        run!(product!, y, u, x)
+        u .*= 3
+        run!(product!, z, u, y)
+        sum(z)
+    end)
+    @test check(x -> (y = zeros_like(x); u = copy(x); run!(mixed!, y, u); sum(y .* u)))
+    @test check(x -> (y = zeros_like(x, 3);
+    run!(deviation!, y, reshape(x, 4, 3));
+    sum(y .^
+        3)))
+    @test check(x -> (y = zeros_like(x);
+    relay!(KI.get_backend(x), 4)(y, x; ndrange = N);
+    sum(abs2, y)))
+    # The arrays of the caller are left as the function leaves them
+    for A in ARRAYS
+        x, y = A(X), zeros_like(A(X))
+        run!(product!, y, x, x)
+        kept = Array(y)
+        fill!(y, 7)
+        DI.pullback((y, x) -> (run!(product!, y, x, x); nothing), y, REV, x, (A(ones(N)),))
+        @test Array(y) ≈ kept && Array(x) == X
+    end
+end
+
 @testset "Second derivatives" begin
     backend = DI.SecondOrder(FWD, FWD)
     with_kernel(x) = (y = zeros_like(x);
@@ -637,7 +741,7 @@ include("../jet/extensions.jl")
 @testset "Quality of the extensions" begin
     rules = [IRDiff.forward_rule, IRDiff.reverse_rule, IRDiff.augmented_rule,
         IRDiff.modifies, IRDiff.is_opaque, IRDiff.behaves_like,
-        IRDiff.depends_on_groups]
+        IRDiff.depends_on_groups, IRDiff.is_of_the_item, IRDiff.reads_back]
     for (name, own) in (
         :IRDiffKernelInterfaceExt => [rules; IRDiff.device_derivative; IRDiff.device_passes;
                                       IRDiff.device_array; IRDiff.device_atomic_add!;

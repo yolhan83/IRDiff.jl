@@ -608,7 +608,7 @@ function _dependency_entry(interp::IRDiffInterpreter, mi::Core.MethodInstance)
 end
 function _ir_entry(interp::IRDiffInterpreter, mi::Core.MethodInstance)
     ir, R = CC.typeinf_ircode(interp, mi, nothing)
-    return (ir, TypeRef(R))
+    return (ir isa IRCode ? _remove_disabled_checks(ir) : ir, TypeRef(R))
 end
 function _struct_entry(ir::IRCode)
     return _complete_loop_types!(

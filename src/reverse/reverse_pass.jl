@@ -61,6 +61,8 @@ function _pop_needed!(ctx::DiffContext, b::SCIBuilder, block::Block, am::Adjoint
         end
         if haskey(ctx.shadow_tbr_slots, id) && !haskey(am.shadows, val)
             am.shadows[val] = Operand(emit_pop!(b, block, ctx.shadow_tbr_slots[id]...))
+        elseif haskey(ctx.remat_shadows, id)
+            _remat_shadow!(ctx, b, block, am, Operand(val), loads)
         end
     end
     return nothing

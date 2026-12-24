@@ -25,6 +25,7 @@ struct _MutRecord
     loop_ids::Vector{Int}
     roots::Vector{IRKey}
     excluded::Union{Nothing,_ExcludedReads}
+    target::Operand
 end
 
 struct _ReadRecord
@@ -257,7 +258,7 @@ function _trace_target!(t::_MemoryTrace, idx::Int, target::Operand,
     roots = _roots_vec(_roots(t, target))
     isempty(roots) && return nothing
     record = _MutRecord(idx, t.order, copy(t.loops), roots,
-        _all_local(roots, t.constants) ? excluded : nothing)
+        _all_local(roots, t.constants) ? excluded : nothing, target)
     if _known_or_memory(t.acts, target) != ACT_CONST
         union!(t.mutated_roots, roots)
         push!(t.muts, record)
@@ -314,7 +315,8 @@ end
 struct _Overwrites
     statements::Set{Int}
     constants::Dict{Int,Vector{Operand}}     # constant memory that a statement overwrites
-    restore_calls::Set{Int}                  # calls whose own reverse must put back what they modified
+    # For the calls whose own reverse must put back what they modified, the arguments that hold this memory
+    restored_targets::Dict{Int,Vector{Operand}}
     mutated_roots::Set{IRKey}
     written_roots::Set{IRKey}
 end
@@ -325,15 +327,15 @@ function _overwrites(sci::StructuredIRCode, acts::_Activities, recorded::Set{Int
     _visit!(t, sci.entry)
     constants, mutated_roots = t.constants, t.mutated_roots
 
-    restore_calls = Set{Int}()
-    statements = _overwritten_before_reverse(t.muts, t.reads, aliased; restore_calls)
+    restored_targets = Dict{Int,Vector{Operand}}()
+    statements = _overwritten_before_reverse(t.muts, t.reads, aliased; restored_targets)
     # A read in the caller is invisible inside this plan. Follow argument
     # roots through views and nested calls, leaving local scratch arrays alone.
     if restore_inputs
         for m in t.muts, r in m.roots
             if _is_arg_key(r)
                 push!(statements, m.idx)
-                push!(restore_calls, m.idx)
+                push!(get!(Vector{Operand}, restored_targets, m.idx), m.target)
             end
         end
     end
@@ -349,13 +351,13 @@ function _overwrites(sci::StructuredIRCode, acts::_Activities, recorded::Set{Int
             push!(mutated_roots, r)
     end
     return _Overwrites(
-        statements, overwritten, restore_calls, mutated_roots, constants.written)
+        statements, overwritten, restored_targets, mutated_roots, constants.written)
 end
 
 function _overwritten_before_reverse(
         muts::Vector{_MutRecord}, reads::Vector{_ReadRecord}, aliased::Bool,
         loops::Dict{Int,Vector{Int}} = Dict{Int,Vector{Int}}();
-        restore_calls::Union{Nothing,Set{Int}} = nothing)::Set{Int}
+        restored_targets::Union{Nothing,Dict{Int,Vector{Operand}}} = nothing)::Set{Int}
     overwritten_stmts = Set{Int}()
     for m in muts
         is_overwritten = false
@@ -386,14 +388,15 @@ function _overwritten_before_reverse(
                 end
             end
             if rd.order < m.order || same_loop
-                restore_calls === nothing || push!(restore_calls, m.idx)
+                restored_targets === nothing ||
+                    push!(get!(Vector{Operand}, restored_targets, m.idx), m.target)
                 is_overwritten = true
                 break
             elseif rd.idx == m.idx
                 # A call can read its own destination. Only an earlier read
                 # requires its child plan to restore that destination.
                 is_overwritten = true
-                restore_calls === nothing && break
+                restored_targets === nothing && break
             end
         end
         if is_overwritten

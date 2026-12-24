@@ -74,12 +74,16 @@ _is_known!(ctx::DiffContext, a::Operand)::Bool = _known_size!(ctx, a) >= 0
 # Number of operations, -1 if the value is not known
 function _known_size!(ctx::DiffContext, a::Operand)::Int
     _raw(a) isa Union{Int,UInt,Bool} && return 0
+    in_kernel = _is_kernel(ctx)
+    in_kernel && !(_raw(a) isa SSAValue) && return _is_kernel_leaf(ctx, a) ? 0 : -1
     _raw(a) isa Argument && return _is_known_type(ctx.arg_types[_id(a)]) ? 0 : -1
     _raw(a) isa SSAValue || return -1
     id = _id(a)
     haskey(ctx.known_sizes, id) && return ctx.known_sizes[id]
     ctx.known_sizes[id] = -1
-    op = _known_operation(ctx, id)
+    # The reverse pass takes it as true
+    in_kernel && _is_boundscheck(ctx, id) && return ctx.known_sizes[id] = 0
+    op = in_kernel ? _kernel_operation(ctx, id) : _known_operation(ctx, id)
     op === nothing && return -1
     size = 1
     for x in (_is_array_size(ctx, op) ? Operand[] : op.args)
@@ -89,7 +93,8 @@ function _known_size!(ctx::DiffContext, a::Operand)::Int
         n < 0 && return -1
         size += n
     end
-    size > _MAX_KNOWN_SIZE && return -1
+    # Each operation is emitted once: the size, which counts it for each of its uses, does not matter in a kernel
+    in_kernel ? (size = min(size, _MAX_KNOWN_SIZE)) : size > _MAX_KNOWN_SIZE && return -1
     ctx.remat_ops[id] = op
     return ctx.known_sizes[id] = size
 end
@@ -149,6 +154,7 @@ function _known_choice(
     _is_undef(a) && _is_undef(b) && return nothing
     _is_undef(a) && (a = b)
     _is_undef(b) && (b = a)
+    _is_kernel(ctx) && !(_is_total!(ctx, a) && _is_total!(ctx, b)) && return nothing
     return _RematOp(FuncRef(Core.ifelse), Operand[Operand(op.condition), a, b], T)
 end
 
@@ -244,7 +250,10 @@ function _remat_val!(
     elseif haskey(ctx.remat_ops, id)
         (; fn, args, type) = ctx.remat_ops[id]
         vals = Operand[_remat_val!(ctx, b, block, am, x, loads) for x in args]
-        res = emit!(b, block, Expr(:call, fn.f, _raws(vals)...), type)
+        # The forward pass has checked the bounds
+        call = fn.f === Base.getindex ? Expr(:call, _getindex_inbounds, _raws(vals)...) :
+               Expr(:call, fn.f, _raws(vals)...)
+        res = emit!(b, block, call, type)
         am.val_map[a] = Operand(res)
         return Operand(res)
     end
@@ -561,6 +570,7 @@ function DiffContext(
         Dict{Int,_RematGetfield}(),
         Dict{Int,_RematGetindex}(),
         Dict{Int,_RematOp}(),
+        Dict{Int,TypeRef}(),
         Dict{Int,Int}(),
         Int[],
         _collect_bc_arg_tuples!(Set{Int}(), plain, sci.entry),

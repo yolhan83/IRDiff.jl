@@ -9,9 +9,9 @@
  Items that read the same entry of an array add to the same entry of its shadow: these sums are atomic.
 =============================================================================#
 
-struct KernelStack{E,D<:AbstractVector{E},C<:AbstractVector}
+struct KernelStack{E,D<:AbstractVector{E},C<:Union{Nothing,AbstractVector}}
     data::D
-    count::C              # number of entries of each item
+    count::C              # number of entries of each item, `nothing` for a single record, made at most once
     item::Int
     items::Int
     capacity::Int         # of each item. The entries beyond are counted, not written.
@@ -49,6 +49,13 @@ end
     _set_ptr!(s, k - 1)
     return @inbounds s.data[_place(s, k)]
 end
+# A single record: its place is known, and it is only read back where it was made
+const _SingleRecord{E,D<:AbstractVector{E}} = KernelStack{E,D,Nothing}
+@inline push_tape!(s::_SingleRecord{E}, x) where {E} = (@inbounds s.data[s.item] = convert(
+    E, x);
+nothing)
+@inline pop_tape!(s::_SingleRecord) = @inbounds s.data[s.item]
+@inline peek_tape(s::_SingleRecord) = @inbounds s.data[s.item]
 @inline peek_tape(s::KernelStack) = @inbounds s.data[_place(s, _stack_ptr(s))]
 @inline sizehint_tape!(s::KernelStack, n::Int) = s
 @inline function _advance_tape!(s::KernelStack, n::Int)::Int
@@ -81,10 +88,10 @@ end
     kernel_tape(allocate, T, items, capacities) -> Tuple
 
 The stacks of a tape of type `T` for the items of a launch. `allocate(E, n)` gives an array of the back end. Without `capacities` they
-only count.
+only count. `fixed`: nothing is recorded in a loop.
 """
-function kernel_tape(
-        allocate::F, ::Type{Tape{S}}, items::Int, capacities) where {F,S}
+function kernel_tape(allocate::F, ::Type{Tape{S}}, items::Int, capacities,
+        fixed::Bool = false) where {F,S}
     return ntuple(fieldcount(S)) do k
         E = eltype(fieldtype(fieldtype(S, k), :data))
         capacity = capacities === nothing ? nothing : capacities[k]
@@ -92,7 +99,9 @@ function kernel_tape(
         isbitstype(E) || throw(ArgumentError(
             "IRDiff cannot differentiate this kernel in reverse mode: a value of type `$E` cannot be kept on the device."))
         n = capacity === nothing ? 0 : capacity::Int
-        KernelStack(allocate(E, n * items), fill!(allocate(Int32, items), 0), 0, items, n)
+        data = allocate(E, n * items)
+        fixed && n <= 1 ? KernelStack(data, nothing, 0, items, n) :
+        KernelStack(data, fill!(allocate(Int32, items), 0), 0, items, n)
     end
 end
 "The largest number of entries of an item, for each stack."
@@ -102,24 +111,36 @@ tape_counts(s::KernelStack) = Int(maximum(s.count))
 _fits_in(counts::Int, capacity::Int) = counts <= capacity
 _fits_in(counts::Tuple, capacities::Tuple) = all(map(_fits_in, counts, capacities))
 
-# The number of entries of each stack for a code without loop, `nothing` if it must be counted
+# The number of entries of each stack, `nothing` if it must be counted: when something is recorded in a loop
 function _tape_capacities(src::Core.CodeInfo, ::Type{Tape{S}}) where {S}
     any(T -> eltype(fieldtype(T, :data)) <: Tape, fieldtypes(S)) && return nothing
     stacks, counts = Dict{Int,Int}(), zeros(Int, fieldcount(S))
+    cfg = CC.compute_basic_blocks(src.code)
     for (i, x) in enumerate(src.code)
-        x isa Core.GotoNode && x.label <= i && return nothing
-        x isa Core.GotoIfNot && x.dest <= i && return nothing
         x isa Expr && x.head === :call || continue
         f = _quoted(x.args[1])
         if f === get_stack
             stacks[i] = typeof(_quoted(x.args[3])).parameters[1]
         elseif f === push_tape!
+            _is_in_loop(cfg, CC.block_for_inst(cfg, i)) && return nothing
             counts[stacks[(x.args[2]::Core.SSAValue).id]] += 1
         elseif f === _advance_tape! || f === _store_entry!
             return nothing
         end
     end
     return Tuple(counts)
+end
+# Whether the block `b` may run again after itself
+function _is_in_loop(cfg::CC.CFG, b::Int)::Bool
+    seen, work = BitSet(), copy(cfg.blocks[b].succs)
+    while !isempty(work)
+        k = pop!(work)
+        k == b && return true
+        k in seen && continue
+        push!(seen, k)
+        append!(work, cfg.blocks[k].succs)
+    end
+    return false
 end
 
 #=
@@ -154,6 +175,12 @@ Adapt.@adapt_structure KernelReversePass
     _add_numbers!(sums, _without_first(Val(1 + length(place)), grads))
     return nothing
 end
+# What a profiler shows: the kernel of the program, and which part of its derivative runs
+_label(f) = f isa Function ? string(nameof(f)) : string(nameof(typeof(f)))
+_label(k::Union{KernelWithMemory,KernelWithTypes}) = _label(k.f)
+Base.nameof(k::KernelForwardPass) = Symbol(_label(k.f), " (forward pass)")
+Base.nameof(k::KernelReversePass) = Symbol(_label(k.f), " (reverse pass)")
+Base.nameof(k::ForwardKernel) = Symbol(_label(k.f), " (derivative)")
 @inline _without_first(::Val{N}, xs::Tuple) where {N} = ntuple(
     k -> xs[k + N], Val(fieldcount(typeof(xs)) - N))
 
@@ -282,6 +309,13 @@ function and for each argument.
 function kernel_passes(
         config::ReverseConfig, table::Core.MethodTable, unsupported::Function,
         signature::Type{<:Tuple}, activities::Tuple; aliased::Bool = true)::_KernelPasses
+    return _cached_code((:reverse, signature, activities, config, table, aliased)) do
+        _kernel_passes(config, table, unsupported, signature, activities, aliased)
+    end
+end
+function _kernel_passes(
+        config::ReverseConfig, table::Core.MethodTable, unsupported::Function,
+        signature::Type{<:Tuple}, activities::Tuple, aliased::Bool)
     ad = _derived_config(_child_config(config.ad, aliased, false); overlay = table)
     signature, target = _host_signature(signature)
     _check_kernel(ad, unsupported, signature)
@@ -330,14 +364,17 @@ Adapt.adapt_storage(r::_Roots, a::AbstractArray) = (isbits(a) || push!(r.found, 
 function _may_alias(xs::Tuple)::Bool
     roots = _Roots(Any[])
     foreach(x -> Adapt.adapt(roots, x), xs)
-    ranges = map(roots.found) do a
-        # An array of a GPU, or a pointer of another kind, may not tell where it is
-        p = a isa DenseArray ? pointer(a) : nothing
-        p isa Ptr || return (UInt(0), typemax(UInt))
-        (UInt(p), UInt(p) + UInt(sizeof(a)))
-    end
-    sort!(ranges)
-    return any(k -> ranges[k][2] > ranges[k + 1][1], 1:(length(ranges) - 1))
+    n = length(roots.found)
+    return any(_may_share(roots.found[i], roots.found[j]) for i in 1:n for j in (i + 1):n)
+end
+function _may_share(a::AbstractArray, b::AbstractArray)::Bool
+    (isempty(a) || isempty(b)) && return false
+    p, q = map(x -> x isa DenseArray ? pointer(x) : nothing, (a, b))
+    p isa Ptr && q isa Ptr &&
+        return UInt(p) < UInt(q) + sizeof(b) && UInt(q) < UInt(p) + sizeof(a)
+    # The pointers of a GPU are of another kind. Its arrays may tell which memory they use: by default, Julia only knows the object.
+    tells(x) = Base.dataids(x) != (UInt(objectid(x)),)
+    return !(tells(a) && tells(b)) || Base.mightalias(a, b)
 end
 
 """
@@ -473,12 +510,17 @@ function record_kernel(c::KernelCall, config::ReverseConfig, passes::_KernelPass
     end
     written = nothing
     if must_restore(config)
+        # The arguments of the call are the keyword arguments, the kernel, and those of the kernel
         written = _ArrayCopies()
-        1 in passes.writes && Adapt.adapt(written, c.f)
-        copied(written, xs)
-        c.tangents === nothing || copied(written, c.tangents.xs)
+        1 in passes.writes && must_restore(config, 2) && Adapt.adapt(written, c.f)
+        for k in eachindex(xs)
+            is_written(k) && must_restore(config, k + 2) || continue
+            Adapt.adapt(written, xs[k])
+            c.tangents === nothing || Adapt.adapt(written, c.tangents.xs[k])
+        end
     end
-    stacks = kernel_tape(allocate, _tape_of(passes), items, capacities)
+    stacks = kernel_tape(
+        allocate, _tape_of(passes), items, capacities, passes.capacities !== nothing)
     dstacks = c.tangents === nothing ? nothing :
               from_directions(c.tangents.config,
         ntuple(_ -> _zero_stacks(stacks), c.tangents.config.width))

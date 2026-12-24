@@ -55,7 +55,17 @@ end
 
 # The kernels whose calls were read, and in which nothing was found
 const _KNOWN_KERNELS = Set{_Key}()
-_clear_known_kernels!() = (empty!(_KNOWN_KERNELS); nothing)
+# The code already made for the device: each launch asks for it. The world is in the key, so a function defined again is read again.
+const _KERNEL_CODE = Dict{_Key,Any}()
+_clear_known_kernels!() = (empty!(_KNOWN_KERNELS); empty!(_KERNEL_CODE); nothing)
+function _cached_code(make::F, @nospecialize(key::Tuple)) where {F}
+    key = _Key((key..., get_world_counter()))
+    found = lock(() -> get(_KERNEL_CODE, key, nothing), _PLAN_CACHE_LOCK)
+    found === nothing || return found
+    code = make()
+    lock(() -> (_KERNEL_CODE[key] = code), _PLAN_CACHE_LOCK)
+    return code
+end
 
 """
     kernel_derivative(config, table, unsupported, signature, active) -> d
@@ -65,6 +75,13 @@ the `Tuple` type of the call on the device (see [`kernel_arrays`](@ref)), and `a
 derivative. `unsupported(call)` tells whether a kernel with a call of this signature is refused.
 """
 function kernel_derivative(
+        config::IRDiffConfig, table::Core.MethodTable, unsupported::Function,
+        signature::Type{<:Tuple}, active::Tuple)
+    return _cached_code((:forward, signature, active, config, table)) do
+        _kernel_derivative(config, table, unsupported, signature, active)
+    end
+end
+function _kernel_derivative(
         config::IRDiffConfig, table::Core.MethodTable, unsupported::Function,
         signature::Type{<:Tuple}, active::Tuple)
     config = _derived_config(_with_discarded_result(config, false); overlay = table)
@@ -158,7 +175,8 @@ function _for_device!(src::Core.CodeInfo)
     src.code = Any[_device_call(x) for x in src.code]
     # What the host knew of the statements may be wrong on the device
     src.ssavaluetypes = length(src.code)
-    src.ssaflags = zeros(UInt32, length(src.code))
+    # `@inbounds` comes from the program
+    src.ssaflags = src.ssaflags .& _IR_FLAG_INBOUNDS
     src.inlining = 0x01
     return src
 end
