@@ -27,9 +27,9 @@ Small differences can change between runs. Compare rows with the same operation,
 ## Coverage
 
 The published CSV covers every operation and workload below: 171 cases and 640 comparisons.
-615 have a timing and 25 raised an exception: Enzyme on the JVP of the dense solve and on the
-second order of the tanh network, Mooncake on the second order of the logistic regression and
-of the tanh network, and on the gradient of the 18 cases with `Threads.@threads`.
+616 have a timing and 24 raised an exception: Enzyme on the second order of the tanh network,
+Mooncake on the second order of the logistic regression and of the tanh network, and on the
+gradient of the 18 cases with `Threads.@threads`.
 
 [Earlier JLArray results](https://github.com/yolhan83/IRDiff.jl/blob/5734e13/docs/src/index.md#benchmarks)
 use a different protocol.
@@ -66,8 +66,8 @@ an IRDiff reverse gradient with ForwardDiff.
 
 ## Measurement protocol
 
-Measurements from 24 December 2026 use IRDiff at `140846e`, DifferentiationInterface 0.7.22, Enzyme 0.13.224,
-Mooncake 0.5.75, ForwardDiff 1.5.1 and BenchmarkTools 1.8.0 with Julia 1.13.5 on Apple M5 Max (aarch64), with one Julia
+Measurements from 25 December 2026 use IRDiff at `1915dc8`, DifferentiationInterface 0.7.22, Enzyme 0.13.231,
+Mooncake 0.5.81, ForwardDiff 1.5.1 and BenchmarkTools 1.8.0 with Julia 1.13.5 on Apple M5 Max (aarch64), with one Julia
 thread and one OpenBLAS thread. The *Threads* rows were measured with four Julia threads: the primal also uses the four
 threads, so do not compare these rows with the others. Inputs and directions come from fixed seeds. Each implementation uses
 a separate copy. Preparation, compilation, two numerical checks and BenchmarkTools tuning
