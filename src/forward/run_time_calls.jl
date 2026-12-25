@@ -126,8 +126,7 @@ function forward_call(config::IRDiffConfig, f, df, xs::Tuple, dxs::Tuple)
     elseif rule === :chainrule
         return Base.invokelatest(_forward_call_chainrule, config, f, dfm, xs, d)
     end
-    plan = get_or_compile_forward_plan(
-        tt, (dfm !== nothing, map(!isnothing, d)...), config; world = world)
+    plan = _forward_plan(tt, (dfm !== nothing, map(!isnothing, d)...), config)
     return plan.closure(f, xs..., dfm, d...)
 end
 
@@ -150,13 +149,15 @@ end
 # A second forward pass must differentiate the selected computation, never cache
 # lookup (locks, world ages, atomic slots). Specializing this call on the runtime
 # types lets the ordinary transform select the inner rule, including custom JVPs.
-_nested_apply(f, xs...) = f(xs...)
+# The arguments are written one by one: beyond 32, Julia does not infer `f(xs...)`, and the plan would hold the same call again.
+@generated _nested_apply(f, xs::Vararg{Any,N}) where {N} = Expr(
+    :call, :f, (:(getfield(xs, $i)) for i in 1:N)...)
 
 function _nested_forward(w::Val{B}, ::typeof(forward_call), args, ds) where {B}
     config, f, df, xs, dxs = args
     tt = Tuple{typeof(_nested_apply),Core.Typeof(f),map(Core.Typeof, xs)...}
     mask = (false, df !== nothing, map(!isnothing, dxs)...)
-    plan = get_or_compile_forward_plan(tt, mask, config)
+    plan = _forward_plan(tt, mask, config)
     d = B == 1 ? _component_tangents(xs, ds[4]) : _component_tangents_batch(w, xs, ds[4])
     dd = B == 1 ? _component_tangents(dxs, ds[5]) : _component_tangents_batch(w, dxs, ds[5])
     return _pushforward_plan(
@@ -166,7 +167,7 @@ end
 
 function _nested_forward(w::Val, ::typeof(_call_opaque), args, ds)
     config, mask, _, oc = args
-    plan = _opaque_plan(oc, _opaque_mask(mask), config)
+    plan = _plan_of_opaque(oc, _opaque_mask(mask), config)
     return _pushforward_plan(w, config, plan, args[4:end], ds[4:end])
 end
 _opaque_mask(::Val{M}) where {M} = M

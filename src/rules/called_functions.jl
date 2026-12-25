@@ -172,7 +172,7 @@ function called_derivative(
     Base.isdispatchtuple(signature) || return _CalledAtRunTime(config, f, df)
     tt = Tuple{typeof(_nested_apply),Core.Typeof(f),signature.parameters...}
     mask = (false, df !== nothing, active...)
-    plan = get_or_compile_forward_plan(tt, mask, _with_discarded_result(config, false))
+    plan = _forward_plan(tt, mask, _with_discarded_result(config, false))
     return _CalledDerivative(plan.closure, f, df)
 end
 struct _CalledDerivative{C,F,D}

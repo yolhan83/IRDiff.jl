@@ -30,6 +30,9 @@ function _opaque_plan(@nospecialize(oc::Core.OpaqueClosure),
     _propagate_cis!(cis)
     return plan
 end
+# As `_forward_plan`: for the code that runs, without keywords
+@noinline _plan_of_opaque(@nospecialize(oc::Core.OpaqueClosure), @nospecialize(mask::Tuple), config::IRDiffConfig) = _opaque_plan(
+    oc, mask, config)
 
 struct _OpaqueSlot{C}
     source::Method
@@ -64,7 +67,7 @@ end
         cache::_OpaqueFastCache{C}, config::IRDiffConfig, ::Val{Mask},
         oc::Core.OpaqueClosure, args::Vararg{Any,N}) where {C,Mask,N}
     w = Base.get_world_counter()
-    plan = _opaque_plan(oc, Mask, config; world = w)
+    plan = _plan_of_opaque(oc, Mask, config)
     cl = plan.closure::C
     @atomic cache.slot = _OpaqueSlot{C}(oc.source::Method, config, w, cl)
     return cl(oc, args...)

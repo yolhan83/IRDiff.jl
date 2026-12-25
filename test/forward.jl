@@ -303,11 +303,6 @@ gpu_mul(x) = sum(abs2, mul!(similar(x, 2), reshape(x, 2, 2), x[1:2]))
         @test_throws DomainError pushforward(sqrt, -1.0, 1.0)
         storage = zeros(4)
         @test_throws "Cache" pushforward(z -> (storage .= z; sum(storage)), x, dx)
-        @test_throws "try" pushforward(z -> try
-                sqrt(z)
-            catch
-                z
-            end, 1.0, 1.0)
         @test_throws DimensionMismatch pushforward(sum, x, ones(3))
     end
 

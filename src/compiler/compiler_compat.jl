@@ -23,7 +23,7 @@ end
 function infer_return_type(f::FuncRef, @nospecialize(tt::Type{<:Tuple}),
         world::UInt = get_world_counter())
     return try
-        widen_type(_return_type(f.f, tt, world))
+        close_type(TypeRef(_return_type(f.f, tt, world))).type::Type
     catch
         _rethrow_interrupt()
         Any

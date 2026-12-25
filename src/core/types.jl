@@ -453,7 +453,7 @@ function _statement(@nospecialize(x))::Statement
     return Operand(x)
 end
 _statement(inst::Instruction)::Statement = _statement(inst[:stmt])
-_result_type(inst::Instruction)::TypeRef = TypeRef(widen_type(inst[:type]))
+_result_type(inst::Instruction)::TypeRef = close_type(TypeRef(widen_type(inst[:type])))
 # The statement as IRStructurizer stores it
 _raw_statement(@nospecialize(s::Statement)) = s isa Operand ? _raw(s) : s
 function _replace_statement!(block::Block, idx::Int, @nospecialize(s::Statement))

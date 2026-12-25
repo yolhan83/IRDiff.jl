@@ -181,21 +181,32 @@ function _binding_site(s::_MemoryFlow, mod::Module, name::Symbol)
     return _Site(_SITE_GLOBAL, id, 0)
 end
 
-# The objects stored in `x`, or only in its fields
-function _inner!(s::_MemoryFlow, out::Set{_Site}, x::_Site, only_fields::Bool = false)
+# The objects stored in `x`
+function _inner!(s::_MemoryFlow, out::Set{_Site}, x::_Site)
     inner = get(s.contents, _whole(x), nothing)
     inner === nothing && return out
     for (path, sites) in inner
-        only_fields && path == 0 && continue
         _overlap(path, x.path) && union!(out, sites)
     end
     return out
 end
+# Adds the objects stored in these, or only in their fields, and so on
 function _closure!(s::_MemoryFlow, sites::Set{_Site}, only_fields::Bool)
     work = collect(sites)
+    # Many sites are fields of one object: what each of its fields holds is only added once
+    added = Set{_Site}()
     while !isempty(work)
-        for x in _inner!(s, Set{_Site}(), pop!(work), only_fields)
-            x in sites || (push!(sites, x); push!(work, x))
+        x = pop!(work)
+        contents = get(s.contents, _whole(x), nothing)
+        contents === nothing && continue
+        for (path, inner) in contents
+            only_fields && path == 0 && continue
+            field = _Site(x.kind, x.id, path)
+            (field in added || !_overlap(path, x.path)) && continue
+            push!(added, field)
+            for y in inner
+                y in sites || (push!(sites, y); push!(work, y))
+            end
         end
     end
     return sites
@@ -544,8 +555,13 @@ function _called_function!(s::_MemoryFlow, out::_Value, id::Int, T::TypeRef,
         return found
     end
     # The function may have gone further: its summary does not tell apart what an element holds
+    # Many accesses are to the same memory. What the loops below store is only seen at the next visit of this call: the analysis visits
+    # the code until nothing changes.
+    found_sites = Dict{_Site,Set{_Site}}()
     function sites_of(x::_Site)
-        return x.kind == _SITE_ARG ? _reach(s, direct_sites(x)) : direct_sites(x)
+        return get!(found_sites, x) do
+            x.kind == _SITE_ARG ? _reach(s, direct_sites(x)) : direct_sites(x)
+        end
     end
     for a in sub.accesses
         if a.write
@@ -822,11 +838,14 @@ function _memory_flow(entry::Block, index::_AnalysisIndex, arg_types::TypeList,
         _carries_derivative(T) && union!(result, _all_deps(s, x))
         _holds_memory(T) || continue
         union!(kept, _reach(s, x))
+        described = Set{_Site}()
         for y in x.sites
             if y.kind != _SITE_LOCAL
                 push!(returned, y)
                 continue
             end
+            _whole(y) in described && continue
+            push!(described, _whole(y))
             for (path, inner) in get(Dict{UInt,Set{_Site}}, s.contents, _whole(y))
                 union!(get!(Set{_Site}, fields, path),
                     Iterators.filter(z -> z.kind != _SITE_LOCAL, _reach(s, inner)))
@@ -886,10 +905,15 @@ function _for_callers!(summary::_MemorySummary)::_MemorySummary
             push!(summary.returned, a.site)
     end
     empty!(summary.kept)
-    seen = Set{Tuple{Bool,_Site,BitSet,Set{_Site},Bool}}()
+    # A write into several objects has one access for each, with the same set of objects: numbered, it is compared once
+    numbers, known = IdDict{Set{_Site},Int}(), Dict{Set{_Site},Int}()
+    seen = Set{Tuple{Bool,_Site,BitSet,Int,Bool}}()
     filter!(summary.accesses) do a
-        filter!(x -> x.kind != _SITE_LOCAL, a.objects)
-        key = (a.write, a.site, a.deps, a.objects, a.proven)
+        n = get!(numbers, a.objects) do
+            filter!(x -> x.kind != _SITE_LOCAL, a.objects)
+            get!(known, a.objects, length(known) + 1)
+        end
+        key = (a.write, a.site, a.deps, n, a.proven)
         key in seen && return false
         push!(seen, key)
         return true

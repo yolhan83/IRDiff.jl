@@ -354,6 +354,43 @@ end
     end
 end
 
+# The same code for every order: nothing in IRDiff may only serve the second one. `inner` computes the first derivative.
+nth_derivative(::Val{1}, inner, outer, f, x) = DI.derivative(f, inner, x)
+function nth_derivative(::Val{N}, inner, outer, f, x) where {N}
+    return DI.derivative(y -> nth_derivative(Val(N - 1), inner, outer, f, y), outer, x)
+end
+@noinline checked_log(x) = x > 0 ? log(x) : error("negative")
+function with_try(x)
+    y = try
+        checked_log(x)
+    catch
+        zero(x)
+    end
+    return y * x^2
+end
+function with_array(x)
+    v = [x, 2x, x^2]
+    s = zero(x)
+    for i in eachindex(v)
+        s += v[i]^3
+    end
+    return s + sum(sin.(v))
+end
+# Beyond 32 arguments, Julia does not infer `f(xs...)`
+weighted(xs...) = sum(i -> xs[i]^2 * i, eachindex(xs))
+many_arguments(x) = weighted(ntuple(i -> x * i, Val(40))...)
+@testset "Every order: $f" for (f, exact) in (
+    (x -> sin(x) * x^3, x -> sin(x) * x^3), (with_array, with_array),
+    (with_try, x -> log(x) * x^2))
+    for inner in (F, R), N in 1:4
+        @test nth_derivative(Val(N), inner, F, f, 1.3) ≈
+              nth_derivative(Val(N), D, D, exact, 1.3)
+    end
+end
+@testset "A function of 40 arguments" for inner in (F, R)
+    @test nth_derivative(Val(2), inner, F, many_arguments, 1.3) ≈ 2 * sum(i -> i^3, 1:40)
+end
+
 import DifferentiationInterfaceTest as DIT
 @testset "DifferentiationInterfaceTest, second order" begin
     DIT.test_differentiation([R, SecondOrder(R, F)], DIT.default_scenarios();

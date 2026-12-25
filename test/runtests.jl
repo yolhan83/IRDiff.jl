@@ -133,13 +133,8 @@ IRDiff.@import_chainrule _custom_cr_inplace_vec(Vector{Float64})
 @noinline _nested_helper(a::Float64, b::Float64) = sin(a * b) + a * a
 
 # Non-structurable function for diagnostic test
-function _unstructured_try(x::Float64)
-    try
-        return sin(x)
-    catch
-        return 0.0
-    end
-end
+const _SCOPED_FACTOR = Base.ScopedValues.ScopedValue(1.0)
+_unstructured_scope(x::Float64) = Base.ScopedValues.@with _SCOPED_FACTOR=>2.0 sin(x)
 
 #=============================================================================
  Test Suite
@@ -300,9 +295,9 @@ else
                 sci_lin, [ACT_CONST, ACT_ACTIVE, ACT_ACTIVE])
             @test isempty(an_lin.tbr_ssas)
 
-            # Unstructured control flow diagnostic (try/catch)
+            # Unstructured control flow diagnostic (the scope of a `ScopedValue`)
             @test_throws IRDiffStructurizationError IRDiff.capture_structured_ir(
-                _unstructured_try, Tuple{Float64}
+                _unstructured_scope, Tuple{Float64}
             )
         end
 

@@ -95,6 +95,75 @@ const _CT_DICT = Dict(:a => [0.0])
 _ct_captured(b) = x -> (b[1] = x; b[1]^2)
 _ct_through(x, b) = (b .= x; sum(abs2, b))
 
+# `try`: differentiated as if no error happened in it. One that happens leaves the function, instead of being caught.
+@noinline _ct_risky(x) = x[1] < 0 ? throw(DomainError(x[1])) : x[1]^2
+@noinline _ct_risky_array(x) = x[1] < 0 ? throw(DomainError(x[1])) : x .^ 2
+_try_catch(x) =
+    try
+        _ct_risky(x) * x[2]
+    catch
+        5x[2]
+    end
+function _try_finally(x)
+    y = 0.0
+    try
+        y = _ct_risky(x) * x[2]
+    finally
+        y += x[1]
+    end
+    return y
+end
+function _try_rethrow(x)
+    try
+        return _ct_risky(x) * x[2]
+    catch
+        x[1] = 0
+        rethrow()
+    end
+end
+function _try_in_loop(x)
+    s = 0.0
+    for i in 1:3
+        try
+            s += _ct_risky(x) * i
+        catch
+            break
+        end
+    end
+    return s * x[2]
+end
+function _try_restores(x)
+    old = x[1]
+    try
+        x[1] = 2x[1]
+        return _ct_risky(x) * x[2]
+    finally
+        x[1] = old
+    end
+end
+# The `catch` gives another type: a copy of the value remains, with the type of both
+function _try_integer(x)
+    y = try
+        _ct_risky(x)
+    catch
+        0
+    end
+    return y * x[2]
+end
+function _try_array(x)
+    y = try
+        _ct_risky_array(x)
+    catch
+        nothing
+    end
+    return y === nothing ? 0.0 : sum(y)
+end
+const _CT_LOCK = ReentrantLock()
+_try_lock(x) = lock(() -> _ct_risky(x) * x[2], _CT_LOCK)
+const _CT_SCOPED = Base.ScopedValues.ScopedValue(1.0)
+_read_scoped(x) = _CT_SCOPED[] * x[1]
+_with_scoped(x) = Base.ScopedValues.with(() -> _read_scoped(x), _CT_SCOPED => 3.0)
+
 # Rules of ChainRules that return `nothing`: the code of the function is differentiated. The factor 100 of the others shows
 # which rule is used.
 _ct_declined(x::AbstractVector) = sum(abs2, x)
@@ -270,6 +339,56 @@ _tuple_arrays(p) = (v = zeros(2); _own_arrays!((v, p)); 3v[1])
         end
     end
 
+    @testset "try" begin
+        for backend in _CT_BOTH
+            @testset "$f" for (f, expected) in (
+                (_try_catch, [12, 9]), (_try_finally, [13, 9]), (_try_rethrow, [12, 9]),
+                (_try_in_loop, [72, 54]), (_try_restores, [48, 36]),
+                (_try_integer, [12, 9]), (_try_array, [6, 4]), (_try_lock, [12, 9]))
+                @test DI.gradient(f, backend, [3.0, 2.0]) ≈ expected
+            end
+            # Never the derivative of the `catch`, nor of the value that the error left behind
+            for f in (_try_catch, _try_finally, _try_rethrow, _try_in_loop, _try_integer,
+                _try_array)
+                @test_throws DomainError DI.gradient(f, backend, [-3.0, 2.0])
+            end
+            # Made of the same instruction as a `try`: without it, the function would read another value
+            @test_throws IRDiffStructurizationError DI.gradient(
+                _with_scoped, backend, [3.0, 2.0])
+        end
+    end
+    # Julia gives such types to the values of which it only knows a bound, as in the solvers of OrdinaryDiffEq
+    @testset "Types with free parameters" begin
+        open_type = Base.unwrap_unionall
+        E = TypeVar(:E)
+        V = TypeVar(:V, AbstractVector{E})
+        @testset "$T" for (T, closed, activity) in (
+            (open_type(Vector), Vector, IRDiff.ACT_DUPLICATED),
+            (open_type(Array{Float64}), Array{Float64}, IRDiff.ACT_DUPLICATED),
+            (open_type(Vector{<:Integer}), Vector{<:Integer}, IRDiff.ACT_DUPLICATED),
+            (open_type(Tuple{S,Vector{S}} where {S}), Tuple{S,Vector{S}} where {S},
+                IRDiff.ACT_ACTIVE),
+            (Union{Nothing,open_type(Vector)},
+                Union{Nothing,Vector}, IRDiff.ACT_DUPLICATED),
+            # A parameter whose bound has another one
+            (Base.RefValue{V}, Base.RefValue{W} where {F,W<:AbstractVector{F}},
+                IRDiff.ACT_DUPLICATED),
+            (Type{Base.RefValue{V}},
+                Type{Base.RefValue{W}} where {F,W<:AbstractVector{F}},
+                IRDiff.ACT_CONST),
+            (Vector{Float64}, Vector{Float64}, IRDiff.ACT_DUPLICATED))
+            found = IRDiff.close_type(IRDiff.TypeRef(T)).type
+            @test found == closed
+            @test !Base.has_free_typevars(found)
+            @test IRDiff._activity(T) == IRDiff._activity(closed) == activity
+            @test IRDiff._inactive(T) == IRDiff._inactive(closed)
+            types = IRDiff.TypeMap()
+            types[1] = T
+            @test types[1] == closed
+        end
+        @test IRDiff._eltype(open_type(Vector)) === Any
+        @test IRDiff._eltype(open_type(Array{Float64})) === Float64
+    end
     @testset "Rules that return nothing" begin
         x = [1.0, 2.0]
         source(f, x, backend) = only(filter(

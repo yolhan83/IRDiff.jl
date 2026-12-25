@@ -17,7 +17,8 @@ IRDiff aims at a right derivative or an error. This page lists what throws, then
 
 | Construct | Reverse | Forward | Instead |
 | :--- | :--- | :--- | :--- |
-| `try`/`catch`/`finally` | error | error | a branch, or a rule |
+| `try`/`catch`/`finally` | yes when no error happens in the `try`, error otherwise, see [Exceptions](@ref) | same | a branch, or a rule |
+| Scope of a `ScopedValue` (`with(v => 1) do`) | error | error | an argument, or a scope around the differentiation |
 | `Threads.@threads` | yes. The reverse pass is parallel too when the captured arrays are used by their indices (`x[i]`, `x[a:b]`), and runs the tasks one after the other otherwise: views, buffers by `threadid()`, light loops over large arrays, second order | yes | see [Multithreading](@ref) |
 | `Threads.@threads` loop with a lock, or that waits for another task | error | yes for a `SpinLock` | `AutoIRDiffForward()`, or one element of an array for each group of iterations |
 | `Threads.@threads :greedy` | error | yes | `:dynamic` or `:static` |
@@ -74,16 +75,27 @@ See [Rules](../tutorials/rules.md).
 
 ## Exceptions
 
+A `try` is differentiated as if no error happened in it:
+
 ```@example limits
+@noinline checked_log(x) = x > 0 ? log(x) : error("x must be positive")
 safe_log(x) = try
-    log(x[1])
+    checked_log(x[1])
 catch
     0.0
 end
-message(safe_log, AutoIRDiff(), [0.5])
+DI.gradient(safe_log, AutoIRDiff(), [0.5])
 ```
 
-Functions that may *throw* are fine: only catching is not supported.
+When an error happens, the `catch` does not run, and the error leaves the function. You get this error, never a wrong derivative:
+
+```@example limits
+message(safe_log, AutoIRDiff(), [-0.5])
+```
+
+The code of a `finally` runs when all goes well, but not after an error: a lock taken by `lock(l) do` then stays taken, and a
+file stays open. When errors are a normal case of your function, replace the `try` by a branch, or write a
+[rule](../tutorials/rules.md) for the function that contains it.
 
 ## Buffers
 

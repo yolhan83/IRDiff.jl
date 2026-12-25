@@ -122,8 +122,8 @@ end
     @test batch(x -> powers.(x), X) == Diagonal(1 .+ 2X .+ 3abs2.(X))
     @test grad(x -> sum(recursive.(x, 2))) == 4 .* X .^ 3
     @test batch(x -> recursive.(x, 2), X) == Diagonal(4 .* X .^ 3)
-    # IRDiff cannot differentiate the code of a `try`, in a broadcast as elsewhere
-    @test_throws "exception handling" grad(x -> sum(guarded.(x)))
+    # A `try` in which no error happens, in a broadcast as elsewhere
+    @test grad(x -> sum(guarded.(x))) == 2X
     # An infinite derivative in the directions where the element does not move
     @test batch(x -> root.(x), [0.0, 4.0]) == [Inf 0; 0 0.25]
 end

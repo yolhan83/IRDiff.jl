@@ -608,11 +608,42 @@ function _dependency_entry(interp::IRDiffInterpreter, mi::Core.MethodInstance)
 end
 function _ir_entry(interp::IRDiffInterpreter, mi::Core.MethodInstance)
     ir, R = CC.typeinf_ircode(interp, mi, nothing)
-    return (ir isa IRCode ? _remove_disabled_checks(ir) : ir, TypeRef(R))
+    return (ir isa IRCode ? _remove_handlers(_remove_disabled_checks(ir)) : ir, TypeRef(R))
+end
+# The code of a `try` as if no error happened in it: without the `catch`, nor the copy of the `finally` that follows an error (in
+# this code, a `finally` is a `catch` that throws the error again). An error that arrives there leaves the function: there is no
+# derivative, rather than a wrong one. The same instruction gives their values to the `ScopedValue`s: without it, the
+# function would read other ones, so this code is left as it is, and refused later.
+function _remove_handlers(ir::IRCode)::IRCode
+    enters = filter(s -> s isa Core.EnterNode, ir.stmts.stmt)
+    (isempty(enters) || any(s -> isdefined(s, :scope), enters)) && return ir
+    for (k, block) in enumerate(ir.cfg.blocks), i in block.stmts
+        inst = ir[SSAValue(i)]
+        stmt = inst[:stmt]
+        if stmt isa Core.EnterNode
+            inst[:stmt] = nothing
+            stmt.catch_dest == 0 || CC.kill_edge!(ir, k, stmt.catch_dest)
+        elseif stmt isa Core.UpsilonNode || stmt isa Expr && stmt.head === :leave
+            inst[:stmt] = nothing
+        end
+    end
+    return CC.cfg_simplify!(CC.compact!(ir, true))
 end
 function _struct_entry(ir::IRCode)
     return _complete_loop_types!(
         IRStructurizer.StructuredIRCode(ir; validate = true, promote = true))
+end
+# A statement that is only another value, `%6 = %3`, as a `PiNode`: the passes give the derivative of `%6` to `%3` through it. Such
+# a copy is what remains of a variable that had several values, before Julia, or `_remove_handlers`, removed the other ones.
+function _type_copies!(sci::StructuredIRCode)
+    IRStructurizer.walk(sci) do inst, block
+        stmt = _statement(inst)
+        stmt isa Operand && _is_ref(stmt) && !_is_undef(stmt) &&
+            _replace_statement!(
+                block, inst.ssa_idx, PiNode(_raw(stmt), _result_type(inst).type))
+        nothing
+    end
+    return sci
 end
 # The IR of `mi`, and the type of its result
 function _infer_ir(interp::IRDiffInterpreter,
@@ -757,6 +788,7 @@ function _capture_with_boxes(@nospecialize(tt::Type{<:Tuple}), config::IRDiffCon
         throw(IRDiffStructurizationError(
             f.f, argtypes, _error_string(e), locs))
     end
+    _type_copies!(sci)
     config.forward || _count_array_loops!(sci, config.verify_ir)
     # Each return must end the code that runs (see `early_returns.jl`)
     _lift_nested_returns!(sci, inferred.type, config.verify_ir)

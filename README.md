@@ -113,7 +113,7 @@ find_rules(distance, [10.0, 0.8]; recursive = true)
 
 - IRDiff is young, and works on the internals of the compiler of Julia.
 - It likes code whose types are inferred, as Julia does.
-- `try`/`catch`, and recursive functions in reverse mode, are not supported. The
+- The `catch` of a `try` is not supported when an error happens, nor recursive functions in reverse mode. The
   [limitations](https://yolhan83.github.io/IRDiff.jl/dev/explanation/limitations/) give the whole list, with what to write instead.
 
 Something fails, or gives a wrong result? Please [open an issue](https://github.com/yolhan83/IRDiff.jl/issues) with a small example.

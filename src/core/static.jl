@@ -84,7 +84,7 @@ function Base.get(m::TypeMap, i::Int, @nospecialize(default::Type))::Type
     return r === nothing ? default : r.type::Type
 end
 function Base.setindex!(m::TypeMap, @nospecialize(T), i::Int)
-    m.refs[i] = TypeRef(widen_type(T))
+    m.refs[i] = close_type(TypeRef(widen_type(T)))
     return m
 end
 Base.haskey(m::TypeMap, i::Int) = haskey(m.refs, i)
@@ -107,6 +107,36 @@ end
                                                                  (t.type, 3)
 Base.iterate(t::TypedIndex, i::Int = 1) = i > 2 ? nothing : Base.indexed_iterate(t, i)
 Base.length(::TypedIndex) = 2
+
+"""
+    close_type(T::TypeRef)::TypeRef
+
+`T` with its free parameters bound: `Vector{S} where S` for the `Vector{S}` that inference may give for a value, when it only
+knows a bound of `S`. It holds the same values, but Julia can choose a method for it: in `f(::Type{T}) where {T}`, the
+parameter `T` is not defined for a type with free parameters. A `Union` stays one: its members are closed.
+"""
+function close_type(T::TypeRef)::TypeRef
+    T.type isa Type && Base.has_free_typevars(T.type) || return T
+    T.type isa Union &&
+        return TypeRef(Union{_raw_types(_map_types(close_type, _union_members(T)))...})
+    while Base.has_free_typevars(T.type)
+        vars = _free_typevars(T)
+        # `S <: Vector{E}` before `E`, on which it depends
+        i = findfirst(v -> !any(w -> _depends_on(w, v), vars), vars)
+        i === nothing && return TypeRef(Any)
+        T = TypeRef(UnionAll(vars[i].type::TypeVar, T.type))
+    end
+    return T
+end
+# In no particular order, and the same one several times on Julia 1.13
+_free_typevars(T::TypeRef)::TypeList = _map_types(
+    identity, ccall(:jl_find_free_typevars, Vector{Any}, (Any,), T.type))
+# Whether the bounds of the parameter `w` hold `v`
+function _depends_on(w::TypeRef, v::TypeRef)::Bool
+    w == v && return false
+    bounds = TypeList[(w.type::TypeVar).lb, (w.type::TypeVar).ub]
+    return any(b -> v in _free_typevars(b), bounds)
+end
 
 # Parameters of `T` from the `k`-th one on
 function _params_from(@nospecialize(T), k::Int)::TypeList
@@ -405,12 +435,14 @@ function _emit_warning(w::_BoxWarning)
 end
 _error_string(@nospecialize(e))::String = Base.invokelatest(sprint, showerror, e)::String
 
-_inactive(@nospecialize(T))::Bool = Base.invokelatest(is_inactive_type, T)::Bool
+# The parameters of a type, or the types of its fields, may have free parameters
+_inactive(@nospecialize(T))::Bool = Base.invokelatest(
+    is_inactive_type, close_type(TypeRef(T)).type)::Bool
 _activity(@nospecialize(T))::ActivityKind = Base.invokelatest(
-    classify_type, T)::ActivityKind
-_eltype(@nospecialize(T)) = Base.invokelatest(eltype, T)
-_keytype(@nospecialize(T)) = Base.invokelatest(keytype, T)
-_valtype(@nospecialize(T)) = Base.invokelatest(valtype, T)
+    classify_type, close_type(TypeRef(T)).type)::ActivityKind
+_eltype(@nospecialize(T)) = Base.invokelatest(eltype, close_type(TypeRef(T)).type)
+_keytype(@nospecialize(T)) = Base.invokelatest(keytype, close_type(TypeRef(T)).type)
+_valtype(@nospecialize(T)) = Base.invokelatest(valtype, close_type(TypeRef(T)).type)
 _fieldnames(@nospecialize(T))::Tuple = Base.invokelatest(fieldnames, T)::Tuple
 # Build an object whose type depends on the code that was compiled
 # The closure that runs, whose type depends on the code

@@ -210,6 +210,7 @@ include("find_rules.jl")
 include("clear_caches.jl")
 include("extension_interface.jl")
 include("docstrings.jl")
+include("compiler_entries.jl")
 include("precompile.jl")
 
 end # module IRDiff
