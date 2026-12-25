@@ -94,13 +94,6 @@ Delegates to `prim_extrema_rev!`.
 end
 
 """
-    gpu_mapreduce_fwd(f, op, x; dims=Colon())
-
-Forward pass for `mapreduce(f, op, x; dims=dims)`.
-"""
-@inline gpu_mapreduce_fwd(f, op, x; dims = Colon()) = mapreduce(f, op, x; dims = dims)
-
-"""
     gpu_mapreduce_rev!(dx, f, op, x, y, dy; dims=Colon())
 
 GPU-native reverse pass for `y = mapreduce(f, op, x; dims=dims)`.

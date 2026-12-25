@@ -53,16 +53,6 @@ end
     return (C, saved)
 end
 
-@inline _accum_scalar_arg(::Nothing, g) = nothing
-@inline _accum_scalar_arg(d::Base.RefValue, g) = (d[] += g; d)
-@inline _accum_scalar_arg(d, g) = d + g
-
-@inline function gpu_mul5_rev!(
-        dC, dA, dB, dα, dβ, C, saved_C, A, B, α, β, v::Val)
-    gα, gβ = prim_mul!_rev!(dC, dA, dB, C, A, B, α, β, saved_C, v)
-    return (dA, dB, _accum_scalar_arg(dα, gα), _accum_scalar_arg(dβ, gβ))
-end
-
 @inline function gpu_dot_rev!(dx, dy, x, y, dz)
     prim_dot_rev!(dx, dy, x, y, dz)
     return (dx, dy)

@@ -49,17 +49,6 @@ end
         _Fused{$tree}($(Expr(:tuple, fs...))), $(Expr(:tuple, args...)), bc.axes))
 end
 
-"""
-    gpu_materialize_fwd(bc)
-
-Forward pass for out-of-place `Base.Broadcast.materialize(bc)`.
-Returns `(y, bc)` where `y = Base.Broadcast.materialize(bc)`.
-"""
-@inline function gpu_materialize_fwd(bc::Base.Broadcast.Broadcasted)
-    y = Base.Broadcast.materialize(_plain(bc))
-    return (y, bc)
-end
-
 # The cotangent of the argument `I`
 @inline @generated function _bc_arg_deriv(
         f::F, ::Val{I}, dy, flat_args::A) where {F,I,A<:Tuple}

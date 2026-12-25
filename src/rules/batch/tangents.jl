@@ -40,14 +40,6 @@ end
     return TangentBatch(ntuple(_ -> zero_tangent(x), Val(B)))
 end
 
-@inline function zero_component_batch(::Val{B}, x::T) where {B,T}
-    if isbitstype(T) && !(T <: KernelArray)
-        z = zero_component(x)
-        return TangentBatch(ntuple(_ -> z, Val(B)))
-    end
-    return TangentBatch(ntuple(_ -> zero_component(x), Val(B)))
-end
-
 @inline to_tangent_batch(::Val{B}, y, ::Nothing) where {B} = zero_tangent_batch(Val(B), y)
 @inline to_tangent_batch(::Val{B}, y::T, d::TangentBatch{B,T}) where {B,T} = _is_fwd_inactive(T) ?
                                                                              nothing : d
@@ -79,12 +71,6 @@ end
 @inline to_tangent_or_nothing_batch(::Val{B}, x, ::Nothing) where {B} = nothing
 @inline to_tangent_or_nothing_batch(::Val{B}, x, dx) where {B} = to_tangent_batch(
     Val(B), x, dx)
-
-@inline to_component_batch(::Val{B}, x::T, d::TangentBatch{B,T}) where {B,T} = d
-@inline to_component_batch(::Val{B}, x::T, ::Nothing) where {B,T} = zero_component_batch(
-    Val(B), x)
-@inline to_component_batch(::Val{B}, x, d) where {B} = TangentBatch(ntuple(
-    b -> to_component(x, _lane(d, b)), Val(B)))
 
 @inline reset_tangent_batch(::Val{B}, ::Nothing) where {B} = nothing
 @inline reset_tangent_batch(::Val{B}, d::TangentBatch{B}) where {B} = TangentBatch(

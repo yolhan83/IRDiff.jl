@@ -268,8 +268,6 @@ function _analysis_index(sci::StructuredIRCode)
     return index
 end
 
-_yield_width(ys::Vector{YieldOp}) = maximum(y -> length(y.values), ys; init = 0)
-
 function _output_types(typ::TypeRef)
     typ.type isa DataType && typ.type <: Tuple ? _params_from(typ.type, 1) : TypeList()
 end

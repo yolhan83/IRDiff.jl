@@ -139,7 +139,14 @@ end
 @inline _zero_active_cotangent(x::Tuple) = map(_zero_active_cotangent, x)
 @inline _zero_active_cotangent(x) = make_shadow(x)
 
-@inline _tangent_field_value(x::T, v) where {T} = _active_tangent_to_value(x, v)
+# An object of type `T`, whose fields may have got other types, such as a lazy array. With the same types, no constructor is called:
+# cotangents need not obey its checks (the derivatives of ordered endpoints can have opposite signs).
+@inline @generated function _from_fields(::Type{T}, fields::F) where {T,F<:Tuple}
+    values = (:(getfield(fields, $i)) for i in 1:fieldcount(F))
+    all(i -> fieldtype(F, i) <: fieldtype(T, i), 1:fieldcount(T)) &&
+        return Expr(:new, T, values...)
+    return Expr(:call, Base.typename(T).wrapper, values...)
+end
 
 @generated function _struct_tangent_to_value(
         x::T, backing::NamedTuple{Names}) where {
@@ -155,12 +162,7 @@ end
             exprs[i] = :(_zero_active_cotangent(getfield(x, $(QuoteNode(fn)))))
         end
     end
-    # Cotangents of scalar fields need not obey primal constructor invariants
-    # (e.g. the derivatives of ordered endpoints can have opposite signs).
-    if isbitstype(T) && all(t -> t <: AbstractFloat, fieldtypes(T))
-        return Expr(:new, T, exprs...)
-    end
-    return :(ConstructionBase.constructorof($T)($(exprs...)))
+    return :(_from_fields($T, $(Expr(:tuple, exprs...))))
 end
 
 @inline _active_tangent_to_value(x, t::ChainRulesCore.AbstractZero) = _zero_active_cotangent(x)
@@ -228,7 +230,7 @@ end
         T,Names}
     n = fieldcount(T)
     stmts = Expr[]
-    rgrad_exprs = Expr[]
+    rgrad_exprs = Union{Expr,Symbol}[]
     for i in 1:n
         fn = fieldname(T, i)
         FT = fieldtype(T, i)

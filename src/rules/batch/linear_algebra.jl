@@ -631,18 +631,7 @@ end
 
 # Triangular & factorization solves and in-place `ldiv!`/`rdiv!`/`lmul!`/`rmul!`
 @inline function forward_rule(::Val{B}, ::typeof(\),
-        xs::Tuple{Union{_LU,_Cholesky},AbstractVecOrMat}, dxs::Tuple) where {B}
-    F, X_rhs = xs
-    X = F \ X_rhs
-    dF, dX = dxs
-    (dF === nothing && dX === nothing) && return (X, nothing)
-    return (X,
-        TangentBatch(ntuple(
-            b -> to_tangent(X, F \ _factor_rhs_tangent(F, _lane(dF, b), _lane(dX, b), X)),
-            Val(B))))
-end
-@inline function forward_rule(::Val{B}, ::typeof(\),
-        xs::Tuple{_BatchAdjTransFact,AbstractVecOrMat}, dxs::Tuple) where {B}
+        xs::Tuple{Union{_LU,_Cholesky,_BatchAdjTransFact},AbstractVecOrMat}, dxs::Tuple) where {B}
     F, X_rhs = xs
     X = F \ X_rhs
     dF, dX = dxs
@@ -667,24 +656,7 @@ end
 end
 
 @inline function forward_rule(::Val{B}, ::typeof(LinearAlgebra.ldiv!),
-        xs::Tuple{Union{_LU,_Cholesky},AbstractVecOrMat}, dxs::Tuple) where {B}
-    F, X = xs
-    dF, dX = dxs
-    if dX === nothing
-        dF === nothing || _throw_const_write()
-        ldiv!(F, X)
-        return (X, nothing)
-    end
-    ldiv!(F, X)
-    ntuple(Val(B)) do b
-        dXb = @inbounds dX.vals[b]
-        dF === nothing || (dXb .-= _factor_tangent_mul(F, @inbounds(dF.vals[b]), X))
-        ldiv!(F, dXb)
-    end
-    return (X, dX)
-end
-@inline function forward_rule(::Val{B}, ::typeof(LinearAlgebra.ldiv!),
-        xs::Tuple{_BatchAdjTransFact,AbstractVecOrMat}, dxs::Tuple) where {B}
+        xs::Tuple{Union{_LU,_Cholesky,_BatchAdjTransFact},AbstractVecOrMat}, dxs::Tuple) where {B}
     F, X = xs
     dF, dX = dxs
     if dX === nothing

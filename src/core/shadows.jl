@@ -332,12 +332,6 @@ end
     return T <: Tuple ? Expr(:tuple, vals...) : Expr(:new, T, vals...)
 end
 
-# Forward shadow creation respecting explicit ActivityKind (Nothing for Const/Active!)
-@inline make_forward_shadow(::Val{ACT_CONST}, x) = nothing
-@inline make_forward_shadow(::Val{ACT_ACTIVE}, x) = nothing
-@inline make_forward_shadow(::Val{ACT_DUPLICATED}, x) = make_shadow(x)
-@inline make_forward_shadow(::Val{ACT_MIXED}, x) = extract_fshadow(x)
-
 # Aliasing-preserving shadow constructors for views & wrappers
 @inline make_shadow_for_view(::Nothing, v) = nothing
 # The view of a view is a view of the original array, with indices into this one

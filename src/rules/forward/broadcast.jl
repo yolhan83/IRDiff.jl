@@ -213,11 +213,6 @@ end
 @inline _all_nothing(t::Tuple{Nothing,Vararg}) = _all_nothing(Base.tail(t))
 @inline _all_nothing(::Tuple) = false
 
-@inline _any_host_array_val() = false
-@inline _any_host_array_val(::Nothing, rest...) = _any_host_array_val(rest...)
-@inline _any_host_array_val(d, rest...) = _is_host_array(typeof(d)) ||
-                                          _any_host_array_val(rest...)
-
 function _tuple_bc_len_type(@nospecialize(T))
     if T isa DataType && T <: _BC && length(T.parameters) == 4
         A = T.parameters[4]

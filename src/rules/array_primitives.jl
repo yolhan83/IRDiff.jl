@@ -242,31 +242,6 @@ Accumulate `dy` into `Core.MemoryRef` shadow `dref`.
 end
 
 """
-    prim_memoryrefset_rev!(ref, dref, saved_old, ::Val{R})
-
-Reverse pass for `Core.memoryrefset!`: reads and zeros `dref`, restores `ref`
-when `R == true`, and returns `dv`.
-"""
-@inline function prim_memoryrefset_rev!(
-        ref::Core.MemoryRef{T}, ::Nothing, saved_old, ::Val{R}) where {
-        T,R}
-    if R
-        @inbounds Core.memoryrefset!(ref, saved_old, :not_atomic, false)
-    end
-    return nothing
-end
-
-@inline function prim_memoryrefset_rev!(
-        ref::Core.MemoryRef{T}, dref::Core.MemoryRef{T}, saved_old, ::Val{R}) where {T,R}
-    @inbounds dv = Core.memoryrefget(dref, :not_atomic, false)
-    @inbounds Core.memoryrefset!(dref, _zero_bits(T), :not_atomic, false)
-    if R
-        @inbounds Core.memoryrefset!(ref, saved_old, :not_atomic, false)
-    end
-    return dv
-end
-
-"""
     prim_dot_rev!(dx, dy_arr, x, y, dret)
 
 Reverse pass for `LinearAlgebra.dot(x, y)`.

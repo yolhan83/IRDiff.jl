@@ -10,26 +10,6 @@ struct _IRDiffDummyCallable end
 
 @inline _is_imported_chainrule(@nospecialize(f), @nospecialize(argtypes))::Bool = false
 
-"""
-    register_chainrule!(sig)
-
-Register a function type or `(func_type, argtypes_tuple_type)` in the
-`@import_chainrule` method-dispatch predicate (advancing the world age).
-"""
-function register_chainrule!(sig)
-    if sig isa Type
-        Core.eval(@__MODULE__,
-            :(_is_imported_chainrule(::$sig, @nospecialize(argtypes))::Bool = true))
-    elseif sig isa Tuple{Any,Any}
-        ft, sigt = sig
-        Core.eval(
-            @__MODULE__, :(_is_imported_chainrule(::$ft, ::Type{<:$sigt})::Bool = true))
-    else
-        throw(ArgumentError("Invalid chainrule signature: $sig"))
-    end
-    return sig
-end
-
 @inline function _to_tuple_type(argtypes::TypeRef)
     return Tuple{_raw_types(_type_list(argtypes.type))...}
 end

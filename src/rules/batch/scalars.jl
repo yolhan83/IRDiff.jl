@@ -19,10 +19,6 @@
 @inline _btscale(J, dx::TangentBatch{B}) where {B} = TangentBatch(
     ntuple(i -> J * @inbounds(dx.vals[i]), Val(B)))
 
-@inline _btneg(::Nothing) = nothing
-@inline _btneg(dx::TangentBatch{B}) where {B} = TangentBatch(
-    ntuple(i -> -@inbounds(dx.vals[i]), Val(B)))
-
 @inline _btdiv(::Nothing, y) = nothing
 @inline _btdiv(dx::TangentBatch{B}, y) where {B} = TangentBatch(
     ntuple(i -> @inbounds(dx.vals[i]) / y, Val(B)))

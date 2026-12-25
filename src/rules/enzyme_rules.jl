@@ -174,12 +174,6 @@ function _enzyme_rule(f::FuncRef, argtypes::TypeRef,
     return nothing
 end
 
-@inline to_enzyme_annotation(::Val{ACT_CONST}, x, sx) = EnzymeCore.Const(x)
-@inline to_enzyme_annotation(::Val{ACT_ACTIVE}, x, sx) = EnzymeCore.Active(x)
-@inline to_enzyme_annotation(::Val{ACT_DUPLICATED}, x, sx) = EnzymeCore.Duplicated(x, sx)
-@inline to_enzyme_annotation(::Val{ACT_MIXED}, x, sx) = EnzymeCore.MixedDuplicated(
-    x, Ref(sx))
-
 """
     enzyme_augmented_primal(cfg::IRDiffRevConfig, ret_ann, f_ann, args_ann...)
 

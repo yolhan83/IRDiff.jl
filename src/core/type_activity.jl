@@ -191,12 +191,3 @@ end
     b == ACT_CONST && return a
     return ACT_MIXED
 end
-
-@inline activity_of(::Const) = ACT_CONST
-@inline activity_of(::Active) = ACT_ACTIVE
-@inline activity_of(::Duplicated) = ACT_DUPLICATED
-@inline activity_of(::DuplicatedNoNeed) = ACT_DUPLICATED
-@inline activity_of(::MixedDuplicated) = ACT_MIXED
-@inline activity_of(::Mixed) = ACT_MIXED
-
-@inline default_activity(x) = classify_type(typeof(x))

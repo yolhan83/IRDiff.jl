@@ -244,10 +244,6 @@ end
     return _any_f_tangent_batch_type(T, D)
 end
 
-@inline _has_batch_host_array() = false
-@inline _has_batch_host_array(::Nothing, rest...) = _has_batch_host_array(rest...)
-@inline _has_batch_host_array(d::TangentBatch{B,T}, rest...) where {B,T} = _is_host_array(
-    _bc_eltype_type(T)) || _has_batch_host_array(rest...)
 @inline _bc_eltype_type(::Type{T}) where {T<:AbstractArray} = eltype(T)
 @inline _bc_eltype_type(::Type{Base.RefValue{T}}) where {T} = T
 @inline _bc_eltype_type(::Type{T}) where {T} = T

@@ -14,10 +14,6 @@
 
 const _Outer = Union{Nothing,IRDiffConfig}
 
-"Number of lanes, as a `Val`."
-_n_lanes(::Nothing) = 1
-_n_lanes(outer::IRDiffConfig) = 1 + outer.width
-
 "`op` on each lane of `xs`."
 _each_lane(op::F, xs::Tuple...) where {F} = ntuple(
     k -> op(map(x -> x[k], xs)...), length(xs[1]))

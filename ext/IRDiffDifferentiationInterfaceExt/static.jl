@@ -14,7 +14,7 @@ function _static_signature(sig::Val{S}, before, after) where {S}
     for i in eachindex(ctx)
         if typeof(before[i]) !== typeof(after[i])
             T = IRDiff._context_type(after[i])
-            ctx[i] = IRDiff.ConstructionBase.constructorof(ctx[i]){T}
+            ctx[i] = Base.typename(ctx[i]).wrapper{T}
         end
     end
     args[end] = Tuple{ctx...}
@@ -75,5 +75,5 @@ _static_field(x::Union{IRDiff.ADPrep,IRDiff.ForwardADPrep,DI.Prep}) = IRDiff.sta
 _static_field(x::Tuple) = map(_static_field, x)
 function _static_fields(prep::T) where {T}
     fields = ntuple(i -> _static_field(getfield(prep, i)), fieldcount(T))
-    return IRDiff.ConstructionBase.constructorof(T)(fields...)
+    return Base.typename(T).wrapper(fields...)
 end

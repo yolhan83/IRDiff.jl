@@ -422,28 +422,6 @@ function _oc_return_consistent(oc::Core.OpaqueClosure, sig::Type)::Bool
     return length(inferred) == 1 && param === inferred[1]
 end
 
-function extract_callee_and_argtypes(@nospecialize(specTypes))
-    T = specTypes
-    while T isa UnionAll
-        T = T.body
-    end
-    if !(T <: Tuple)
-        return (nothing, ())
-    end
-    params = T.parameters
-    if isempty(params)
-        return (nothing, ())
-    end
-    F = params[1]
-    f_val = if isdefined(F, :instance)
-        F.instance
-    else
-        F
-    end
-    argtypes_tuple = Tuple{params[2:end]...}
-    return (f_val, argtypes_tuple)
-end
-
 # AD appends different tangents to a loop's carries and results. The 0.8.1
 # validator assumes that every break has the same arity as a continue.
 function _verify_ad_terminators(sci::StructuredIRCode)

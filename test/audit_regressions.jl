@@ -615,6 +615,41 @@ IRDiff.@ignore_rules _audit_rule_n
         IRDiff.FuncRef(_audit_rule_i), IRDiff.TypeRef(Tuple{Float64}))
 end
 
+# Structs whose constructor checks or changes its fields: a cotangent, built field by field, must not go through it
+struct _CheckedPair
+    p::Tuple{Float64,Float64}
+    k::Float64
+    _CheckedPair(p, k) = (p[1] > 0 || error("negative"); new(p, min(k, 1.0)))
+end
+struct _CheckedArray
+    v::Vector{Float64}
+    k::Float64
+    _CheckedArray(v, k) = (k > 0 || error("negative"); new(v, k))
+end
+@noinline _read_checked(b::_CheckedPair) = b.k * b.p[1] - 3b.p[2]
+@noinline _read_checked(b::_CheckedArray) = b.k * sum(b.v)
+function ChainRulesCore.rrule(::typeof(_read_checked), b::_CheckedPair)
+    T = Tuple{Float64,Float64}
+    return _read_checked(b),
+    d -> (ChainRulesCore.NoTangent(),
+        ChainRulesCore.Tangent{_CheckedPair}(;
+            p = ChainRulesCore.Tangent{T}(d * b.k, -3d), k = d * b.p[1]))
+end
+function ChainRulesCore.rrule(::typeof(_read_checked), b::_CheckedArray)
+    return _read_checked(b),
+    d -> (ChainRulesCore.NoTangent(),
+        ChainRulesCore.Tangent{_CheckedArray}(;
+            v = fill(d * b.k, length(b.v)), k = d * sum(b.v)))
+end
+_checked_pair(x) = _read_checked(_CheckedPair((x[1], x[2]), x[3]))
+_checked_array(x) = _read_checked(_CheckedArray(x[1:2], x[3]))
+@testset "Rules for structs with a constructor of their own" begin
+    R = AutoIRDiff(chainrules_warn = false)
+    @test DI.gradient(_checked_pair, R, [2.0, 3.0, -0.5]) == [-0.5, -3, 2]
+    @test DI.gradient(_checked_pair, R, [5.0, 3.0, 0.5]) == [0.5, -3, 5]
+    @test DI.gradient(_checked_array, R, [-2.0, -3.0, 0.5]) == [0.5, 0.5, -5]
+end
+
 struct _OrderedEndpoints
     a::Float64
     b::Float64

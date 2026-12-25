@@ -256,7 +256,6 @@ function reverse_rule(config::ReverseConfig, ::typeof(_set_region!), _, old,
         nothing, map(_ -> nothing, idx)...)
 end
 
-_entry_or_zero(d::_SparseStore, I::CartesianIndex) = d[I]
 @inline _set_region_tangent!(::Nothing, old, A, C, dC, how, region, region_size) = dC ===
                                                                                    nothing ?
                                                                                    nothing :

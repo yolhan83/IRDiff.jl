@@ -53,32 +53,6 @@ end
     return ACT_CONST
 end
 
-"""
-    value_activity(val, res::AnalysisResult)::ActivityKind
-
-Return the inferred `ActivityKind` of an IR value (`SSAValue`, `BlockArgument`, `Argument`, `PiNode`, or constant).
-"""
-@inline function value_activity(@nospecialize(val), res::AnalysisResult)::ActivityKind
-    return _val_activity(
-        Operand(val), res.arg_activities, res.ssa_activities, res.blockarg_activities)
-end
-
-"""
-    is_tbr(val, res::AnalysisResult)::Bool
-
-Return `true` if `val` must be recorded on the forward tape for use in the reverse pass.
-"""
-@inline function is_tbr(@nospecialize(val), res::AnalysisResult)::Bool
-    if val isa SSAValue
-        return val.id in res.tbr_ssas
-    elseif val isa BlockArgument
-        return val.id in res.tbr_blockargs
-    elseif val isa PiNode
-        return is_tbr(val.val, res)
-    end
-    return false
-end
-
 struct _Activities <: _ForwardFact
     work::_AnalysisWork
     roots::_MemoryRoots

@@ -189,13 +189,6 @@ function _broadcast_loop(bc::Base.Broadcast.Broadcasted{Base.Broadcast.Style{Tup
         i -> Base.Broadcast._broadcast_getindex(bc, i), Val(length(Base.Broadcast.combine_axes(bc.args...)[1])))
 end
 
-function _map_loop!(f::F, y::AbstractArray, xs::Vararg{AbstractArray,N}) where {F,N}
-    for i in 1:min(length(y), map(length, xs)...)
-        y[i] = f(map(x -> x[i], xs)...)
-    end
-    return y
-end
-
 # As Base does for these matrices, with an element type that is known
 const _StructuredBroadcast = Base.Broadcast.Broadcasted{<:LinearAlgebra.StructuredMatrixStyle}
 function _structured_broadcast(::Type{T}, bc::_StructuredBroadcast) where {T}

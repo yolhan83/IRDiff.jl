@@ -25,7 +25,6 @@ import ChainRules
 using ADTypes
 using GPUArraysCore: AbstractGPUArray
 using Adapt
-using ConstructionBase
 using PrecompileTools: @compile_workload, @setup_workload
 using LinearAlgebra
 import Random
