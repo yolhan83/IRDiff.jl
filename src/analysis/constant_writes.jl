@@ -381,19 +381,28 @@ function _targets(s::_MemoryFlow, o::Operand, path::UInt = UInt(0))
     return out
 end
 
-const _ATOMIC_WRITES = _functions([getfield(Core, name)
-                                   for name in (:setglobal!, :swapglobal!,
-                                           :modifyglobal!, :replaceglobal!,
-                                           :setglobalonce!, :swapfield!, :modifyfield!,
-                                           :replacefield!, :setfieldonce!,
-                                           :memoryrefswap!, :memoryrefmodify!, :memoryrefreplace!,
-                                           :memoryrefsetonce!)
-                                   if isdefined(Core, name)])
-const _GLOBAL_WRITES = _functions([getfield(Core, name)
-                                   for name in (:setglobal!, :swapglobal!,
-                                           :modifyglobal!, :replaceglobal!,
-                                           :setglobalonce!)
-                                   if isdefined(Core, name)])
+function _core_functions(names...)
+    _functions([getfield(Core, name) for name in names if isdefined(Core, name)])
+end
+# Julia 1.14 optimizes `swapglobal!(m, :x, v)` into `swapglobal_partition(partition, v)`, and so on
+const _GLOBAL_WRITES = _core_functions(
+    :setglobal!, :swapglobal!, :modifyglobal!, :replaceglobal!, :setglobalonce!,
+    :setglobal_partition, :swapglobal_partition, :modifyglobal_partition,
+    :replaceglobal_partition, :setglobalonce_partition)
+const _GLOBAL_READS = _core_functions(:getglobal, :getglobal_partition)
+const _ATOMIC_WRITES = union(_GLOBAL_WRITES,
+    _core_functions(:swapfield!, :modifyfield!, :replacefield!, :setfieldonce!,
+        :memoryrefswap!, :memoryrefmodify!, :memoryrefreplace!, :memoryrefsetonce!))
+# The global that these functions access, and their other arguments
+function _accessed_global(args::Vector{Operand})::Tuple{
+        Union{Nothing,GlobalRef},Vector{Operand}}
+    owner = _resolve_callee(_raw(args[1]))
+    owner.f isa Module ||
+        return _global_of(Operand(_unwrap_quote(_raw(args[1])))), args[2:end]
+    field = length(args) >= 2 ? _resolve_callee(_raw(args[2])) : FuncRef(nothing)
+    field.f isa Symbol || return nothing, args
+    return GlobalRef(owner.f::Module, field.f::Symbol), args[3:end]
+end
 # They replace what they write. The others also read it.
 const _PLAIN_WRITES = _functions(Any[
     Base.setindex!, Core.setfield!, Base.setfield!, Core.memoryrefset!,
@@ -405,11 +414,9 @@ function _known_write!(s::_MemoryFlow, out::_Value, f::FuncRef, args::Vector{Ope
     sources = args[2:end]
     keeps = true
     if f in _GLOBAL_WRITES
-        owner, field = _resolve_callee(_raw(args[1])),
-        FuncRef(_unwrap_quote(_raw(args[2])))
-        owner.f isa Module && field.f isa Symbol || return nothing
-        sites = Set{_Site}((_binding_site(s, owner.f::Module, field.f::Symbol),))
-        sources = args[3:end]
+        g, sources = _accessed_global(args)
+        g === nothing && return nothing
+        sites = Set{_Site}((_binding_site(s, g.mod, g.name),))
     elseif f in _ATOMIC_WRITES
         sites = _targets(s, args[1], _field_path(_operand_type(s, args[1]), args))
         keeps = _keeps_references(_operand_type(s, args[1]))
@@ -661,6 +668,11 @@ function _call_flow!(s::_MemoryFlow, out::_Value, id::Int, stmt::Expr, T::TypeRe
     elseif _among(f.f, (Core.getfield, Base.getfield, Core.memoryrefget, Base.getindex)) ||
            _is_dict_read(f)
         isempty(args) || _read_flow!(s, out, id, f, args, T)
+    elseif f in _GLOBAL_READS && !isempty(args)
+        g, _ = _accessed_global(args)
+        g === nothing && return nothing
+        push!(out.sites, _binding_site(s, g.mod, g.name))
+        _read_binding!(s, out, T)
     elseif f.f === Core.Intrinsics.pointerset && length(args) >= 2
         v = _value(s, args[2])
         _write!(s, _targets(s, args[1]), _all_deps(s, v), Set{_Site}())
@@ -768,13 +780,16 @@ function _memory_block!(s::_MemoryFlow, block::Block)
             _merge!(out, _value(s, v))
             # A global that is not constant
             g = _global_of(v)
-            if g !== nothing && !isconst(g.mod, g.name)
-                _stored_deps!(s, out.deps, out.sites)
-                _has_inline_number(T) && _read!(s, out.sites)
-            end
+            g !== nothing && !isconst(g.mod, g.name) && _read_binding!(s, out, T)
         end
         _join_result!(s, _FlowKey(_ssa_key(id), 0), out, T)
     end
+    return nothing
+end
+# `out` is the binding of a global: what was written there is read
+function _read_binding!(s::_MemoryFlow, out::_Value, T::TypeRef)
+    _stored_deps!(s, out.deps, out.sites)
+    _has_inline_number(T) && _read!(s, out.sites)
     return nothing
 end
 function _join_result!(s::_MemoryFlow, key::_FlowKey, v::_Value, T::TypeRef)

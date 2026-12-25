@@ -164,6 +164,37 @@ const _CT_SCOPED = Base.ScopedValues.ScopedValue(1.0)
 _read_scoped(x) = _CT_SCOPED[] * x[1]
 _with_scoped(x) = Base.ScopedValues.with(() -> _read_scoped(x), _CT_SCOPED => 3.0)
 
+# The functions of `Core` that access a global by its name: refused as `global x = v` when what they write is read back
+global _ct_global::Float64 = 0.0
+global _ct_once_reverse::Float64
+global _ct_once_forward::Float64
+_ct_swap(x) = (swapglobal!(@__MODULE__, :_ct_global, x[1]^2); _ct_global * x[2])
+_ct_modify(x) = (modifyglobal!(@__MODULE__, :_ct_global, +, x[1]^2); _ct_global * x[2])
+function _ct_replace(x)
+    replaceglobal!(@__MODULE__, :_ct_global, _ct_global, x[1]^2)
+    return _ct_global * x[2]
+end
+function _ct_read_ordered(x)
+    global _ct_global = x[1]^2
+    return getglobal(@__MODULE__, :_ct_global, :acquire) * x[2]
+end
+# They write once: one global for each mode
+function _ct_set_once_reverse(x)
+    setglobalonce!(@__MODULE__, :_ct_once_reverse, x[1]^2)
+    return _ct_once_reverse * x[2]
+end
+function _ct_set_once_forward(x)
+    setglobalonce!(@__MODULE__, :_ct_once_forward, x[1]^2)
+    return _ct_once_forward * x[2]
+end
+# An integer has no derivative to lose
+global _ct_count::Int = 0
+function _ct_swap_integer(x)
+    (swapglobal!(@__MODULE__, :_ct_count, length(x)); _ct_count * sum(abs2, x))
+end
+_ct_swap_only(x) = (swapglobal!(@__MODULE__, :_ct_global, x[1]^2); sum(abs2, x))
+_ct_read_only(x) = 0 * getglobal(@__MODULE__, :_ct_global, :acquire) + sum(abs2, x)
+
 # Messages: displayed once by a derivative, as by the function. Their code holds the module where they are written.
 _ct_informs(x) = (@info "called"; sum(abs2, x))
 _ct_informs_value(x) = (@info "called" x[1]; sum(abs2, x))
@@ -403,6 +434,20 @@ _tuple_arrays(p) = (v = zeros(2); _own_arrays!((v, p)); 3v[1])
         end
         @test IRDiff._eltype(open_type(Vector)) === Any
         @test IRDiff._eltype(open_type(Array{Float64})) === Float64
+    end
+    @testset "Globals accessed by their name" begin
+        x = [3.0, 2.0]
+        for backend in _CT_BOTH, f in (_ct_swap, _ct_modify, _ct_replace, _ct_read_ordered)
+            @test_throws ArgumentError DI.gradient(f, backend, x)
+        end
+        @test_throws ArgumentError DI.gradient(_ct_set_once_reverse, _CT_R, x)
+        @test_throws ArgumentError DI.gradient(_ct_set_once_forward, _CT_F, x)
+        # Writing without reading back loses nothing
+        @test DI.gradient(_ct_swap_only, _CT_R, x) == [6, 4]
+        for backend in _CT_BOTH
+            @test DI.gradient(_ct_read_only, backend, x) == [6, 4]
+            @test DI.gradient(_ct_swap_integer, backend, x) == [12, 8]
+        end
     end
     @testset "Messages" begin
         x = [1.0, 2.0]

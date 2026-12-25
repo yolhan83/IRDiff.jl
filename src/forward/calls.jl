@@ -259,7 +259,11 @@ const _FORWARD_BUILTINS = (_WRITES..., Core.getfield, Core.tuple, Core.memoryref
     Core.memoryrefnew, Core.typeassert, Core.ifelse)
 
 Base.@constprop :none function _forward_builtin!(c::_FwdCall)
-    if c.ct.type === Nothing && !_among(c.fn.f, _WRITES)
+    # `setglobalonce!` returns a `Bool`, but what it writes may have a derivative. The first argument is what is modified:
+    # it may have a tangent when only integers are written, as a counter.
+    writes = _among(c.fn.f, _WRITES) ||
+             c.fn in _ATOMIC_WRITES && !all(_is_nothing, c.ds[2:end])
+    if c.ct.type === Nothing && !writes
         _primal!(c)
     elseif !_with_function(_forward_builtin!, c.fn, _FORWARD_BUILTINS, false, c)
         _primal!(c)
