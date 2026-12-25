@@ -405,7 +405,7 @@ function _known_write!(s::_MemoryFlow, out::_Value, f::FuncRef, args::Vector{Ope
     sources = args[2:end]
     keeps = true
     if f in _GLOBAL_WRITES
-        owner, field = FuncRef(_unwrap_quote(_raw(args[1]))),
+        owner, field = _resolve_callee(_raw(args[1])),
         FuncRef(_unwrap_quote(_raw(args[2])))
         owner.f isa Module && field.f isa Symbol || return nothing
         sites = Set{_Site}((_binding_site(s, owner.f::Module, field.f::Symbol),))

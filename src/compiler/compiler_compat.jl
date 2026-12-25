@@ -75,12 +75,19 @@ function _invokes_other_method(mi::Union{Nothing,MethodInstance,Core.CodeInstanc
            !_only_method(TypeRef(mi.specTypes), mi.def, world)
 end
 
+# A module holds its own name, except one made with `Module(name, false, false)`
+function _module_name(m::Module)
+    name = nameof(m)
+    return isdefined(m, name) && getglobal(m, name) === m ? GlobalRef(m, name) : m
+end
 function _resolve_gr_val(@nospecialize(x))
     if x isa GlobalRef && isdefined(x.mod, x.name) && isconst(x.mod, x.name)
         return _as_ir_value(getfield(x.mod, x.name))
     elseif _is_const_partition(x)
         return _preserve_partition_identity(x) ? _partition_globalref(x) :
                _as_ir_value(Base.partition_restriction(x))
+    elseif x isa Module
+        return _module_name(x)
     end
     return x
 end
@@ -137,8 +144,11 @@ end
 
 _sanitize_ir_globalrefs!(ir::IRCode)::IRCode = _replace_globals!(ir, _is_global)
 # Resolve constant partitions at capture, except user values whose identity must survive IR copies
-_resolve_const_partitions!(ir::IRCode)::IRCode = _replace_globals!(
-    _atomic_updates!(_global_assignments!(ir)), _is_const_partition)
+function _resolve_const_partitions!(ir::IRCode)::IRCode
+    _replace_globals!(_atomic_updates!(_global_assignments!(ir)), _is_const_partition)
+    # The code is copied, which a module cannot be: its name instead. `@info` gives the module where it is written to the logger.
+    return _replace_globals!(ir, Base.Fix2(isa, Module))
+end
 # `@atomic a.v += x` is `modifyfield!(a, :v, +, x, order)`. When the compiler knows the method of `+`, it stores it with
 # the call as an `invoke_modify`, which no analysis would see as a call. The method found is that of the interpreter of
 # IRDiff, which Julia 1.14 refuses to run. Without it, the call is the same.

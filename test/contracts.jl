@@ -164,6 +164,21 @@ const _CT_SCOPED = Base.ScopedValues.ScopedValue(1.0)
 _read_scoped(x) = _CT_SCOPED[] * x[1]
 _with_scoped(x) = Base.ScopedValues.with(() -> _read_scoped(x), _CT_SCOPED => 3.0)
 
+# Messages: displayed once by a derivative, as by the function. Their code holds the module where they are written.
+_ct_informs(x) = (@info "called"; sum(abs2, x))
+_ct_informs_value(x) = (@info "called" x[1]; sum(abs2, x))
+function _ct_informs_branch(x)
+    if x[1] > 0
+        @info "called" branch="positive"
+        return sum(abs2, x)
+    end
+    @info "called" branch="negative"
+    return -sum(abs2, x)
+end
+_ct_warns_hidden(x) = (x[1] < 0 && @warn("negative", x[1]); sum(abs2, x))
+_ct_debugs(x) = (@debug "hidden" x[1]; sum(abs2, x))
+_ct_informs_cube(t) = (@info "called" t; t^3)
+
 # Rules of ChainRules that return `nothing`: the code of the function is differentiated. The factor 100 of the others shows
 # which rule is used.
 _ct_declined(x::AbstractVector) = sum(abs2, x)
@@ -388,6 +403,31 @@ _tuple_arrays(p) = (v = zeros(2); _own_arrays!((v, p)); 3v[1])
         end
         @test IRDiff._eltype(open_type(Vector)) === Any
         @test IRDiff._eltype(open_type(Array{Float64})) === Float64
+    end
+    @testset "Messages" begin
+        x = [1.0, 2.0]
+        for backend in _CT_BOTH
+            for f in (_ct_informs, _ct_informs_value, _ct_informs_branch)
+                prep = DI.prepare_gradient(f, backend, x)
+                g = @test_logs (:info, "called") DI.gradient(f, prep, backend, x)
+                @test g == [2, 4]
+                y, g = @test_logs (:info, "called") DI.value_and_gradient(
+                    f, prep, backend, x)
+                @test (y, g) == (5, [2, 4])
+            end
+            for f in (_ct_warns_hidden, _ct_debugs)
+                @test (@test_logs DI.gradient(f, backend, x)) == [2, 4]
+            end
+            # The code of a derivative is copied for the next order
+            hessian = @test_logs (:info, "called") match_mode=:any DI.hessian(
+                _ct_informs_value, DI.SecondOrder(_CT_F, backend), x)
+            @test hessian == [2 0; 0 2]
+            third = @test_logs (:info, "called") match_mode=:any DI.derivative(
+                a -> DI.derivative(
+                    b -> DI.derivative(_ct_informs_cube, backend, b), _CT_F, a),
+                _CT_F, 2.0)
+            @test third ≈ 6
+        end
     end
     @testset "Rules that return nothing" begin
         x = [1.0, 2.0]
