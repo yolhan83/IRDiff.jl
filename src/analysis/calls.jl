@@ -139,7 +139,7 @@ function is_inactive_call(@nospecialize(stmt::Statement))::Bool
     end
     callee, args = extract_call_target(stmt)
     callee.f === nothing && return false
-    # The function called by `f(args...)`, `f(x; keywords...)`, `invokelatest(f, x)`
+    # The function called by `f(args...)`, by `f(x; keywords...)`, or through `invokelatest`
     k = _among(callee.f, (Core._apply_iterate, Core.kwcall)) ? 2 :
         callee.f === Core.invokelatest ? 1 : 0
     0 < k <= length(args) && (callee = _resolve_callee(_raw(args[k])))
