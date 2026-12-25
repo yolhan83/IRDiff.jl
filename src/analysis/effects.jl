@@ -223,6 +223,8 @@ function _call_params(tt::TypeRef, config::IRDiffConfig, world::UInt)::_CallPara
             _collect_stored!(carried, idx, defs, calls)
         end
         found, closed = Set{Int}(), Set{Int}()
+        # The fields of a task belong to the scheduler: what its function captures is not modified with them
+        is_task(t::Operand) = _orig_type(t, arg_types, ssa_types).type === Task
         effects || for idx in keys(ssa_types)
             stmt = _statement(IRStructurizer.def(defs, SSAValue(idx))::Instruction)
             call = _extract_call(stmt)
@@ -238,7 +240,7 @@ function _call_params(tt::TypeRef, config::IRDiffConfig, world::UInt)::_CallPara
                 _, kind = _is_mutating_call(f)
                 t, sources = _mutating_target_and_sources(kind, args)
                 # With the target among the values: `x[i] = y[i]` gives to `x` something of another argument
-                _raw(t) === nothing ||
+                _raw(t) === nothing || is_task(t) ||
                     _collect_closed!(closed, found, Operand[t, sources...], t, defs,
                         arg_types, ssa_types, returns, every, carried)
                 continue
@@ -247,7 +249,7 @@ function _call_params(tt::TypeRef, config::IRDiffConfig, world::UInt)::_CallPara
                 if stmt isa Expr && stmt.head === :foreigncall
                     _makes_task(stmt) && continue
                     for t in writes
-                        _orig_type(t, arg_types, ssa_types).type === Task && continue
+                        is_task(t) && continue
                         _collect_closed!(closed, found, _operands(stmt.args[6:end]), t,
                             defs, arg_types, ssa_types, returns, every, carried)
                     end
@@ -256,8 +258,7 @@ function _call_params(tt::TypeRef, config::IRDiffConfig, world::UInt)::_CallPara
                 writes
             end
             for t in targets
-                # The fields of a task belong to the scheduler: what its function captures is not modified with them
-                _orig_type(t, arg_types, ssa_types).type === Task && continue
+                is_task(t) && continue
                 _collect_origins!(
                     found, t, defs, arg_types, ssa_types, returns, every, carried,
                     Set{IRKey}())

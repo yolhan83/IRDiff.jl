@@ -34,9 +34,6 @@ end
 frule_scalar(x) = x^3
 ChainRulesCore.frule((_, dx), ::typeof(frule_scalar), x) = (x^3, 100 * dx)
 
-no_frule(x, y) = x * y
-ChainRulesCore.frule(_, ::typeof(no_frule), x, y) = nothing
-
 # --- Functions under test ---------------------------------------------------
 
 struct Pair2{T}
@@ -299,7 +296,6 @@ gpu_mul(x) = sum(abs2, mul!(similar(x, 2), reshape(x, 2, 2), x[1:2]))
               (16.0, 200.0)
         nofallback = AutoIRDiffForward(chainrules_fallback = false)
         @test pushforward(z -> 2 * frule_scalar(z), 2.0, 1.0; backend = nofallback) == 24.0
-        @test_throws "frule" pushforward(z -> no_frule(z, z), 2.0, 1.0; backend = quiet)
     end
 
     @testset "errors" begin

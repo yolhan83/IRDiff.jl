@@ -22,7 +22,8 @@ For each call, IRDiff takes the first of these that exists:
    functions of a package (OhMyThreads) give way to a rule named with [`@import_chainrule`](@ref).
 3. **An `rrule` or `frule` named with [`@import_chainrule`](@ref).**
 4. **`EnzymeRules`**: `augmented_primal` and `reverse`, or `forward`.
-5. **`ChainRulesCore`**: `rrule` or `frule`.
+5. **`ChainRulesCore`**: `rrule` or `frule`. One that always returns `nothing` for these types, as with
+   `ChainRulesCore.@opt_out`, does not count.
 6. **No rule**: the code of the function is differentiated.
 
 A function named with [`@ignore_rules`](@ref) skips 3, 4 and 5: its code is differentiated.

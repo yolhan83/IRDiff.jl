@@ -195,7 +195,7 @@ end
     has_frule(f, argtypes, config; user_only = false)::Bool
 
 Return `true` if a concrete `ChainRulesCore.frule` exists for the non-mutating function `f`. With `user_only`,
-the rules of ChainRules.jl itself do not count.
+the rules of ChainRules.jl itself do not count. A rule that always returns `nothing` does not count either.
 """
 function has_frule(f::FuncRef, argtypes::TypeRef, config::IRDiffConfig;
         user_only::Bool = false)::Bool
@@ -204,10 +204,17 @@ function has_frule(f::FuncRef, argtypes::TypeRef, config::IRDiffConfig;
     skip_chainrules = user_only || _skips_chainrules(f, argtypes)
     ts = _type_list(argtypes.type)
     FT = Core.Typeof(f.f)
-    return _has_concrete_frule(
+    found = _has_concrete_frule(
         TypeRef(Tuple{Tuple,FT,_raw_types(ts)...}), 3, skip_chainrules) ||
-           _has_concrete_frule(
+            _has_concrete_frule(
         TypeRef(Tuple{IRDiffForwardRuleConfig,Tuple,FT,_raw_types(ts)...}), 4, skip_chainrules)
+    return found && !_frule_declines(f, argtypes)
+end
+# For any tangents: their types are not known here
+function _frule_declines(f::FuncRef, argtypes::TypeRef)::Bool
+    n = length(_type_list(argtypes.type)) + 1
+    head = TypeRef(Tuple{IRDiffForwardRuleConfig,NTuple{n,Any}})
+    return _declines(FuncRef(ChainRulesCore.frule), head, f, argtypes)
 end
 
 @inline _to_frule_tangent(x::T, ::Nothing) where {T} = _is_fwd_inactive(T) ? NoTangent() :

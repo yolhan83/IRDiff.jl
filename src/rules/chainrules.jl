@@ -52,13 +52,26 @@ function _concrete_rrule(
     return nothing
 end
 
+# With `@opt_out`, a package asks to differentiate the code of its function for some types, for which a more general rule would
+# be wrong: the rule then returns `nothing`. Julia knows it at compile time. A rule that returns `nothing` for some values only
+# is kept, and throws an error for them (`chainrule_fwd`).
+function _declines(rule::FuncRef, head::TypeRef, f::FuncRef, argtypes::TypeRef)::Bool
+    tt = TypeRef(Tuple{
+        _params(head.type)...,Core.Typeof(f.f),_raw_types(_type_list(argtypes.type))...})
+    return infer_return_type(rule, tt.type) === Nothing
+end
+function _rrule_declines(f::FuncRef, argtypes::TypeRef)
+    _declines(
+        FuncRef(ChainRulesCore.rrule), TypeRef(Tuple{IRDiffRuleConfig}), f, argtypes)
+end
+
 """
     has_chainrule(f, argtypes, config::IRDiffConfig; user_only = false)::Bool
 
 Return `true` if `(f, argtypes)` is explicitly imported via `@import_chainrule`,
 or if `config.chainrules_fallback` is enabled and a concrete `ChainRulesCore.rrule`
 method exists. With `user_only`, rules defined in `ChainRules.jl` itself do not count,
-while explicit user-defined rules are always respected.
+while explicit user-defined rules are always respected. A rule that always returns `nothing` does not count.
 """
 function has_chainrule(f::FuncRef, argtypes::TypeRef, config::IRDiffConfig;
         user_only::Bool = false)::Bool
@@ -68,14 +81,11 @@ function has_chainrule(f::FuncRef, argtypes::TypeRef, config::IRDiffConfig;
 
     ts = _type_list(argtypes.type)
     FT = Core.Typeof(f.f)
-    if _has_concrete_rrule(TypeRef(Tuple{FT,_raw_types(ts)...}), 2, skip_chainrules)
-        return true
-    end
-    if _has_concrete_rrule(
+    found = _has_concrete_rrule(
+        TypeRef(Tuple{FT,_raw_types(ts)...}), 2, skip_chainrules) ||
+            _has_concrete_rrule(
         TypeRef(Tuple{IRDiffRuleConfig,FT,_raw_types(ts)...}), 3, skip_chainrules)
-        return true
-    end
-    return false
+    return found && !_rrule_declines(f, argtypes)
 end
 
 """

@@ -154,6 +154,8 @@ function _existing_rules(f::FuncRef, argtypes::TypeRef, config::IRDiffConfig, us
     enzyme === nothing || push!(found, (:EnzymeRules, enzyme))
     imported = is_imported_chainrule(f, argtypes)
     imported || config.chainrules_fallback || return found
+    imported || !(forward ? _frule_declines(f, argtypes) : _rrule_declines(f, argtypes)) ||
+        return found
     F, ts = Core.Typeof(f.f), _params(argtypes.type)
     find = forward ? _concrete_frule : _concrete_rrule
     heads = forward ? ((Tuple,), (IRDiffForwardRuleConfig, Tuple)) :

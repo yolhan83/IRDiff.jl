@@ -95,6 +95,33 @@ const _CT_DICT = Dict(:a => [0.0])
 _ct_captured(b) = x -> (b[1] = x; b[1]^2)
 _ct_through(x, b) = (b .= x; sum(abs2, b))
 
+# Rules of ChainRules that return `nothing`: the code of the function is differentiated. The factor 100 of the others shows
+# which rule is used.
+_ct_declined(x::AbstractVector) = sum(abs2, x)
+function ChainRulesCore.rrule(::typeof(_ct_declined), x::AbstractVector)
+    return _ct_declined(x), d -> (NoTangent(), 100 .* x .* d)
+end
+function ChainRulesCore.frule((_, dx), ::typeof(_ct_declined), x::AbstractVector)
+    return _ct_declined(x), 100 * sum(x .* dx)
+end
+ChainRulesCore.@opt_out ChainRulesCore.rrule(::typeof(_ct_declined), x::Vector{Float64})
+ChainRulesCore.@opt_out ChainRulesCore.frule(
+    ::Any, ::typeof(_ct_declined), x::Vector{Float64})
+_ct_declined_config(x) = sum(abs2, x)
+function ChainRulesCore.rrule(
+        ::RuleConfig, ::typeof(_ct_declined_config), x::Vector{Float64})
+    nothing
+end
+function ChainRulesCore.frule(
+        ::RuleConfig, ::Any, ::typeof(_ct_declined_config), x::Vector{Float64})
+    return nothing
+end
+_ct_declined_value(x) = sum(abs2, x)
+function ChainRulesCore.rrule(::typeof(_ct_declined_value), x::Vector{Float64})
+    x[1] > 0 || return nothing
+    return _ct_declined_value(x), d -> (NoTangent(), 100 .* x .* d)
+end
+
 # A constant array that a call writes with its own numbers, in an object made again with an active one (as Turing does with
 # the data of a model). The tuple of the arguments keeps the array from being seen as an argument itself.
 struct _Remade{A,C}
@@ -243,6 +270,22 @@ _tuple_arrays(p) = (v = zeros(2); _own_arrays!((v, p)); 3v[1])
         end
     end
 
+    @testset "Rules that return nothing" begin
+        x = [1.0, 2.0]
+        source(f, x, backend) = only(filter(
+            r -> r.used, find_rules(f, x; backend).rules)).source
+        for backend in _CT_BOTH
+            @test DI.gradient(y -> _ct_declined(y), backend, x) == 2x
+            @test DI.gradient(y -> _ct_declined(y), backend, view(x, 1:2)) == 100x
+            @test DI.gradient(y -> _ct_declined_config(y), backend, x) == 2x
+            @test source(_ct_declined, x, backend) === :code
+            @test source(_ct_declined, view(x, 1:2), backend) === :ChainRules
+        end
+        # Only for some values: this is not known at compile time
+        @test DI.gradient(y -> _ct_declined_value(y), _CT_R, x) == 100x
+        @test_throws ErrorException DI.gradient(
+            y -> _ct_declined_value(y), _CT_R, [-1.0, 2.0])
+    end
     @testset "Constant arrays written with their own numbers" begin
         gradient(f, x) = DI.gradient(
             _with_remade, AutoIRDiff(), [0.5], DI.Constant(f), DI.Constant((x,)))
