@@ -127,4 +127,22 @@ end
     # An infinite derivative in the directions where the element does not move
     @test batch(x -> root.(x), [0.0, 4.0]) == [Inf 0; 0 0.25]
 end
+# The derivative with respect to an element does not depend on what the other elements, or a constant, would give for a zero tangent
+@testset "infinite elements" begin
+    y = [2.0, 3.0]
+    times(a, b) = a * b
+    for (h, x, g) in ((x -> sum(x .* y), [Inf, 1.0], [2, 3]),
+            (x -> sum(times.(x, y)), [Inf, 1.0], [2, 3]),
+            (x -> sum(x ./ y), [Inf, 1.0], [1 / 2, 1 / 3]), (
+                x -> sum(x .+ y .* x), [Inf, 1.0], [3, 4]),
+            (x -> sum(x .* y), [NaN, 1.0], [2, 3])),
+        b in (R, F)
+
+        @test DI.gradient(h, b, x) == g
+    end
+    @test grad(x -> sum(x .* x), [Inf, 1.0]) == [Inf, 2]
+    # The guard against `Inf * 0` is kept where a derivative is infinite
+    @test batch(x -> sqrt.(x), [0.0, 4.0]) == [Inf 0; 0 0.25]
+    @test batch(x -> x .^ -1, [0.0, 2.0]) == [-Inf 0; 0 -0.25]
+end
 end

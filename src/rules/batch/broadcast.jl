@@ -261,6 +261,15 @@ end
 @inline function _broadcast_loop_batch!(
         ::Val{B}, y, dys::NTuple{B,Any}, kbc::_BC) where {B}
     p = Base.Broadcast.preprocess(y, kbc)
+    if _same_shape(y, first(dys), p.args)
+        f, args = p.f, _whole_arrays(p.args)
+        @inbounds @simd for i in eachindex(IndexLinear(), y)
+            r = f(_elements(args, i)...)
+            y[i] = _bdual_val(r)
+            _store_batch_deriv!(dys, i, r)
+        end
+        return nothing
+    end
     @inbounds @simd for I in eachindex(p)
         r = p[I]
         y[I] = _bdual_val(r)

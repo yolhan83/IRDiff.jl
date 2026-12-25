@@ -102,6 +102,8 @@ end
     n = fieldcount(D)
     missing_field = any(
         i -> fieldtype(D, i) === Nothing && !_is_fwd_inactive(fieldtype(T, i)), 1:n)
+    # The constant arguments of a broadcast are in a tuple: an array of zeros for one of them would give `Inf * 0`
+    missing_field |= T <: Base.Broadcast.Broadcasted
     if !ismutabletype(T) && n == fieldcount(T) && missing_field
         return :(StructTangent{$T}(d))
     end

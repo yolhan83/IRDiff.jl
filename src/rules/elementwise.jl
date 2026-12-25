@@ -13,14 +13,15 @@
 =============================================================================#
 
 """
-    _Derived{T}(f, closure)
+    _Derived{T}(f, closures)
 
-`f`, with its forward derivative for elements of types `T`, a `Tuple` type. `closure` has one direction for each real number of the
-arguments: one for a float, two for a complex number.
+`f`, with its forward derivatives for elements of types `T`, a `Tuple` type: a closure for each argument, `nothing` for one without
+derivative. It takes one direction for a float, two for a complex number. An argument that does not move is a constant of its closure:
+a zero tangent instead would give `Inf * 0` in the derivative of `x * y`.
 """
-struct _Derived{T<:Tuple,F,C}
+struct _Derived{T<:Tuple,F,C<:Tuple}
     f::F
-    closure::C
+    closures::C
 end
 _Derived{T}(f::F, c::C) where {T,F,C} = _Derived{T,F,C}(f, c)
 @inline (w::_Derived)(xs::Vararg{Any,N}) where {N} = w.f(xs...)
@@ -36,7 +37,7 @@ Base.mapreduce_empty(w::_Derived, op, T) = Base.mapreduce_empty(w.f, op, T)
 @inline _plain_function(::_Constructor{T}) where {T} = T
 
 function Adapt.adapt_structure(to, w::_Derived{T}) where {T}
-    return _Derived{T}(Adapt.adapt(to, w.f), w.closure)
+    return _Derived{T}(Adapt.adapt(to, w.f), w.closures)
 end
 
 function _n_partials(T::TypeRef)::Int
@@ -54,41 +55,58 @@ function _partial_places(As::TypeRef)::Tuple{Vector{Int},Int}
     return places, n
 end
 
-# The value, and the tuple of the partial derivatives: `nothing` for a result without derivative
-@inline @generated function _with_partials(
-        w::_Derived{T}, xs::Vararg{Any,N}) where {T<:Tuple,N}
-    places, n = _partial_places(TypeRef(T))
-    n == 0 && return :((w.f(xs...), ()))
-    seeds = map(1:N) do i
-        E, at = fieldtype(T, i), places[i]
-        at == 0 && return :nothing
-        lanes = [b == at ? :(one($E)) :
-                 b == at + 1 && _n_partials(TypeRef(E)) == 2 ? :($E(im)) : :(zero($E))
-                 for b in 1:n]
-        return n == 1 ? lanes[1] : :(TangentBatch(($(lanes...),)))
+# The value, and for each argument in `Needed` its partial derivatives, one or two
+@inline @generated function _with_partials(w::_Derived{T}, ::Val{Needed},
+        xs::Vararg{Any,N}) where {T<:Tuple,Needed,N}
+    code, value = Expr[], nothing
+    args = [_n_partials(TypeRef(fieldtype(T, i))) == 0 ? :(xs[$i]) :
+            :(convert($(fieldtype(T, i)), xs[$i])) for i in 1:N]
+    partials = map(1:N) do i
+        E = fieldtype(T, i)
+        n = _n_partials(TypeRef(E))
+        Needed[i] && n > 0 || return :nothing
+        seed = n == 1 ? :(one($E)) : :(TangentBatch((one($E), $E(im))))
+        seeds = [k == i ? seed : :nothing for k in 1:N]
+        y, d = Symbol(:y, i), Symbol(:d, i)
+        push!(code, :(($y, $d) = w.closures[$i](w.f, $(args...), nothing, $(seeds...))))
+        value === nothing && (value = y)
+        return :(_partials(Val($n), $d))
     end
-    args = [places[i] == 0 ? :(xs[$i]) : :(convert($(fieldtype(T, i)), xs[$i]))
-            for i in 1:N]
+    value === nothing && (value = :(w.f(xs...)))
     return quote
         $(Expr(:meta, :inline))
-        y, d = w.closure(w.f, $(args...), nothing, $(seeds...))
-        return (y, _partials(Val($n), d))
+        $(code...)
+        return ($value, ($(partials...),))
     end
 end
-@inline _partials(::Val{N}, ::Nothing) where {N} = ntuple(Returns(nothing), Val(N))
 @inline _partials(::Val{1}, d) = (d,)
-@inline _partials(::Val{1}, ::Nothing) = (nothing,)
-@inline _partials(::Val{1}, d::TangentBatch{1}) = d.vals
-@inline _partials(::Val{N}, d::TangentBatch{N}) where {N} = d.vals
+@inline _partials(::Val{2}, d::TangentBatch{2}) = d.vals
+@inline _partials(::Val{2}, ::Nothing) = (nothing, nothing)
 
-# Products with a partial. It may be infinite where the element does not move. `d` is a tuple for several directions.
-@inline _times(∂, d::Number) = _singular_product(∂, d)
-@inline _times(::Nothing, d) = nothing
-@inline _times(::Nothing, d::Tuple) = nothing
-@inline _times(::Nothing, d::Number) = nothing
-@inline _times(∂, ::Nothing) = nothing
-@inline _times(::Nothing, ::Nothing) = nothing
-@inline _times(∂, d::Tuple) = map(e -> _times(∂, e), d)
+# Whether a partial may be infinite where the element does not move: a zero tangent must then stay zero. It never is for these
+# functions, or their product is that of the scalar rules. The code of any other function may contain a `sqrt`.
+const _PLAIN_PRODUCTS = (
+    +, -, *, /, \, muladd, fma, abs, abs2, max, min, identity, conj, real, imag)
+function _may_be_singular(@nospecialize(F), @nospecialize(T))::Bool
+    F isa DataType && isdefined(F, :instance) || return true
+    f = F.instance
+    f === Base.literal_pow &&
+        return !(fieldtype(T, 3) <: Val && fieldtype(T, 3).parameters[1] isa Integer &&
+                 fieldtype(T, 3).parameters[1] >= 1)
+    return !(f in _PLAIN_PRODUCTS ||
+             _is_scalar_unary_func(f) && !(f in _SCALAR_SINGULAR_UNARY_FUNCS))
+end
+
+# Products with a partial, with the guard of `_singular_product` or without it. `d` is a tuple for several directions.
+@inline _product(::Val{true}, ∂, d) = _singular_product(∂, d)
+@inline _product(::Val{false}, ∂, d) = ∂ * d
+@inline _times(g::Val, ∂, d::Number) = _product(g, ∂, d)
+@inline _times(g::Val, ∂, d::Tuple) = map(e -> _product(g, ∂, e), d)
+@inline _times(::Val, ::Nothing, d) = nothing
+@inline _times(::Val, ::Nothing, d::Number) = nothing
+@inline _times(::Val, ::Nothing, d::Tuple) = nothing
+@inline _times(::Val, ∂, ::Nothing) = nothing
+@inline _times(::Val, ::Nothing, ::Nothing) = nothing
 @inline _plus(a, b) = a + b
 @inline _plus(::Nothing, ::Nothing) = nothing
 @inline _plus(a, ::Nothing) = a
@@ -99,28 +117,41 @@ end
 @inline _imag_part(d) = map(imag, d)
 @inline _imag_part(::Nothing) = nothing
 # The cotangent of a real number, then of a complex one, from that of the result
-@inline _pull(::Nothing, d) = nothing
-@inline _pull(∂, d) = real(_singular_product(conj(∂), d))
-@inline _pull(::Nothing, ::Nothing, d) = nothing
-@inline _pull(∂re, ∂im, d) = Complex(_pull(∂re, d), _pull(∂im, d))
+@inline _pull(::Val, ::Nothing, d) = nothing
+@inline _pull(g::Val, ∂::Tuple{Any}, d) = _pull_part(g, ∂[1], d)
+@inline _pull(g::Val, ∂::Tuple{Any,Any}, d) = _pull_complex(
+    _pull_part(g, ∂[1], d), _pull_part(g, ∂[2], d))
+@inline _pull_part(g::Val, ∂, d) = real(_product(g, conj(∂), d))
+@inline _pull_part(::Val, ::Nothing, d) = nothing
+@inline _pull_part(::Val, ∂, ::Nothing) = nothing
+@inline _pull_part(::Val, ::Nothing, ::Nothing) = nothing
+@inline _pull_complex(re, im) = Complex(re, im)
+@inline _pull_complex(::Nothing, ::Nothing) = nothing
 
 #=
  The kernels of an expression: `Tree` is that of `_Fused`, its functions are `_Derived`
 =#
 
-function _derived_types(@nospecialize(F))
-    F <: _WithType ? _derived_types(fieldtype(F, :f)) : F.parameters[1]
+function _derived_function(@nospecialize(F))
+    return F <: _WithType ? _derived_function(fieldtype(F, :f)) : F
 end
-@inline _with_partials(w::_WithType{T}, _, xs::Vararg{Any,N}) where {T,N} = _with_partials(
-    w.f, T, xs...)
+_derived_types(@nospecialize(F)) = _derived_function(F).parameters[1]
+function _guard(@nospecialize(F))
+    D = _derived_function(F)
+    return Val(_may_be_singular(D.parameters[2], D.parameters[1]))
+end
+@inline _with_partials(w::_WithType{T}, needed::Val, _, xs::Vararg{Any,N}) where {T,N} = _with_partials(
+    w.f, needed, T, xs...)
 
-# Calls of the functions from the leaves to the root. `value(t)` is then the variable of a node, or the expression of a leaf.
+# Calls of the functions from the leaves to the root, with the partials of the children that are `needed`. `value(t)` is then the variable of a node, or the expression of a leaf.
 function _emit_values!(
-        code::Vector{Expr}, @nospecialize(tree), @nospecialize(Fs), nodes::Vector{Any})
+        code::Vector{Expr}, @nospecialize(tree), needed, nodes::Vector{Any})
     tree isa Int && return :(getfield(xs, $tree))
-    children = Any[_emit_values!(code, t, Fs, nodes) for t in Base.tail(tree)]
+    children = Any[_emit_values!(code, t, needed, nodes) for t in Base.tail(tree)]
     y, p = Symbol(:y, tree[1]), Symbol(:p, tree[1])
-    push!(code, :(($y, $p) = _with_partials(getfield(fs, $(tree[1])), $(children...))))
+    push!(code,
+        :(($y, $p) = _with_partials(getfield(fs, $(tree[1])),
+            Val($(map(needed, Base.tail(tree)))), $(children...))))
     push!(nodes, tree)
     return y
 end
@@ -137,25 +168,25 @@ _Tangent{Mask}(f::F) where {Mask,F} = _Tangent{Mask,F}(f)
 @inline @generated function (k::_Tangent{Mask,<:_Fused{Tree,Fs}})(xs::Vararg{
         Any,M}) where {Mask,Tree,Fs,M}
     code, nodes = Expr[], Any[]
-    y = _emit_values!(code, Tree, Fs, nodes)
+    moves(t::Int) = Mask[t]
+    moves(t::Tuple) = any(moves, Base.tail(t))
+    y = _emit_values!(code, Tree, moves, nodes)
     place = cumsum(Int[m for m in Mask]) .+ length(Mask)
-    tangent(t::Int) = Mask[t] ? :(getfield(xs, $(place[t]))) : nothing
     active = Dict{Int,Bool}()
+    tangent(t::Int) = Mask[t] ? :(getfield(xs, $(place[t]))) : nothing
     tangent(t::Tuple) = active[t[1]] ? Symbol(:d, t[1]) : nothing
     for t in nodes
         i, p = t[1], Symbol(:p, t[1])
-        T = _derived_types(fieldtype(Fs, i))
-        places, _ = _partial_places(TypeRef(T))
+        F = fieldtype(Fs, i)
+        T, guard = _derived_types(F), _guard(F)
         terms = Any[]
         for (k, child) in enumerate(Base.tail(t))
-            at = get(places, k, 0)
-            d = tangent(child)
-            (at == 0 || d === nothing) && continue
+            n, d = _n_partials(TypeRef(fieldtype(T, k))), tangent(child)
+            (n == 0 || d === nothing) && continue
             push!(terms,
-                _n_partials(TypeRef(fieldtype(T, k))) == 1 ?
-                :(_times(getfield($p, $at), $d)) :
-                :(_plus(_times(getfield($p, $at), _real_part($d)),
-                    _times(getfield($p, $(at + 1)), _imag_part($d)))))
+                n == 1 ? :(_times($guard, $p[$k][1], $d)) :
+                :(_plus(_times($guard, $p[$k][1], _real_part($d)),
+                    _times($guard, $p[$k][2], _imag_part($d)))))
         end
         active[i] = !isempty(terms)
         isempty(terms) ||
@@ -182,23 +213,16 @@ _Cotangents{Mask}(f::F) where {Mask,F} = _Cotangents{Mask,F}(f)
 @inline @generated function (k::_Cotangents{Mask,<:_Fused{Tree,Fs}})(
         dy, xs::Vararg{Any,M}) where {Mask,Tree,Fs,M}
     code, nodes = Expr[], Any[]
-    _emit_values!(code, Tree, Fs, nodes)
     needed(t::Int) = Mask[t]
     needed(t::Tuple) = any(needed, Base.tail(t))
+    _emit_values!(code, Tree, needed, nodes)
     out = Any[:nothing for _ in Mask]
     push!(code, :($(Symbol(:c, Tree[1])) = dy))
     for t in reverse(nodes)
-        needed(t) || continue
         i, p = t[1], Symbol(:p, t[1])
-        T = _derived_types(fieldtype(Fs, i))
-        places, _ = _partial_places(TypeRef(T))
         for (j, child) in enumerate(Base.tail(t))
-            at = get(places, j, 0)
             needed(child) || continue
-            ex = at == 0 ? :nothing :
-                 _n_partials(TypeRef(fieldtype(T, j))) == 1 ?
-                 :(_pull(getfield($p, $at), $(Symbol(:c, i)))) :
-                 :(_pull(getfield($p, $at), getfield($p, $(at + 1)), $(Symbol(:c, i))))
+            ex = :(_pull($(_guard(fieldtype(Fs, i))), $p[$j], $(Symbol(:c, i))))
             child isa Int ? (out[child] = ex) :
             push!(code, :($(Symbol(:c, child[1])) = $ex))
         end
@@ -210,10 +234,6 @@ _Cotangents{Mask}(f::F) where {Mask,F} = _Cotangents{Mask,F}(f)
         return ($(out...),)
     end
 end
-@inline _pull(∂, ::Nothing) = nothing
-@inline _pull(::Nothing, ::Nothing) = nothing
-@inline _pull(∂re, ∂im, ::Nothing) = nothing
-@inline _pull(::Nothing, ::Nothing, ::Nothing) = nothing
 # The cotangent of one element: zero for a function without derivative, such as `round(Int, x)`
 struct _Cotangent{I,K}
     k::K

@@ -107,23 +107,72 @@ function _value_vector_broadcast(bc)
     return y
 end
 
-function _broadcast_loop(bc::Base.Broadcast.Broadcasted{<:Base.Broadcast.AbstractArrayStyle})
+@inline function _broadcast_loop(bc::Base.Broadcast.Broadcasted{<:Base.Broadcast.AbstractArrayStyle})
     T = Base.Broadcast.combine_eltypes(bc.f, bc.args)
     ax = Base.Broadcast.combine_axes(bc.args...)
-    dest = Array{T}(undef, map(length, ax))
-    for I in CartesianIndices(dest)
-        dest[I] = Base.Broadcast._broadcast_getindex(bc, I)
-    end
-    return dest
+    return _fill_broadcast!(Array{T}(undef, map(length, ax)), bc)
 end
 # The values for `dest .= bc`: the functions are called for each element of `dest`, even when `bc` has fewer
-function _broadcast_loop(dest::AbstractArray, bc::Base.Broadcast.Broadcasted)
+@inline function _broadcast_loop(dest::AbstractArray, bc::Base.Broadcast.Broadcasted)
     Base.Broadcast.check_broadcast_axes(axes(dest), bc)
-    values = Array{Base.Broadcast.combine_eltypes(bc.f, bc.args)}(undef, size(dest))
-    for I in CartesianIndices(values)
-        values[I] = Base.Broadcast._broadcast_getindex(bc, I)
+    T = Base.Broadcast.combine_eltypes(bc.f, bc.args)
+    return _fill_broadcast!(Array{T}(undef, size(dest)), bc)
+end
+# The variable that holds a part of the broadcast, the same for the same part
+function _part!(start::Vector{Expr}, ex)
+    s = Symbol(
+        :part, something(findfirst(e -> e.args[2] == ex, start), length(start) + 1), :_)
+    any(e -> e.args[1] === s, start) || push!(start, :($s = $ex))
+    return s
+end
+_has_size(a, y::Array) = size(a) == size(y)
+_has_size(a::Tuple, y::Array) = (length(a),) == size(y)
+_is_single(a, d) = size(a, d) == 1
+_is_single(a::Tuple, d) = length(a) == 1
+# The loop that one would write by hand for this broadcast: the functions and the arrays are taken out of `bc` before it starts.
+# Read from `bc` for each element, they would be recorded each time. With arrays of the same size a single index is enough;
+# otherwise the index is 1 along a dimension of size 1.
+@inline @generated function _fill_broadcast!(
+        y::Array{T,N}, bc::B) where {T,N,B<:Base.Broadcast.Broadcasted}
+    start, arrays = Expr[], Pair{Symbol,Int}[]
+    function call(BT, bc, read)
+        As = fieldtype(BT, :args)
+        return Expr(:call, _part!(start, :($bc.f)),
+            map(1:fieldcount(As)) do k
+                A, a = fieldtype(As, k), :($bc.args[$k])
+                A <: Base.Broadcast.Broadcasted && return call(A, a, read)
+                A <: Union{AbstractArray,Tuple} ||
+                    return _part!(start, A <: Base.RefValue ? :($a[]) : a)
+                s = _part!(start, a)
+                push!(arrays, s => A <: Tuple ? 1 : ndims(A))
+                return read(s, last(arrays)[2])
+            end...)
     end
-    return values
+    index = [Symbol(:i, d) for d in 1:N]
+    one_index = call(B, :bc, (s, n) -> :($s[i]))
+    indices = call(B, :bc,
+        (s, n) -> :($s[$((:(ifelse($(Symbol(s, d)), 1, $(index[d]))) for d in 1:n)...)]))
+    loops = :(y[$(index...)] = $indices)
+    for d in 1:N
+        loops = :(for $(index[d]) in 1:size(y, $d)
+            $loops
+        end)
+    end
+    unique!(arrays)
+    same_size = foldl((a, (s, n)) -> :($a && _has_size($s, y)), arrays; init = true)
+    return quote
+        $(Expr(:meta, :inline))
+        $(unique(start)...)
+        if $same_size
+            for i in 1:length(y)
+                y[i] = $one_index
+            end
+        else
+            $((:($(Symbol(s, d)) = _is_single($s, $d)) for (s, n) in arrays for d in 1:n)...)
+            $loops
+        end
+        return y
+    end
 end
 # The same loop, in an array of the type that Base chooses
 function _broadcast_like(::Type{T}, bc::Base.Broadcast.Broadcasted) where {T}

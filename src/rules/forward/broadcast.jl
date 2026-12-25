@@ -379,8 +379,38 @@ end
     return (y, dy)
 end
 
+# A single index for arrays of the same size: Base chooses the index of each array for each element, which may hide from the compiler
+# that the loop can be vectorized. Written out for each argument: `map` loses the types of more than 32.
+@generated function _whole_arrays(args::A) where {A<:Tuple}
+    return Expr(:tuple, (:(_whole(getfield(args, $i))) for i in 1:fieldcount(A))...)
+end
+# `@inline` does not reach the code of a generated function: without this mark, the tangents of 16 directions go through the memory
+@generated function _elements(args::A, i) where {A<:Tuple}
+    return Expr(:block, Expr(:meta, :inline),
+        Expr(:tuple, (:(_bc_elem(getfield(args, $k), i)) for k in 1:fieldcount(A))...))
+end
+@inline _whole(a) = a
+@inline _whole(a::Base.Broadcast.Extruded) = a.x
+@inline _same_shape(y, dy, args::Tuple) = _is_linear(y) && _is_linear(dy) &&
+                                          _all_same_shape(axes(y), args)
+@inline _is_linear(a::AbstractArray) = IndexStyle(a) === IndexLinear()
+@inline _all_same_shape(ax, ::Tuple{}) = true
+@inline _all_same_shape(ax, args::Tuple) = _has_shape(ax, _whole(args[1])) &&
+                                           _all_same_shape(ax, Base.tail(args))
+@inline _has_shape(ax, a) = false
+@inline _has_shape(ax, a::Union{Number,Base.RefValue}) = true
+@inline _has_shape(ax, a::AbstractArray) = _is_linear(a) && axes(a) == ax
 @inline function _broadcast_loop!(y, dy, kbc::_BC)
     p = Base.Broadcast.preprocess(y, kbc)
+    if _same_shape(y, dy, p.args)
+        f, args = p.f, _whole_arrays(p.args)
+        @inbounds @simd for i in eachindex(IndexLinear(), y)
+            r = f(_elements(args, i)...)
+            y[i] = _dual_val(r)
+            dy[i] = _dual_deriv(r)
+        end
+        return nothing
+    end
     @inbounds @simd for I in eachindex(p)
         r = p[I]
         y[I] = _dual_val(r)

@@ -5,11 +5,11 @@
  from its code (see `rules/elementwise.jl`). On a GPU, the numbers that a function captures become arguments of the broadcast.
 =============================================================================#
 
-# What replaces a function: its type and its closure. The numbers that it captures become arguments: their place in its fields, and
+# What replaces a function: its type and its closures. The numbers that it captures become arguments: their place in its fields, and
 # their types
 struct _KernelFunction
     type::TypeRef
-    closure::Operand
+    closures::Operand
     numbers::Vector{Vector{Int}}
     number_types::TypeList
     rest::Vector{Vector{Int}}
@@ -35,9 +35,9 @@ function _kernel_function(F::TypeRef, elements::TypeList, config::IRDiffConfig,
 end
 function _with_derivative(
         k::_KernelFunction, elements::TypeList, config::IRDiffConfig)::_KernelFunction
-    F, closure = _derivative_closure(k.type, elements, config)
-    T = TypeRef(_Derived{_tuple_type(elements),F.type,Core.Typeof(_raw(closure))})
-    return _KernelFunction(T, closure, k.numbers, k.number_types, k.rest)
+    F, closures = _derivative_closures(k.type, elements, config)
+    T = TypeRef(_Derived{_tuple_type(elements),F.type,Core.Typeof(_raw(closures))})
+    return _KernelFunction(T, closures, k.numbers, k.number_types, k.rest)
 end
 _is_derived(F::TypeRef)::Bool = F.type isa DataType && F.type <: _Derived
 function _holds_rule_function(T::TypeRef)::Bool
@@ -61,7 +61,7 @@ function _uncaptured(F::TypeRef)::Union{Nothing,_KernelFunction}
     tree = _capture_tree!(k, rest, F, Int[])
     tree === nothing && return nothing
     U = TypeRef(_Uncaptured{F.type,_raw(tree),_tuple_type(rest)})
-    return _KernelFunction(U, k.closure, k.numbers, k.number_types, k.rest)
+    return _KernelFunction(U, k.closures, k.numbers, k.number_types, k.rest)
 end
 function _capture_tree!(k::_KernelFunction, rest::TypeList, T::TypeRef,
         path::Vector{Int})::Union{Nothing,Operand}
@@ -84,22 +84,24 @@ function _capture_tree!(k::_KernelFunction, rest::TypeList, T::TypeRef,
     return Operand(Tuple(_raws(trees)))
 end
 
-# The derivative of a function that takes numbers, in forward mode with a direction for each real number of its arguments, and the type
-# of the function that it takes. In reverse mode it follows the reverse rules. A function that is a type becomes a `_Constructor`,
-# which has a type of its own.
-function _derivative_closure(F::TypeRef, elements::TypeList,
+# The derivatives of a function that takes numbers, in forward mode, one for each argument, and the type of the function that they
+# take. In reverse mode they follow the reverse rules. A function that is a type becomes a `_Constructor`, which has a type of its own.
+function _derivative_closures(F::TypeRef, elements::TypeList,
         config::IRDiffConfig)::Tuple{TypeRef,Operand}
     Base.isType(F.type) && (F = TypeRef(_Constructor{_params(F.type)[1]}))
-    flags = Bool[_is_kernel_number(E) for E in elements]
-    any(flags) || return F, Operand(nothing)
-    _, n = _partial_places(TypeRef(_tuple_type(elements)))
-    once = _derived_config(
-        IRDiffConfig(; chainrules_fallback = config.chainrules_fallback,
-            forward = true, width = n, enzyme_rules = config.enzyme_rules,
-            chainrules_warn = config.chainrules_warn, boxes_warn = config.boxes_warn);
-        reverse_rules = !config.forward)
     types = TypeList((F.type, _raw_types(elements)...))
-    return F, _construct(_make_closure, types, Bool[false; flags], once)::Operand
+    closures = map(eachindex(elements)) do i
+        n = _n_partials(elements[i])
+        n == 0 && return Operand(nothing)
+        once = _derived_config(
+            IRDiffConfig(; chainrules_fallback = config.chainrules_fallback,
+                forward = true, width = n, enzyme_rules = config.enzyme_rules,
+                chainrules_warn = config.chainrules_warn, boxes_warn = config.boxes_warn);
+            reverse_rules = !config.forward)
+        return _construct(_make_closure, types, Bool[k == i + 1 for k in eachindex(types)],
+            once)::Operand
+    end
+    return F, Operand(Tuple(_raws(closures)))
 end
 function _make_closure(types::TypeList, flags::Vector{Bool}, config::IRDiffConfig)
     plan = try
@@ -141,7 +143,7 @@ function _make_function!(
     elseif U.type <: _Constructor
         f = Operand(U.type.instance)
     end
-    return _insert_before!(c, Expr(:new, k.type.type, _raw(f), _raw(k.closure)), k.type)
+    return _insert_before!(c, Expr(:new, k.type.type, _raw(f), _raw(k.closures)), k.type)
 end
 
 # On a GPU the functions are replaced first: what rewrites these calls relies on it
@@ -385,7 +387,7 @@ function _derive_node!(fs::Vector{Any}, @nospecialize(tree), leaves::Vector{Any}
         "IRDiff reverse mode cannot differentiate the broadcast of `$f` over elements of types $(join(children, ", ")), \
         when Julia only finds these types at run time"))
     g = f isa Type ? _Constructor{f}() : f
-    d = _Derived{Tuple{children...}}(g, _raw(k.closure))
+    d = _Derived{Tuple{children...}}(g, _raw(k.closures))
     fs[tree[1]] = with_type ? _WithType{_params(typeof(fs[tree[1]]))[1]}(d) : d
     return R
 end
