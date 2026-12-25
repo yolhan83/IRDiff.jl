@@ -235,7 +235,13 @@ function _call_params(tt::TypeRef, config::IRDiffConfig, world::UInt)::_CallPara
                 end
                 filter(t -> !any(o -> _raw(o) === _raw(t), own), calls[idx])
             elseif f.f !== nothing && _has_known_targets(f)
-                _known_target(f, args)
+                _, kind = _is_mutating_call(f)
+                t, sources = _mutating_target_and_sources(kind, args)
+                # With the target among the values: `x[i] = y[i]` gives to `x` something of another argument
+                _raw(t) === nothing ||
+                    _collect_closed!(closed, found, Operand[t, sources...], t, defs,
+                        arg_types, ssa_types, returns, every, carried)
+                continue
             else
                 writes = _raw_writes(stmt, f, args)
                 if stmt isa Expr && stmt.head === :foreigncall
@@ -349,36 +355,62 @@ function _passed_values(block::Block)::Vector{Operand}
            term isa ConditionOp ? _operands(term.args) : Operand[]
 end
 
-# The arguments that `target` may be are modified from `values` alone: `closed` when these come from one argument and from
-# nothing else that may hold a derivative, `found` otherwise
+# Whether all that a `T` holds with a derivative is one array of numbers, itself or behind wrappers such as a view. The parts
+# of another value may exchange derivatives: with `s.v[1] = s.a`, the array `s.v` receives the one of `s.a`, and the caller,
+# which may have made `s` of a constant array and of an active number, must know it.
+function _is_one_array(T::TypeRef)::Bool
+    T = TypeRef(widen_type(T.type))
+    T.type isa DataType && Base.isconcretetype(T.type) || return false
+    T.type <: Union{Array,Core.GenericMemory,Core.GenericMemoryRef} &&
+        return !_holds_memory(TypeRef(_eltype(T.type)))
+    isstructtype(T.type) && !ismutabletype(T.type) || return false
+    parts = filter(_carries_derivative, _field_types(T.type).refs)
+    return length(parts) == 1 && _is_one_array(parts[1])
+end
+
+# The arguments that `target` may be are modified from `values` alone: `closed` when these come from one argument, which is
+# one array, and from nothing else that may hold a derivative, `found` otherwise
 function _collect_closed!(
         closed::Set{Int}, found::Set{Int}, values::Vector{Operand}, target::Operand, defs,
         arg_types::TypeList, ssa_types, returns, every, carried)
     from = Set{Int}()
-    seen = Set{Int}()
-    alone = all(v -> _only_arguments!(from, v, defs, arg_types, ssa_types, seen), values) &&
-            length(from) <= 1
+    seen = Set{IRKey}()
+    alone = all(
+                v -> _only_arguments!(from, v, defs, arg_types, ssa_types, carried, seen),
+                values) &&
+            length(from) <= 1 && all(k -> _is_one_array(arg_types[k]), from)
     _collect_origins!(alone ? closed : found, target, defs, arg_types, ssa_types,
         returns, every, carried, Set{IRKey}())
     return nothing
 end
 
 # Whether what `v` holds with a derivative is known to come from arguments only, which are added to `from`. An object of
-# the function may have received anything: only addresses and parts of the arguments are followed.
+# the function may have received anything: only addresses, parts of the arguments and numbers computed from them are
+# followed. An argument that receives something else elsewhere in the function is in `found`, which wins over `closed`.
 function _only_arguments!(from::Set{Int}, v::Operand, defs, arg_types::TypeList,
-        ssa_types, seen::Set{Int})::Bool
+        ssa_types, carried::Dict{IRKey,Vector{Operand}}, seen::Set{IRKey})::Bool
+    function follow(x::Operand)
+        _only_arguments!(
+            from, x, defs, arg_types, ssa_types, carried, seen)
+    end
+    _raw(v) isa PiNode && return follow(_pi_val(v))
     _carries_derivative(_orig_type(v, arg_types, ssa_types)) || return true
     _raw(v) isa Argument && (push!(from, _id(v)); return true)
-    _raw(v) isa SSAValue || return !(_raw(v) isa Union{BlockArgument,GlobalRef})
-    _id(v) in seen && return true
-    push!(seen, _id(v))
+    if _raw(v) isa BlockArgument
+        # A variable of a loop, as `x` in `x = setindex!(x, v, i)`
+        key = _barg_key(_id(v))
+        key in seen && return true
+        push!(seen, key)
+        return haskey(carried, key) && all(follow, carried[key])
+    end
+    _raw(v) isa SSAValue || return !(_raw(v) isa GlobalRef)
+    _ssa_key(_id(v)) in seen && return true
+    push!(seen, _ssa_key(_id(v)))
     inst = IRStructurizer.def(defs, SSAValue(_id(v)))
     inst === nothing && return false
     stmt = _statement(inst)
-    stmt isa Operand &&
-        return _only_arguments!(from, stmt, defs, arg_types, ssa_types, seen)
-    stmt isa PiNode && return _only_arguments!(
-        from, Operand(stmt.val), defs, arg_types, ssa_types, seen)
+    stmt isa Operand && return follow(stmt)
+    stmt isa PiNode && return follow(Operand(stmt.val))
     stmt isa Expr || return false
     call = _extract_call(stmt)
     f, args = call.fn, call.args
@@ -388,13 +420,21 @@ function _only_arguments!(from::Set{Int}, v::Operand, defs, arg_types::TypeList,
         # The address of a reference made for a number without derivative, as those of the sizes given to BLAS
         length(args) >= 1 &&
             !_carries_derivative(_orig_type(args[1], arg_types, ssa_types)) && return true
-    elseif !(f.f === Core.getfield || f.f === Core.memoryrefnew ||
-             f.f === Core.Intrinsics.bitcast || f.f === Core.Intrinsics.add_ptr ||
-             f.f === Core.Intrinsics.sub_ptr || f.f === Base.pointer)
+    elseif !(f in _PARTS_OF_ARGUMENTS || _is_arithmetic(f) || _is_alias_call(f, args) ||
+             # They return their target, or the value that they store
+             f.f !== nothing && _has_known_targets(f))
         return false
     end
     # The first argument of `bitcast` is a type, without derivative
-    return all(a -> _only_arguments!(from, a, defs, arg_types, ssa_types, seen), args)
+    return all(follow, args)
+end
+# Calls whose result is a part of what they receive, or its address
+const _PARTS_OF_ARGUMENTS = _functions([
+    Core.getfield, Core.memoryrefnew, Core.memoryrefget, Base.getindex, Base.copy, Base.pointer])
+# `llvmcall` and `cglobal` give access to memory that is not among their arguments
+function _is_arithmetic(f::FuncRef)
+    f.f isa Core.IntrinsicFunction &&
+        !_among(f.f, (Core.Intrinsics.llvmcall, Core.Intrinsics.cglobal))
 end
 
 # Foreign calls whose result is the address of what they receive, or an array at this address

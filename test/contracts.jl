@@ -95,6 +95,57 @@ const _CT_DICT = Dict(:a => [0.0])
 _ct_captured(b) = x -> (b[1] = x; b[1]^2)
 _ct_through(x, b) = (b .= x; sum(abs2, b))
 
+# A constant array that a call writes with its own numbers, in an object made again with an active one (as Turing does with
+# the data of a model). The tuple of the arguments keeps the array from being seen as an argument itself.
+struct _Remade{A,C}
+    data::A
+    context::C
+end
+@noinline function _write_back!(m, a, x)
+    acc = zero(a)
+    for i in eachindex(x)
+        acc += (x[i] - a)^2
+        x = setindex!(x, x[i], i)
+    end
+    return acc
+end
+@noinline function _double!(m, a, x)
+    acc = zero(a)
+    for i in eachindex(x)
+        acc += (x[i] - a)^2
+        x[i] = 2x[i]
+    end
+    return acc + sum(x) * a
+end
+@noinline function _scale_by_active!(m, a, x)
+    for i in eachindex(x)
+        x[i] = x[i] * a
+    end
+    return sum(x)
+end
+@noinline function _write_back_column!(m, a, x)
+    acc = sum(abs2, view(x, :, 1) .- a)
+    x[:, 1] = view(x, :, 1)
+    return acc
+end
+function _with_remade(p, args...)
+    f, data = args
+    m = _Remade(data, (p,))
+    return f(m, p[1], m.data[1])
+end
+# The parts of one argument exchange derivatives
+struct _TwoParts{V,A}
+    v::V
+    a::A
+end
+@noinline _own_part!(s) = (s.v[1] = s.a; nothing)
+@noinline _own_product!(s) = (s.v[1] *= s.a; nothing)
+@noinline _own_arrays!(t) = (t[1][1] = t[2][1]; nothing)
+_struct_part(p) = (v = zeros(2); _own_part!(_TwoParts(v, p[1])); 3v[1])
+_struct_product(p) = (v = ones(2); _own_product!(_TwoParts(v, p[1])); 3v[1])
+_struct_view(p) = (v = zeros(2); _own_part!(_TwoParts(view(v, 1:2), p[1])); 3v[1])
+_tuple_arrays(p) = (v = zeros(2); _own_arrays!((v, p)); 3v[1])
+
 @testset "Contracts" begin
     @testset "Active values in constant memory" begin
         read_back = (
@@ -192,6 +243,23 @@ _ct_through(x, b) = (b .= x; sum(abs2, b))
         end
     end
 
+    @testset "Constant arrays written with their own numbers" begin
+        gradient(f, x) = DI.gradient(
+            _with_remade, AutoIRDiff(), [0.5], DI.Constant(f), DI.Constant((x,)))
+        data = [1.5, 2.0, 2.5]
+        @test gradient(_write_back!, copy(data)) ≈ [-9]
+        @test gradient(_double!, copy(data)) ≈ [-9 + 12]
+        @test gradient(_write_back_column!, [1.5 0.0; 2.0 0.0]) ≈ [-5]
+        @test gradient(_write_back_column!, transpose([1.5 2.0; 0.0 0.0])) ≈ [-5]
+        @test_throws ArgumentError gradient(_scale_by_active!, copy(data))
+    end
+    @testset "Derivatives exchanged by the parts of one argument" begin
+        for backend in (AutoIRDiff(), AutoIRDiffForward()),
+            f in (_struct_part, _struct_product, _struct_view, _tuple_arrays)
+
+            @test DI.gradient(f, backend, [2.0, 1.0]) == [3, 0]
+        end
+    end
     @testset "rrule_via_ad runs the function once" begin
         x = [1.0]
         y, pb = rrule_via_ad(IRDiffRuleConfig(IRDiffConfig()), _ct_mut!, x)
