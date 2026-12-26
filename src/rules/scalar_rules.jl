@@ -98,12 +98,17 @@ function value_and_deriv end
 @inline value_and_deriv(::typeof(tan), x) = (y = tan(x); (y, one(y) + y * y))
 @inline value_and_deriv(::typeof(asin), x) = (asin(x), inv(sqrt(one(x) - x * x)))
 @inline value_and_deriv(::typeof(acos), x) = (acos(x), -inv(sqrt(one(x) - x * x)))
-@inline value_and_deriv(::typeof(atan), x) = (atan(x), inv(one(x) + x * x))
+@inline value_and_deriv(::typeof(atan), x) = (atan(x), scalar_deriv(atan, x))
 
 @inline value_and_deriv(::typeof(sinh), x) = (sinh(x), cosh(x))
 @inline value_and_deriv(::typeof(cosh), x) = (cosh(x), sinh(x))
+# Near saturation the rounded primal loses the information needed for the slope.
+@inline function value_and_deriv(::typeof(tanh), x::Base.IEEEFloat)
+    y = tanh(x)
+    return y, abs(y) > oftype(y, 0.99) ? scalar_deriv(tanh, x) : one(y) - y * y
+end
 @inline value_and_deriv(::typeof(tanh), x) = (y = tanh(x); (y, one(y) - y * y))
-@inline value_and_deriv(::typeof(asinh), x) = (asinh(x), inv(sqrt(x * x + one(x))))
+@inline value_and_deriv(::typeof(asinh), x) = (asinh(x), scalar_deriv(asinh, x))
 @inline value_and_deriv(::typeof(acosh), x) = (
     acosh(x), inv(sqrt(x - one(x)) * sqrt(x + one(x))))
 @inline value_and_deriv(::typeof(atanh), x) = (atanh(x), inv(one(x) - x * x))
@@ -125,13 +130,14 @@ function value_and_deriv end
 @inline value_and_deriv(::typeof(exp10), x) = (y = exp10(x);
 (
     y, y * log(_real_float_const(x, 10))))
+# Reuse the primal in forward mode. The slope rounds to zero when expm1(x) rounds to -1.
 @inline value_and_deriv(::typeof(expm1), x) = (y = expm1(x); (y, y + one(y)))
 
 @inline value_and_deriv(::typeof(log), x) = (log(x), inv(x))
 @inline value_and_deriv(::typeof(log2), x) = (
     log2(x), inv(x * log(_real_float_const(x, 2))))
 @inline value_and_deriv(::typeof(log10), x) = (
-    log10(x), inv(x * log(_real_float_const(x, 10))))
+    log10(x), scalar_deriv(log10, x))
 @inline value_and_deriv(::typeof(log1p), x) = (log1p(x), inv(one(x) + x))
 
 @inline value_and_deriv(::typeof(sqrt), x) = (y = sqrt(x); (y, inv(2 * y)))
@@ -157,12 +163,20 @@ Avoids computing `f(x)` when `f'(x)` can be evaluated directly; falls back to
 @inline scalar_deriv(::typeof(tan), x) = (c = cos(x); inv(c * c))
 @inline scalar_deriv(::typeof(asin), x) = inv(sqrt(one(x) - x * x))
 @inline scalar_deriv(::typeof(acos), x) = -inv(sqrt(one(x) - x * x))
+# Beyond this point x² overflows, and adding one is already below its precision.
+@inline scalar_deriv(::typeof(atan), x::Base.IEEEFloat) = abs(x) >
+                                                          sqrt(floatmax(typeof(x))) ?
+                                                          inv(x)^2 : inv(one(x) + x * x)
 @inline scalar_deriv(::typeof(atan), x) = inv(one(x) + x * x)
 
 @inline scalar_deriv(::typeof(sinh), x) = cosh(x)
 @inline scalar_deriv(::typeof(cosh), x) = sinh(x)
-@inline scalar_deriv(::typeof(tanh), x::Real) = (c = cosh(x); inv(c * c))
+@inline scalar_deriv(::typeof(tanh), x::Real) = inv(cosh(x))^2
 @inline scalar_deriv(::typeof(tanh), x) = (y = tanh(x); one(y) - y * y)
+@inline scalar_deriv(::typeof(asinh), x::Base.IEEEFloat) = abs(x) >
+                                                           sqrt(floatmax(typeof(x))) ?
+                                                           inv(abs(x)) :
+                                                           inv(sqrt(x * x + one(x)))
 @inline scalar_deriv(::typeof(asinh), x) = inv(sqrt(x * x + one(x)))
 @inline scalar_deriv(::typeof(acosh), x) = inv(sqrt(x - one(x)) * sqrt(x + one(x)))
 @inline scalar_deriv(::typeof(atanh), x) = inv(one(x) - x * x)
@@ -173,6 +187,7 @@ Avoids computing `f(x)` when `f'(x)` can be evaluated directly; falls back to
 
 @inline scalar_deriv(::typeof(log), x) = inv(x)
 @inline scalar_deriv(::typeof(log2), x) = inv(x * log(_real_float_const(x, 2)))
+@inline scalar_deriv(::typeof(log10), x::Base.IEEEFloat) = inv(log(oftype(x, 10))) / x
 @inline scalar_deriv(::typeof(log10), x) = inv(x * log(_real_float_const(x, 10)))
 @inline scalar_deriv(::typeof(log1p), x) = inv(one(x) + x)
 

@@ -230,9 +230,12 @@ function _map_loop(f::F, x::AbstractArray) where {F}
 end
 # Base gives an `Array` for several arrays, whatever their types
 function _map_loop(f::F, x1::AbstractArray, x2::AbstractArray) where {F}
-    size(x1) == size(x2) || throw(DimensionMismatch("`map` needs arrays of the same size"))
-    y = Array{_map_eltype(f, eltype(x1), eltype(x2))}(undef, size(x1))
-    for i in 1:length(x1)
+    # Base maps the zipped inputs. Vectors and mixed ranks stop at the shorter input,
+    # while equal higher ranks must agree in shape.
+    shape = ndims(x1) == ndims(x2) && ndims(x1) != 1 ? size(zip(x1, x2)) :
+            (min(length(x1), length(x2)),)
+    y = Array{_map_eltype(f, eltype(x1), eltype(x2))}(undef, shape)
+    for i in 1:length(y)
         y[i] = f(x1[i], x2[i])
     end
     return y
@@ -499,11 +502,13 @@ function _counted_reduction(kw::@NamedTuple{dims::D}, ::typeof(mapreduce), f::F,
         x::AbstractArray{T}) where {D,F,O,T}
     kw.dims isa Colon && return _irc_mapreduce(f, op, x)
     isempty(x) || f(op isa Union{typeof(*),typeof(Base.mul_prod)} ? one(T) : zero(T))
+    Base._check_valid_region(kw.dims)
     return _reduce_in_order(kw, f, op, x)
 end
 function _counted_reduction(kw::@NamedTuple{dims::D}, ::typeof(mapreduce), f::F, op::O,
         x::AbstractArray{T,N}) where {D,F,O<:Union{typeof(max),typeof(min)},T,N}
     kw.dims isa Colon && return _irc_mapreduce(f, op, x)
+    Base._check_valid_region(kw.dims)
     isempty(x) && return _reduce_loop(kw, mapreduce, f, op, x)
     slice = CartesianIndices(ntuple(d -> d in kw.dims ? 1 : size(x, d), Val(N)))
     # The largest value for `min`: it is above the result, except when the function gives another value the second time
@@ -551,6 +556,7 @@ function _reduce_loop(kw::@NamedTuple{dims::D}, ::typeof(mapreduce), f::F, op::O
         x::AbstractArray{T,N}) where {D,F,O<:_DimsOperator,T,N}
     kw.dims isa Colon && return _mapreduce_loop(f, op, x)
     dims = kw.dims
+    Base._check_valid_region(dims)
     reduced = ntuple(d -> d in dims, Val(N))
     isempty(x) &&
         throw(ArgumentError("IRDiff reverse mode does not support reductions of empty arrays"))

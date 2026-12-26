@@ -10,6 +10,41 @@ const X = [0.6, 1.5, 2.0, -0.7]
 const w = [1.0, 2.0, 3.0, 4.0]
 const W = reshape(collect(1.0:16), 4, 4)
 
+@testset "map uses the common prefix and preserves Base shapes" begin
+    loss(x, y) = sum(map(*, x, y))
+    for (x, y) in ((X, w[1:2]), (X[1:2], w), (X, Float64[]),
+        (reshape(X, 2, 2), w[1:3]), (X, reshape(w, 2, 2)),
+        (reshape(X, 2, 2), reshape(w, 2, 2)))
+        n = min(length(x), length(y))
+        expected = zeros(size(x))
+        expected[1:n] .= y[1:n]
+        @test IRDiff._map_loop(*, x, y) == map(*, x, y)
+        @test DI.value_and_gradient(loss, REV, x, DI.Constant(y)) == (loss(x, y), expected)
+    end
+    @test_throws DimensionMismatch DI.gradient(loss, REV, reshape(X, 2, 2),
+        DI.Constant(reshape(w, 1, 4)))
+end
+
+@testset "Dimension validation in rewritten reductions" begin
+    for op in (sum, prod, maximum, minimum)
+        loss = (x, d) -> sum(op(abs2, x; dims = d))
+        for d in (0, -1, false, (1, 0), 1.0)
+            @test_throws ArgumentError DI.gradient(loss, REV, X, DI.Constant(d))
+        end
+        for d in ((), 2, (2, 3))
+            @test DI.value_and_gradient(loss, REV, X, DI.Constant(d)) ==
+                  (loss(X, d), 2X)
+        end
+        function counted(x, count)
+            return sum(op(t -> (count[] += 1; t * t), x; dims = 0))
+        end
+        count, ref = Ref(0), Ref(0)
+        @test_throws ArgumentError counted(X, ref)
+        @test_throws ArgumentError DI.gradient(counted, REV, X, DI.Constant(count))
+        @test count[] == ref[]
+    end
+end
+
 function finite_differences(f, x)
     return map(eachindex(x)) do i
         h = zero(x)

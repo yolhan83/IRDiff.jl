@@ -2,6 +2,20 @@ using Test
 using IRDiff
 import DifferentiationInterface as DI
 
+@testset "Rule metadata invalidates compiled plans" begin
+    f = x -> sum(abs2, x)
+    x = [2.0, 3.0]
+    for (hook, flag) in ((:reads_back, false), (:is_opaque, true))
+        p = Base.invokelatest(IRDiff.prepare_gradient, f, x)
+        @test Base.invokelatest(IRDiff.is_plan_valid, p.plan)
+        @eval IRDiff.$hook(::typeof($f), ::Type{Tuple{Vector{Float64}}}) = $flag
+        @test !Base.invokelatest(IRDiff.is_plan_valid, p.plan)
+        fresh = Base.invokelatest(IRDiff.prepare_gradient, f, x)
+        @test fresh.plan !== p.plan
+        @test Base.invokelatest(IRDiff.gradient, fresh, f, x) == 2x
+    end
+end
+
 @testset "Nested plan invalidation" begin
     m = Module()
     Core.eval(m, :(const DI = $DI))

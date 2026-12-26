@@ -11,6 +11,39 @@ const X = [2.0, 3.0]
 const Y = [1.5, 0.5]
 const M = [1.0 2.0; 3.0 4.0]
 
+@testset "Representable derivatives near saturation and overflow" begin
+    for T in (Float32, Float64)
+        large = 2sqrt(floatmax(T))
+        for (f, x, slope) in ((tanh, T(20), t -> inv(cosh(t))^2),
+            (tanh, T === Float32 ? T(-46) : T(-360), t -> inv(cosh(t))^2),
+            (atan, large, t -> inv(1 + t^2)),
+            (asinh, -large, t -> inv(sqrt(1 + t^2))),
+            (log10, floatmax(T), t -> inv(t * log(big(10)))))
+            expected = T(slope(BigFloat(x)))
+            @test expected > 0
+            for b in (F, R)
+                y, d = DI.value_and_derivative(f, b, x)
+                @test y === f(x)
+                @test d isa T
+                @test d≈expected rtol=8eps(T) atol=nextfloat(zero(T))
+            end
+            pos, neg = DI.pushforward(f, F, x, (one(T), -one(T)))
+            @test pos≈expected rtol=8eps(T) atol=nextfloat(zero(T))
+            @test neg == -pos
+        end
+    end
+end
+
+@testset "expm1 forward slope within primal rounding error" begin
+    for T in (Float32, Float64), x in (T(-50), T(-6), T(0.5))
+        y, d = DI.value_and_derivative(expm1, F, x)
+        @test y === expm1(x)
+        @test isapprox(d, exp(x); atol = eps(T), rtol = eps(T))
+        @test DI.pushforward(expm1, F, x, (one(T), -one(T))) == (d, -d)
+        @test DI.derivative(expm1, R, x) ≈ exp(x)
+    end
+end
+
 g(x::Real) = x^3
 g(x::Float64) = x^2
 only64(x::Float64) = x^2
