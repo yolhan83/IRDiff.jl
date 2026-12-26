@@ -972,6 +972,36 @@ end
 Base.size(a::_CtReadOnlyMat) = size(a.m)
 Base.getindex(a::_CtReadOnlyMat, i::Int, j::Int) = a.m[i, j] * (i + j)
 
+struct _CtTwoStacks
+    a::Vector{Vector{Float64}}
+    b::Vector{Vector{Float64}}
+end
+@noinline function _ct_tuple_disjoint(t)
+    ts, x_const, y_act = t
+    push!(ts.a, x_const)
+    ts.b[1][1] = y_act[1]
+    return ts.b[1][1] + ts.a[end][1]
+end
+@noinline function _ct_tuple_deep(t)
+    ts = t[1][1]
+    push!(ts.a, t[2])
+    ts.b[1][1] = t[3][1]
+    return ts.b[1][1] + ts.a[end][1]
+end
+@noinline function _ct_tuple_same(t)
+    ts, x_const, y_act = t
+    push!(ts.a, x_const)
+    ts.a[1][1] = y_act[1]
+    return ts.a[1][1]
+end
+
+struct _CtBCBox{T}
+    val::T
+end
+@noinline _ct_use_bc(w::_CtBCBox) = sum(Base.Broadcast.materialize(w.val))
+@noinline _ct_use_bc_pair(w::_CtBCBox) = sum(Base.Broadcast.materialize(w.val[1])) +
+                                         sum(Base.Broadcast.materialize(w.val[2]))
+
 @testset "OpaqueClosure, stored-and-returned objects & forward globals" begin
     x0 = [3.0, 2.0]
     R_nw = AutoIRDiff(chainrules_warn = false, boxes_warn = false)
@@ -1274,6 +1304,76 @@ Base.getindex(a::_CtReadOnlyMat, i::Int, j::Int) = a.m[i, j] * (i + j)
         A_ro = [1.0 2.0; 3.0 4.0]
         for b in (R_nw, F_nw)
             @test DI.gradient(M -> sum(_CtReadOnlyMat(M)), b, A_ro) ≈ [2.0 3.0; 3.0 4.0]
+        end
+    end
+
+    @testset "Disjoint struct fields inside tuples" begin
+        x_const = [1.0, 2.0]
+        f_disjoint(y) = _ct_tuple_disjoint((
+            _CtTwoStacks(Vector{Float64}[], [zeros(2)]), x_const, y))
+        f_deep(y) = _ct_tuple_deep((
+            (_CtTwoStacks(Vector{Float64}[], [zeros(2)]),), x_const, y))
+        f_same(y) = _ct_tuple_same((
+            _CtTwoStacks(Vector{Float64}[], [zeros(2)]), x_const, y))
+        for b in (R_nw, F_nw)
+            @test DI.gradient(f_disjoint, b, [3.0, 4.0]) ≈ [1.0, 0.0]
+            @test DI.gradient(f_deep, b, [3.0, 4.0]) ≈ [1.0, 0.0]
+            @test_throws ArgumentError DI.gradient(f_same, b, [3.0, 4.0])
+        end
+    end
+
+    @testset "Broadcasted wrapped in a struct" begin
+        f_bc1(x) = _ct_use_bc(_CtBCBox(Base.Broadcast.broadcasted(tanh, x)))
+        f_bc2(x) = _ct_use_bc(_CtBCBox(Base.Broadcast.broadcasted(*, x[1], x)))
+        function f_bc3(x)
+            s = 0.0
+            for k in 1:3
+                b1 = Base.Broadcast.broadcasted(tanh, k .* x)
+                b2 = Base.Broadcast.broadcasted(sin, x .+ k)
+                s += _ct_use_bc_pair(_CtBCBox((b1, b2)))
+            end
+            return s
+        end
+        xv = [0.4, -0.7, 1.2]
+        for fn in (f_bc1, f_bc2, f_bc3)
+            @test DI.gradient(fn, R_nw, xv)≈DI.gradient(fn, F_nw, xv) rtol=1e-10
+        end
+    end
+
+    @testset "Inactive values stored in arrays of references" begin
+        function f_undef_nothing(x)
+            v = Vector{Union{Nothing,Vector{Float64}}}(undef, 4)
+            v[1] = x
+            v[2] = nothing
+            return sum(v[1])
+        end
+        function f_overwrite_with_nothing(x)
+            v = Vector{Union{Nothing,Vector{Float64}}}(undef, 2)
+            v[1] = copy(x)
+            s = sum(v[1] .^ 2)
+            v[1] = nothing
+            v[2] = x
+            return s + sum(v[2])
+        end
+        function f_overwrite_nothing_with_vec(x)
+            v = Vector{Union{Nothing,Vector{Float64}}}(undef, 2)
+            v[1] = nothing
+            b = v[1] === nothing ? 2.0 : 0.0
+            v[1] = x
+            return b * sum(v[1] .^ 2)
+        end
+        function f_int_union(x)
+            v = Vector{Union{Int,Vector{Float64}}}(undef, 2)
+            v[1] = 3
+            v[2] = x
+            v[1] = x .* 2
+            v[2] = 5
+            return sum(v[1])
+        end
+        xv = [1.5, -2.0, 0.5]
+        for fn in (f_undef_nothing, f_overwrite_with_nothing,
+            f_overwrite_nothing_with_vec, f_int_union)
+            @test DI.gradient(fn, R_nw, xv)≈DI.gradient(fn, F_nw, xv) rtol=1e-12
         end
     end
 end

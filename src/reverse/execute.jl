@@ -94,19 +94,21 @@ function _new_shadow(sh::SubArray, x::SubArray, act::ActivityKind)
     return _fits(p, parent(x)) ? view(p, parentindices(x)...) : _make_arg_shadow(x, act)
 end
 
-# A captured preparation is constant, but execute_ad! writes active values
-# into its shadows and tape. Tie the workspace to the differentiated input
-# and reuse its tangent when the caller already supplied one (e.g. HVP).
+# A captured preparation is constant, but its buffers receive active values during
+# evaluation. Tie the workspace to the call inputs and keep any tangent/shadow
+# already supplied by an inner pass (e.g. HVP) tied to them as well for outer passes.
 @inline _reverse_buffer(p, x) = p
 @inline function forward_rule(::typeof(_reverse_buffer), xs::Tuple, ds::Tuple)
     p = _reverse_buffer(xs[1], xs[2])
-    d = ds[1] === nothing ? _reverse_buffer(zero_tangent(p), xs[2]) : ds[1]
+    d = ds[1] === nothing ? _reverse_buffer(zero_tangent(p), xs[2]) :
+        _reverse_buffer(ds[1], xs[2])
     return (p, d)
 end
 @inline function forward_rule(
         w::Val, ::typeof(_reverse_buffer), xs::Tuple, ds::Tuple)
     p = _reverse_buffer(xs[1], xs[2])
-    d = ds[1] === nothing ? _reverse_buffer(zero_tangent_batch(w, p), xs[2]) : ds[1]
+    d = ds[1] === nothing ? _reverse_buffer(zero_tangent_batch(w, p), xs[2]) :
+        _reverse_buffer(ds[1], xs[2])
     return (p, d)
 end
 
@@ -116,25 +118,33 @@ end
         ::typeof(_reverse_buffer), (p, x)::Tuple, (dp, _)::Tuple)
     sh = dp === nothing ?
          (is_inactive_type(typeof(p)) ? nothing :
-          _reverse_buffer(make_shadow(p), x)) : dp
+          _reverse_buffer(make_shadow(p), x)) :
+         _reverse_buffer(dp, x)
     return (_reverse_buffer(p, x), sh, nothing)
 end
 @inline reverse_rule(::ReverseConfig, ::typeof(_reverse_buffer),
 dp, _, ::Tuple, ::Tuple) = (nothing, nothing)
 
-# An explicit output cotangent may be the only active input of an outer pass.
+# Any input of the inner call (`f`, `x`, output cotangent `seed`, or a context) may be
+# the only active value of an outer pass.
 @inline _workspace_input(x, ::Nothing) = x
 @inline _workspace_input(x, seed) = (x, seed)
-@inline function _reverse_workspace(prep::ADPrep, x, seed)
-    input = _workspace_input(x, seed)
-    return _reverse_buffer(prep.shadows, input), _reverse_buffer(prep.tape, input)
-end
+@inline _workspace_input(f, x, ::Nothing) = (f, x)
+@inline _workspace_input(f, x, seed) = (f, x, seed)
+@inline _workspace_input(
+f, x, ::Nothing, contexts::Vararg{Any,N}) where {N} = (f, x, contexts...)
+@inline _workspace_input(
+f, x, seed, contexts::Vararg{Any,N}) where {N} = (f, x, seed, contexts...)
+@inline _reverse_workspace(prep::ADPrep, input) = (
+    _reverse_buffer(prep.shadows, input), _reverse_buffer(prep.tape, input))
+@inline _reverse_workspace(prep::ADPrep, x, seed) = _reverse_workspace(
+    prep, _workspace_input(x, seed))
 
 # DI owns these buffers. Keep the plan constant and leave raw ADPrep calls
 # under their existing constant-write checks.
 @inline function _execute_prepared!(
         fw, prep::ADPrep, seed, f::F, x, contexts::Vararg{Any,N}) where {F,N}
-    shadows, tape = _reverse_workspace(prep, x, seed)
+    shadows, tape = _reverse_workspace(prep, _workspace_input(f, x, seed, contexts...))
     return _execute_ad!(fw, prep.plan, shadows, tape, seed, f, x, contexts...)
 end
 
@@ -270,7 +280,7 @@ end
         prep::ADPrep, dys::NTuple{B,Any}, f::F, args::Vararg{Any,N}) where {B,F,N}
     B == 0 && return (f(args...), ())
     if _can_reverse_again(prep.plan)
-        buffers, tape = _reverse_workspace(prep, isempty(args) ? nothing : first(args), dys)
+        buffers, tape = _reverse_workspace(prep, (f, dys, args...))
         reset!(tape)
         shadows = _start_shadows!(prep.plan, buffers, f, args...)
         y = _call_ad(prep.plan.fwds_mc, tape, f, args..., shadows...)

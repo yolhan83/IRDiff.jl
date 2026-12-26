@@ -50,6 +50,21 @@ function _overlap(a::UInt, b::UInt)
     end
     return true
 end
+# Whether a stored entry at `stored_path` can reside at or inside `query_path`.
+# A non-deep strict prefix (`t.1 -> obj`) holds `t.1` itself, not a sub-field `t.1.2`:
+# `t.1` was already expanded when field `1` was read, so `obj.2` is tracked separately.
+function _field_matches(stored_path::UInt, query_path::UInt)::Bool
+    p = _field_bits(stored_path)
+    p == 0 && return true
+    (stored_path & _PATH_DEEP) != 0 && return _overlap(p, query_path)
+    q = _field_bits(query_path)
+    for shift in (0, 16, 32)
+        a, b = (p >> shift) & 0xffff, (q >> shift) & 0xffff
+        b == 0 && return true
+        a == b || return false
+    end
+    return true
+end
 
 struct _MemoryAccess
     write::Bool
@@ -203,7 +218,7 @@ function _inner!(s::_MemoryFlow, out::Set{_Site}, x::_Site, include_elems::Bool 
     inner === nothing && return out
     for (path, sites) in inner
         !include_elems && (path & _PATH_DEEP) != 0 && continue
-        _overlap(path, x.path) && union!(out, sites)
+        _field_matches(path, x.path) && union!(out, sites)
     end
     return out
 end
@@ -219,7 +234,7 @@ function _closure!(s::_MemoryFlow, sites::Set{_Site}, only_fields::Bool)
         for (path, inner) in contents
             only_fields && (path == 0 || (path & _PATH_DEEP) != 0) && continue
             field = _Site(x.kind, x.id, path)
-            (field in added || !_overlap(path, x.path)) && continue
+            (field in added || !_field_matches(path, x.path)) && continue
             push!(added, field)
             for y in inner
                 y in sites || (push!(sites, y); push!(work, y))

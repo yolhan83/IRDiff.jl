@@ -146,11 +146,20 @@ end
 nothing)
 
 _forward_contexts(p, ctx) = ctx
+# Context tangent buffers are scratch memory reset on every call: when an outer pass
+# differentiates through a captured `ForwardADPrep`, tie them to the call inputs so they
+# receive an outer tangent/shadow instead of staying constant memory.
+@inline _forward_context_tangents(
+prep::ForwardADPrep{I,P,Tuple{Vararg{Nothing}}}, _) where {
+I,P<:AbstractForwardADPlan} = prep.context_tangents
+@inline _forward_context_tangents(
+prep::ForwardADPrep, input) = _reverse_buffer(prep.context_tangents, input)
+
 @inline function execute_forward!(
         prep::ForwardADPrep{false}, f::F, x, dx, contexts::Vararg{Any,N}) where {F,N}
     _check_tangent(x, dx)
     ctx = _forward_contexts(prep, map(_unwrap_arg, contexts))
-    s = map(reset_tangent, prep.context_tangents)
+    s = map(reset_tangent, _forward_context_tangents(prep, (f, x, dx, ctx)))
     return prep.plan.closure(f, x, ctx..., nothing, to_tangent(x, dx), s...)
 end
 
@@ -160,7 +169,7 @@ end
     _check_tangent(y, dy)
     _check_tangent(x, dx)
     ctx = _forward_contexts(prep, map(_unwrap_arg, contexts))
-    s = map(reset_tangent, prep.context_tangents)
+    s = map(reset_tangent, _forward_context_tangents(prep, (f!, y, dy, x, dx, ctx)))
     prep.plan.closure(f!, y, x, ctx..., nothing, dy, to_tangent(x, dx), s...)
     return nothing
 end
@@ -170,7 +179,8 @@ end
         contexts::Vararg{Any,N}) where {B,F,N}
     _check_tangent_batch(x, dx)
     ctx = _forward_contexts(prep, map(_unwrap_arg, contexts))
-    s = map(c -> reset_tangent_batch(Val(B), c), prep.context_tangents)
+    s = map(c -> reset_tangent_batch(Val(B), c),
+        _forward_context_tangents(prep, (f, x, dx, ctx)))
     return prep.plan.closure(f, x, ctx..., nothing, to_tangent_batch(Val(B), x, dx), s...)
 end
 
@@ -180,7 +190,8 @@ end
     _check_tangent_batch(y, dy)
     _check_tangent_batch(x, dx)
     ctx = _forward_contexts(prep, map(_unwrap_arg, contexts))
-    s = map(c -> reset_tangent_batch(Val(B), c), prep.context_tangents)
+    s = map(c -> reset_tangent_batch(Val(B), c),
+        _forward_context_tangents(prep, (f!, y, dy, x, dx, ctx)))
     prep.plan.closure(f!, y, x, ctx..., nothing, dy, to_tangent_batch(Val(B), x, dx), s...)
     return nothing
 end

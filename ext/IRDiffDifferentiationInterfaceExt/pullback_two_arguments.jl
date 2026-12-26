@@ -45,12 +45,13 @@ end
 @inline function _run_twoarg_single!(
         adprep::IRDiff.ADPrep, y_buf, dy, f!::F, y, x, ctx_vals::Tuple) where {F}
     plan = adprep.plan
-    buffers, tape = IRDiff._reverse_workspace(adprep, x, dy)
+    input = (f!, y, x, dy, ctx_vals...)
+    buffers, tape = IRDiff._reverse_workspace(adprep, input)
     IRDiff.reset!(tape)
     shadows = IRDiff._start_shadows!(plan, buffers, f!, y, x, ctx_vals...)
     IRDiff._call_ad(plan.fwds_mc, tape, f!, y, x, ctx_vals..., shadows...)
     if plan.has_overwrites
-        y_buf = IRDiff._reverse_buffer(y_buf, x)
+        y_buf = IRDiff._reverse_buffer(y_buf, input)
         # Prepared for another size
         IRDiff._fits(y_buf, y) || (y_buf = _copy_tangent(y))
         _write_tangent!(y_buf, y)
@@ -120,7 +121,7 @@ end
     ad = prep.adprep
     plan = ad.plan
     results = if IRDiff._can_reverse_again(plan)
-        buffers, tape = IRDiff._reverse_workspace(ad, x, ty)
+        buffers, tape = IRDiff._reverse_workspace(ad, (f!, y, x, ty, ctx...))
         IRDiff.reset!(tape)
         shadows = IRDiff._start_shadows!(plan, buffers, f!, y, x, ctx...)
         IRDiff._call_ad(plan.fwds_mc, tape, f!, y, x, ctx..., shadows...)

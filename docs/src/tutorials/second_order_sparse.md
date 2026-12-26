@@ -46,6 +46,11 @@ DI.hessian(f, DI.SecondOrder(ADTypes.AutoForwardDiff(), AutoIRDiff()), x)
 `AutoForwardDiff()` over `AutoIRDiff()` on loops and BLAS workloads, without requiring the function to accept dual
 numbers.
 
+When differentiating a forward-mode Jacobian or Hessian through an outer reverse pass (for example, the gradient with
+respect to parameters of a Laplacian or Hessian trace), use `AutoIRDiffForward(; chunksize = 1)` (or single-direction
+`DI.hvp` calls) and keep the inner preparation in a `const` binding: differentiating a wide `TangentBatch` in reverse
+mode inflates compile time and tape size without improving runtime.
+
 ## Sparse matrices
 
 `AutoSparse` finds which entries may differ from zero, and computes several columns at once.

@@ -135,17 +135,22 @@ end
     end
 end
 
+# Sentinel distinct from `nothing` so an assigned `nothing` in e.g. `Vector{Union{Nothing,Vector{Float64}}}`
+# is restored as `nothing` rather than `#undef`.
+struct _Unassigned end
+const _UNASSIGNED = _Unassigned()
+
 # Arrays whose elements are arrays: the shadow holds the shadows of the elements. An element that is replaced is
 # saved, unless it was never assigned.
 @inline _saved_element(A::AbstractArray, idx...) = isassigned(A, idx...) ?
-                                                   @inbounds(A[idx...]) : nothing
+                                                   @inbounds(A[idx...]) : _UNASSIGNED
 @inline _saved_element(A::Core.MemoryRef, rest...) = Core.memoryref_isassigned(
     A, :not_atomic, false) ?
                                                      Core.memoryrefget(
-    A, :not_atomic, false) : nothing
+    A, :not_atomic, false) : _UNASSIGNED
 # Number about to be overwritten in an array of references; an undefined one is worth zero
 @inline _saved_number(A, idx...) = (x = _saved_element(A, idx...);
-x === nothing ? _zero_bits(eltype(A)) : x)
+x === _UNASSIGNED ? _zero_bits(eltype(A)) : x)
 # Not inlined: Julia 1.14.0-rc1 crashes on the code of `unsetindex!` in that of a reverse pass (test/ohmythreads.jl, a vector of
 # vectors that a function captures)
 @noinline _undefine!(A, i::Vararg{Int}) = (_unsetindex!(A, i...); nothing)
@@ -158,11 +163,11 @@ x === nothing ? _zero_bits(eltype(A)) : x)
     return _unset_element!(P, LinearIndices(P)[J...])
 end
 @inline _restore_element!(::Nothing, saved, idx...) = nothing
-@inline _restore_element!(A::AbstractArray, ::Nothing, idx...) = (
+@inline _restore_element!(A::AbstractArray, ::_Unassigned, idx...) = (
 _unset_element!(
     A, LinearIndices(A)[idx...]);
 nothing)
-@inline _restore_element!(A::Core.MemoryRef, ::Nothing, rest...) = _undefine!(A)
+@inline _restore_element!(A::Core.MemoryRef, ::_Unassigned, rest...) = _undefine!(A)
 @inline _restore_element!(A::AbstractArray, saved, idx...) = (
 @inbounds(A[idx...]=saved); nothing)
 @inline _restore_element!(A::Core.MemoryRef, saved, rest...) = (

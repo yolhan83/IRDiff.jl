@@ -397,17 +397,29 @@ function _augment_memory_element!(s::_FwdStmt, call::CallParts)::Bool
 end
 
 function _stores_memory_element(s::_PassStmt, args::Vector{Operand})::Bool
-    return _is_memory_element(_orig_type(s, args[1]), _orig_type(s, args[2]))
+    A, V = _orig_type(s, args[1]), _orig_type(s, args[2])
+    _is_memory_element(A, V) && return true
+    # Storing an inactive value (e.g. `nothing`) into an array of memory elements
+    # (e.g. `Vector{Union{Nothing, Vector{Float64}}}`) must still save/restore both
+    # primal and shadow elements via `_saved_element`, never raw `getindex` on `#undef`.
+    return _inactive(V.type) && A.type isa DataType &&
+           A.type <: Union{AbstractArray,Core.MemoryRef} &&
+           !_has_nonscalar_index(s.ctx, args[3:end]) &&
+           _is_memory_element(A, TypeRef(_eltype(A.type)))
 end
 function _augment_memory_store!(s::_FwdStmt, call::CallParts)::Bool
     args = call.args
     A, val = resolve_val(s, args[1]), resolve_val(s, args[2])
     idxs = _resolve_all(s, args[3:end])
     dA, dv = get_shadow(s, args[1]), get_shadow(s, args[2])
-    V = _orig_type(s, args[2])
-    _raw(dA) === nothing ||
-        (dv = _full_shadow!(s, val, _shadow_to_store!(s, val, dv, V), V))
-    T = TypeRef(Union{Nothing,V.type})
+    AT, V = _orig_type(s, args[1]), _orig_type(s, args[2])
+    if _raw(dA) !== nothing
+        dv = _inactive(V.type) ? val :
+             _full_shadow!(s, val, _shadow_to_store!(s, val, dv, V), V)
+    end
+    E = AT.type isa DataType && AT.type <: Union{AbstractArray,Core.MemoryRef} ?
+        TypeRef(_eltype(AT.type)) : V
+    T = TypeRef(Union{_Unassigned,E.type})
     function save!(slots, x)
         _record_overwritten!(s, slots,
             emit!(
@@ -695,12 +707,14 @@ function _augment_chainrule!(s::_FwdStmt, call::CallParts, types::TypeRef)
     _is_overwrite(s) && _save_rule_arrays!(ctx, s.b, s.block, s.am, s.idx, call.args)
     tt = TypeRef(Tuple{IRDiffRuleConfig,Core.Typeof(fn.f),_params(types.type)...})
     inferred = TypeRef(infer_return_type(FuncRef(chainrule_fwd), tt.type, ctx.world))
-    P = TypeRef(_tuple_element_type(inferred, 2))
+    R, P = TypeRef(_tuple_element_type(inferred, 1)),
+    TypeRef(_tuple_element_type(inferred, 2))
+    Y = s.typ.type === Any && R.type !== Any ? R : s.typ
     res = emit!(s,
         Expr(:call, chainrule_fwd, IRDiffRuleConfig(ctx.config),
             _raw(resolve_val(s, call.callee)), _raws(_resolve_all(s, call.args))...),
-        TypeRef(Tuple{s.typ.type,P.type}))
-    val = emit_getfield!(s, Operand(res), 1, s.typ)
+        TypeRef(Tuple{Y.type,P.type}))
+    val = emit_getfield!(s, Operand(res), 1, Y)
     _set_value!(s, val)
     pullback = emit_getfield!(s, Operand(res), 2, P)
     slot = add_slot!(s.b.tape_layout, P, :rule_tape)
@@ -724,6 +738,7 @@ function _augment_rule!(s::_FwdStmt, call::CallParts, types::TypeRef)
         (s.b.has_overwrites = true)
     _has_augmented_rule(fn, types) && return _augment_by_rule!(s, call, config)
     f, args = resolve_val(s, call.callee), _resolve_all(s, call.args)
+    Y = s.typ
     if fn.f === Base.Broadcast.materialize && _needs_tbr_push(s) &&
        _reduced_broadcast(s.source, s.idx, types, s.typ)
         slot, et = _ensure_tbr_slot!(ctx, s.b, s.idx, s.typ)
@@ -733,11 +748,13 @@ function _augment_rule!(s::_FwdStmt, call::CallParts, types::TypeRef)
     else
         inferred = TypeRef(infer_return_type(FuncRef(_call_and_keep),
             Tuple{_constant_type(config).type,Core.Typeof(fn.f),_params(types.type)...}, ctx.world))
+        R = TypeRef(_tuple_element_type(inferred, 1))
+        s.typ.type === Any && R.type !== Any && (Y = R)
         T = TypeRef(_tuple_element_type(inferred, 2))
         rule_call = Expr(:call, _call_and_keep, _raw(config), _raw(f), _raws(args)...)
     end
-    res = emit!(s, rule_call, TypeRef(Tuple{s.typ.type,T.type}))
-    val = emit_getfield!(s, Operand(res), 1, s.typ)
+    res = emit!(s, rule_call, TypeRef(Tuple{Y.type,T.type}))
+    val = emit_getfield!(s, Operand(res), 1, Y)
     _set_value!(s, val)
     _record_rule_tape!(s, res, 2, T, :rule_tape)
     _has_shadow(s.act) && _new_result_shadow!(s, val)
@@ -750,14 +767,16 @@ function _augment_by_rule!(s::_FwdStmt, call::CallParts, config::Operand)
     tt = TypeRef(Tuple{_constant_type(config).type,Core.Typeof(fn.f),
         _builder_val_type(s, xs).type,_builder_val_type(s, dxs).type})
     inferred = _rule_return_type(FuncRef(augmented_rule), tt, s.ctx.config, s.ctx.world)
-    D, K = TypeRef(_tuple_element_type(inferred, 2)),
+    R, D, K = TypeRef(_tuple_element_type(inferred, 1)),
+    TypeRef(_tuple_element_type(inferred, 2)),
     TypeRef(_tuple_element_type(inferred, 3))
+    Y = s.typ.type === Any && R.type !== Any ? R : s.typ
     res = emit!(s,
         Expr(:call, augmented_rule, _raw(config),
             _raw(resolve_val(s, call.callee)), _raw(xs),
             _raw(dxs)),
-        TypeRef(Tuple{s.typ.type,D.type,K.type}))
-    _set_value!(s, emit_getfield!(s, Operand(res), 1, s.typ))
+        TypeRef(Tuple{Y.type,D.type,K.type}))
+    _set_value!(s, emit_getfield!(s, Operand(res), 1, Y))
     _record_rule_tape!(s, res, 3, K, :single_use_tape)
     # The result may be an argument, which the program modifies: its shadow is needed even if nothing reads the result
     if D.type !== Nothing && s.act != ACT_CONST && s.act != ACT_ACTIVE

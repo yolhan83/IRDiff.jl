@@ -1143,14 +1143,27 @@ function _collect_plain_broadcasts(block::Block)::Set{Int}
     out = Set{Int}()
     while !isempty(work)
         id = pop!(work)
-        (id in out || !haskey(defs, id)) && continue
-        stmt = defs[id]::Expr
-        stmt.head === :new && push!(out, id)
-        for a in _operands(stmt.args[2:end])
-            _raw(a) isa SSAValue && push!(work, _id(a))
+        stmt = pop!(defs, id, nothing)
+        stmt === nothing && continue
+        if stmt isa Operand
+            _raw(stmt) isa SSAValue && push!(work, _id(stmt))
+        elseif stmt isa Core.PiNode
+            stmt.val isa SSAValue && push!(work, stmt.val.id)
+        elseif stmt isa Expr
+            stmt.head === :new && push!(out, id)
+            for a in _operands(stmt.args[2:end])
+                _raw(a) isa SSAValue && push!(work, _id(a))
+            end
         end
     end
     return out
+end
+
+function _push_ssa_roots!(roots::Vector{Int}, args::Vector{Operand})
+    for a in args
+        _raw(a) isa SSAValue && push!(roots, _id(a))
+    end
+    return nothing
 end
 
 function _collect_broadcast_defs!(
@@ -1162,19 +1175,33 @@ function _collect_broadcast_defs!(
                 _collect_broadcast_defs!(defs, roots, b)
             end
             stmt isa Union{ForOp,LoopOp,WhileOp} &&
-                append!(roots,
-                    Int[_id(v) for v in _operands(stmt.init_values) if _raw(v) isa SSAValue])
+                _push_ssa_roots!(roots, _operands(stmt.init_values))
             continue
         end
         call = _extract_call(stmt)
         f, args = call.fn, call.args
-        if f.f === Core.tuple || (stmt isa Expr && stmt.head === :new &&
-            widen_type(inst[:type]) <: Base.Broadcast.Broadcasted)
+        if f.f === Core.tuple || stmt isa Operand || stmt isa Core.PiNode
             defs[inst.ssa_idx] = stmt
+        elseif stmt isa Expr && stmt.head === :new &&
+               widen_type(inst[:type]) <: Base.Broadcast.Broadcasted
+            defs[inst.ssa_idx] = stmt
+            # `_BCShadow` only mirrors the `args` tuple (`stmt.args[4]`); any other field
+            # holding a `Broadcasted` must stay a plain struct.
+            for k in 2:length(stmt.args)
+                k == 4 && continue
+                v = Operand(stmt.args[k])
+                _raw(v) isa SSAValue && push!(roots, _id(v))
+            end
         elseif !_among(
             f.f, (Base.Broadcast.materialize, Base.Broadcast.materialize!, _broadcast_once))
-            for a in args
-                _raw(a) isa SSAValue && push!(roots, _id(a))
+            if stmt isa Expr && (stmt.head === :call || stmt.head === :invoke)
+                _raw(call.callee) isa SSAValue && push!(roots, _id(call.callee))
+                _push_ssa_roots!(roots, args)
+            elseif stmt isa Expr
+                # Non-call expressions (`:new` of another struct such as `TangentBatch`,
+                # `:splatnew`, `:new_opaque_closure`, `:foreigncall`, ...) expect ordinary
+                # shadows, never `_BCShadow`.
+                _push_ssa_roots!(roots, _operands(stmt.args))
             end
         end
     end
@@ -1184,7 +1211,7 @@ function _collect_broadcast_defs!(
         val = isdefined(term, :val) ? Operand(term.val) : Operand(nothing)
         _raw(val) isa SSAValue && push!(roots, _id(val))
     elseif term isa Union{YieldOp,ContinueOp,BreakOp}
-        append!(roots, Int[_id(v) for v in _operands(term.values) if _raw(v) isa SSAValue])
+        _push_ssa_roots!(roots, _operands(term.values))
     end
     return nothing
 end
