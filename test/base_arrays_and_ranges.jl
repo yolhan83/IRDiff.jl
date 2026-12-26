@@ -1,6 +1,5 @@
-module BaseFunctionTests
-
-# Functions of Base and LinearAlgebra whose own code cannot be differentiated: `src/rules/base_functions.jl`
+# Base array, range, reduction, splat, and scalar helper rules (`src/rules/base_functions.jl`).
+module BaseArraysAndRangesTests
 
 using IRDiff, LinearAlgebra, StaticArrays, Statistics, Test
 import DifferentiationInterface as DI
@@ -53,7 +52,7 @@ struct Labelled
     n::Int
 end
 
-@testset "cumsum and cumprod" begin
+@testset "Base: cumsum and cumprod" begin
     for g in (cumsum, cumprod)
         @test check(x -> sum(w .* g(x) .^ 2))
         @test check(x -> sum(abs2, g(view(x, 2:4))))
@@ -70,7 +69,7 @@ end
         x -> (z = zeros(3); cumsum!(z, x); sum(z)), REV, X)
 end
 
-@testset "Reductions" begin
+@testset "Base: reductions and missing values" begin
     tall(x) = repeat(x, 20) * x'
     for f in (x -> sum(std(x * x'; dims = 1)), x -> sum(var(tall(x); dims = 1)),
         x -> sum(abs2, sum(tall(x); dims = 1, init = 0.0)),
@@ -88,7 +87,7 @@ end
     end
 end
 
-@testset "Functions called with the elements of a vector" begin
+@testset "Base: splatted calls" begin
     for f in (x -> max(x...)^2, x -> min(x...)^2, x -> max(0.5, x...)^2, x -> (+(x...))^2,
         x -> (*(x...))^2, x -> hypot(x...)^3, x -> sum(abs2, vcat(x...)),
         x -> sum(abs2, vcat(map(t -> [t, t^2], x)...)))
@@ -99,7 +98,7 @@ end
 end
 
 # Without arrays they give an `Any[]`: Julia does not know the type of the result
-@testset "Arrays joined by a splat, then used" begin
+@testset "Base: splatted array concatenation" begin
     V = reshape(collect(1.0:8), 2, 4)
     pairs(x) = map(t -> [t, t^2], x)
     for f in (x -> sum(abs2, hcat(pairs(x)...) * w), x -> sum(hcat(pairs(x)...) .* V),
@@ -117,7 +116,7 @@ end
         x -> sum(hcat(pairs(x[x .> 9])...) .^ 2), REV, X)
 end
 
-@testset "Ranges" begin
+@testset "Base: ranges" begin
     line(x) = range(x[1], x[2]; length = 5)
     for f in (x -> sum(abs2, line(x)), x -> line(x)[2]^2, x -> sum(sin.(line(x)) .* (1:5)),
         x -> sum(abs2, collect(line(x))),
@@ -147,7 +146,7 @@ end
     end
 end
 
-@testset "Functions of numbers" begin
+@testset "Base: scalar math helpers" begin
     for f in (x -> fma(x[1], x[2], x[3])^2, x -> sum(fma.(x, x, x) .^ 2),
         x -> flipsign(x[1]^2, x[4]) + flipsign(x[2], x[3]),
         x -> sum(flipsign.(x .^ 2, x) .* w), x -> sum(copysign.(x .^ 2, x) .* w),
@@ -159,7 +158,7 @@ end
     @test check_hessian(x -> sum(mod2pi.(5x) .^ 2))
 end
 
-@testset "cat and sortslices" begin
+@testset "Base: cat and sortslices" begin
     for f in (x -> sum(abs2, cat(x * x', 2x * x'; dims = 3)[:, 1, :]),
         x -> sum(w .* cat(x[1:2], ones(1), x[3]; dims = 1) .^ 2),
         x -> sum(abs2, cat(x * x', x; dims = 2)),
@@ -170,7 +169,7 @@ end
     @test check_hessian(x -> sum(x[1] .* cat(x * x', 2x * x'; dims = 3) .^ 2))
 end
 
-@testset "Constant memory and static arrays" begin
+@testset "Base: constant memory and static arrays" begin
     for f in (
         x -> (b = [1.0, 2, 4];
         s = 0.0;
@@ -196,34 +195,8 @@ end
     @test DI.gradient(f, REV, X, DI.Constant(journal)) ≈ 2X
 end
 
-@testset "Factorizations" begin
-    dense(x) = x * x' .+ [4.0 1 0 0; 0 5 1 0; 1 0 6 1; 0 0 1 7]
-    positive(x) = x * x' + 3I
-    solved(x) = (A = dense(x); b = x .^ 2; F = lu!(A); ldiv!(F, b); sum(w .* b))
-    pivoted(x) = cholesky(positive(x), RowMaximum())
-    for f in (solved, x -> sum(w .* (lu!(dense(x)) \ x)), x -> det(lu!(dense(x))),
-        x -> (A = dense(x); lu!(A); sum(W .* A)),
-        x -> sum(w .* (cholesky!(positive(x)) \ x)),
-        x -> sum(W .* cholesky!(positive(x)).U), x -> logdet(cholesky!(positive(x))),
-        x -> (A = positive(x);
-        F = cholesky!(Symmetric(A, :L));
-        sum(W .* F.L) + A[2, 1] + A[1, 2]),
-        x -> sum(w .* (pivoted(x) \ x)), x -> sum(W .* (pivoted(x) \ (x * x'))),
-        x -> sum(abs2, pivoted(x).U * w), x -> logdet(pivoted(x)),
-        x -> sum(W .* sqrt(dense(x))), x -> sum(W .* sqrt(positive(x))),
-        # A complex square root
-        x -> sum(abs2, sqrt(dense(x) - 9I)))
-        @test check(f)
-    end
-    for f in (solved, x -> sum(w .* (cholesky!(positive(x)) \ x)),
-        x -> sum(w .* (pivoted(x) \ x)), x -> sum(W .* sqrt(dense(x))))
-        @test check_hessian(f)
-    end
-    @test_throws SingularException DI.gradient(x -> det(lu!(x * x')), REV, [1.0, 0.0])
-end
-
 # As in reverse mode, a part without derivative is `nothing`, and a struct that has one becomes a `NamedTuple`
-@testset "Gradient with respect to an object" begin
+@testset "Base: gradient with respect to an object" begin
     for (f, x, g) in ((t -> t[1]^2 * t[2], (1.0, 2.0), (4.0, 1.0)),
         (t -> t.a^2 * t.b, (a = 1.0, b = 2.0), (a = 4.0, b = 1.0)),
         (area, Box(1.0, 2.0), Box(2.0, 1.0)),

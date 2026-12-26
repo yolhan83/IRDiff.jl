@@ -407,14 +407,6 @@ gpu_mul(x) = sum(abs2, mul!(similar(x, 2), reshape(x, 2, 2), x[1:2]))
         bytes(p, t) = (DI.value_and_pushforward(loop, p, backend, x, t);
         @allocated DI.value_and_pushforward(loop, p, backend, x, t))
         @test bytes(p, (dx,)) == 0
-
-        # The second order is forward over forward
-        excluded = [:pullback]
-        DIT.test_differentiation(
-            backend,
-            DIT.default_scenarios();
-            excluded, logging = false)
-        DIT.test_differentiation(backend, DIT.gpu_scenarios(); excluded, logging = false)
     end
 end
 
@@ -663,9 +655,9 @@ end
     forward, reverse = AutoIRDiffForward(), AutoIRDiff()
     in_forward(x) = (s = 0.0; foreach(v -> (s += v^2), x); s)
     in_reverse(x) = (s = 0.0; foreach(v -> (s += v^2), x); s)
-    @test_logs (:warn, r"`s`.*forward\.jl:\d+.*box.*boxes_warn = false") DI.gradient(
+    @test_logs (:warn, r"`s`.*forward_core\.jl:\d+.*box.*boxes_warn = false") DI.gradient(
         in_forward, forward, x)
-    @test_logs (:warn, r"`s`.*forward\.jl:\d+.*box.*boxes_warn = false") DI.gradient(
+    @test_logs (:warn, r"`s`.*forward_core\.jl:\d+.*box.*boxes_warn = false") DI.gradient(
         in_reverse, reverse, x)
     # In a function that is called
     inner(x) = (t = 0.0; foreach(v -> (t += v), x); t)

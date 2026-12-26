@@ -74,11 +74,10 @@ function has(logs, file, result)
 end
 
 function run_files(args::Vector{String})::Bool
-    names = [endswith(a, ".jl") || a == "modules" ? a : a * ".jl"
+    names = [endswith(a, ".jl") ? a : a * ".jl"
              for a in args if !occursin('=', a)]
     isempty(names) && error("give the files of tests to run (see `test/groups.jl`)")
-    # `modules` is written in `runtests.jl`: only the first file of a process can be this one
-    files = sort(selected_tests(unique(names)); by = !=("modules"))
+    files = selected_tests(unique(names))
     jobs = min(option(args, "jobs", 4), length(files))
     limit = option(args, "limit", 600)
     threads = max(1, Sys.CPU_THREADS ÷ jobs)
@@ -103,7 +102,7 @@ function run_files(args::Vector{String})::Bool
     workers = [worker(i) for i in 1:jobs]
     left = copy(files)
     function report(file, result)
-        println(rpad(file, 26), result)
+        println(rpad(file, 38), result)
         flush(stdout)  # visible at once, also when the output goes to a file
         filter!(!=(file), left)
     end
@@ -141,7 +140,7 @@ function run_files(args::Vector{String})::Bool
     failed = filter(f -> !has(logs, f, "passed"), files)
     for file in failed
         # No result: the process stopped, or no process was left to run the file
-        file in left && println(rpad(file, 26), "NOT FINISHED")
+        file in left && println(rpad(file, 38), "NOT FINISHED")
         print_end(joinpath(logs, file, "output.log"))
     end
     isempty(left) ||

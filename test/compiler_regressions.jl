@@ -1,0 +1,602 @@
+# Compiler, IR, strict-check, and inference-dependency regressions.
+module CompilerRegressionsTests
+# Regression tests for all cases uncovered in the 2026-12-16 code audit (CODE_AUDIT.md)
+using Test
+using IRDiff
+using LinearAlgebra
+using JLArrays
+using FiniteDifferences
+using ForwardDiff
+using ChainRulesCore
+using EnzymeCore
+import DifferentiationInterface as DI
+
+const _AUDIT_FDM = central_fdm(5, 1)
+# These tests check rules of ChainRules on purpose: no warning for them
+const _AUDIT_R = AutoIRDiff(chainrules_warn = false)
+const _AUDIT_F = AutoIRDiffForward(chainrules_warn = false)
+
+# Module-level helpers for rule / name-shadowing / EnzymeRules / inactive_type tests
+@noinline _audit_throw_dart(x) = x^3
+
+struct _AuditMixed
+    a::Float64
+    v::Vector{Float64}
+end
+# Nested immutable structs: inference used to give up on the recursion over their fields
+struct _AuditLeaf
+    a::Float64
+    n::Int
+end
+struct _AuditNest
+    x::_AuditLeaf
+    y::Tuple{_AuditLeaf,Float32}
+end
+struct _AuditBuffers
+    v::Vector{Float64}
+    leaf::_AuditLeaf
+end
+struct _AuditTwoBuffers
+    v::Vector{Float64}
+    w::Vector{Float64}
+end
+@noinline _audit_er_mixed(m::_AuditMixed) = m.a * sum(m.v)
+function EnzymeCore.EnzymeRules.augmented_primal(
+        ::EnzymeCore.EnzymeRules.RevConfigWidth{1},
+        ::EnzymeCore.Const{typeof(_audit_er_mixed)},
+        ::Type{<:EnzymeCore.Active},
+        m::EnzymeCore.MixedDuplicated{_AuditMixed}
+)
+    return EnzymeCore.EnzymeRules.AugmentedReturn(_audit_er_mixed(m.val), nothing, nothing)
+end
+function EnzymeCore.EnzymeRules.reverse(
+        ::EnzymeCore.EnzymeRules.RevConfigWidth{1},
+        ::EnzymeCore.Const{typeof(_audit_er_mixed)},
+        dr::EnzymeCore.Active,
+        ::Nothing,
+        m::EnzymeCore.MixedDuplicated{_AuditMixed}
+)
+    da = dr.val * sum(m.val.v)
+    m.dval[].v .+= dr.val * m.val.a
+    m.dval[] = _AuditMixed(m.dval[].a + da, m.dval[].v)
+    return (nothing,)
+end
+
+module _AuditShadowBase
+using ChainRulesCore
+for fn in (:length, :size, :getindex, :axes, :eltype, :iterate, :foo)
+    @eval begin
+        $fn(x::Float64) = 2x
+        ChainRulesCore.rrule(::typeof($fn), x::Float64) = (
+            2x, d -> (NoTangent(), 100.0 * d))
+        ChainRulesCore.frule((_, dx), ::typeof($fn), x::Float64) = (2x, 100.0 * dx)
+    end
+end
+end
+
+struct _AuditPair
+    a::Float64
+    b::Float64
+end
+Base.getindex(p::_AuditPair, i::Int) = i == 1 ? p.a : p.b
+function ChainRulesCore.rrule(::typeof(getindex), p::_AuditPair, i::Int)
+    return (
+        p[i], d -> (NoTangent(), Tangent{_AuditPair}(a = 100.0 * d, b = 0.0), NoTangent()))
+end
+function ChainRulesCore.frule((_, dp, _), ::typeof(getindex), p::_AuditPair, i::Int)
+    return (p[i], 100.0 * dp.a)
+end
+
+_audit_bang!(x) = x^2
+ChainRulesCore.rrule(::typeof(_audit_bang!), x) = (x^2, d -> (NoTangent(), 100.0 * d))
+ChainRulesCore.frule((_, dx), ::typeof(_audit_bang!), x) = (x^2, 100.0 * dx)
+
+module _AuditImportLib
+using ChainRulesCore
+q!(x) = x^2
+ChainRulesCore.rrule(::typeof(q!), x) = (x^2, d -> (NoTangent(), 100.0 * d))
+end
+_audit_import_caller(x) = _AuditImportLib.q!(x) + 0.0
+
+struct _AuditInactiveCfg
+    a::Float64
+end
+EnzymeCore.EnzymeRules.inactive_type(::Type{_AuditInactiveCfg}) = true
+
+@testset "Code Audit Regressions" begin
+    w4 = [1.0, 2.0, 3.0, 4.0]
+    x4 = [0.3, 0.5, 0.7, 0.9]
+
+    function check_both(f, x; ref = nothing, second_order = false)
+        r = ref === nothing ? FiniteDifferences.grad(_AUDIT_FDM, f, x)[1] : ref
+        gr = DI.gradient(f, _AUDIT_R, x)
+        gf = DI.gradient(f, _AUDIT_F, x)
+        @test Array(gr)≈Array(r) rtol=1e-6 atol=1e-7
+        @test Array(gf)≈Array(r) rtol=1e-6 atol=1e-7
+        # Prepared twice at two different points
+        pr = DI.prepare_gradient(f, _AUDIT_R, x)
+        pf = DI.prepare_gradient(f, _AUDIT_F, x)
+        @test Array(DI.gradient(f, pr, _AUDIT_R, x))≈Array(r) rtol=1e-6 atol=1e-7
+        @test Array(DI.gradient(f, pf, _AUDIT_F, x))≈Array(r) rtol=1e-6 atol=1e-7
+        x2 = x .+ 0.13
+        r2 = ref === nothing ? FiniteDifferences.grad(_AUDIT_FDM, f, x2)[1] : nothing
+        if r2 !== nothing
+            @test Array(DI.gradient(f, pr, _AUDIT_R, x2))≈Array(r2) rtol=1e-6 atol=1e-7
+            @test Array(DI.gradient(f, pf, _AUDIT_F, x2))≈Array(r2) rtol=1e-6 atol=1e-7
+        end
+        if second_order
+            H_ref = ForwardDiff.hessian(f, x)
+            @test DI.hessian(f, DI.SecondOrder(_AUDIT_F, _AUDIT_R), x)≈H_ref rtol=1e-5 atol=1e-6
+            @test DI.hessian(f, DI.SecondOrder(_AUDIT_R, _AUDIT_F), x)≈H_ref rtol=1e-5 atol=1e-6
+        end
+    end
+
+    @testset "1. Slice & array writes (setindex!)" begin
+        check_both(x -> (a = copy(x); b = x[1:3]; a[2:4] = b; sum(a .* w4)),
+            x4; second_order = true)
+        check_both(
+            x -> (a = copy(x); a[2:4] = a[1:3]; sum(a .* w4)), x4; second_order = true)
+        check_both(x -> (a = copy(x); a[2:4] = a[1:3] .* 2; sum(a .* w4)), x4)
+        check_both(x -> (a = copy(x); a[2:4] = 2 .* view(a, 1:3); sum(a .* w4)), x4)
+        check_both(x -> (a = copy(x); a[[1, 3]] = x[1:2] .* 3; sum(a .* w4)), x4)
+        check_both(x -> (a = copy(x); a[[1, 1, 3]] = x[1:3] .* 2; sum(a .* w4)), x4)
+        check_both(
+            x -> (a = copy(x); a[[true, false, true, false]] = x[1:2] .* 3; sum(a .* w4)),
+            x4)
+        check_both(x -> (a = zeros(4); a[:] = x .* 3; sum(a .* w4)), x4)
+        check_both(x -> (a = zeros(4); v = view(a, 1:4); v[:] = x .* 3; sum(a .* w4)), x4)
+        check_both(
+            x -> (A = copy(reshape(x, 2, 2));
+            A[:, 2] = A[:, 1] .* 2;
+            sum(A .*
+                [1.0 2; 3 4])), x4)
+        check_both(
+            x -> (A = zeros(2, 2); A[1, :] = x[1:2]; sum(A .* [1.0 2; 3 4])), x4)
+        check_both(
+            x -> (A = zeros(2, 4);
+            A[:, 1] = x[1:2];
+            for j in 2:4
+                A[:, j] = A[:, j - 1] .* x[3]
+            end;
+            sum(A)), x4)
+    end
+
+    @testset "2. Overlapping views, broadcast, copyto!, mul!" begin
+        check_both(
+            x -> (a = copy(x); @views(a[2:4].=a[1:3] .^ 2); sum(a .* w4)), x4; second_order = true)
+        check_both(x -> (a = copy(x); @views(a[1:3].=a[2:4] .* x[1]); sum(a .* w4)), x4)
+        check_both(
+            x -> (a = copy(x); copyto!(view(a, 2:4), view(a, 1:3)); sum(a .* w4)), x4)
+        check_both(x -> (a = copy(x); copyto!(a, 2, x, 1, 3); sum(a .* w4)), x4)
+        check_both(
+            x -> (a = copy(x);
+            M = [1.0 2.0; 3.0 4.0];
+            mul!(view(a, 3:4), M, view(a, 1:2));
+            sum(a .* w4)), x4)
+        check_both(
+            x -> (u = copy(x);
+            for _ in 1:3
+                @views u[2:(end - 1)] .= u[2:(end - 1)] .+
+                                         0.1 .* (u[1:(end - 2)] .- 2 .* u[2:(end - 1)] .+
+                                          u[3:end])
+            end;
+            sum(abs2, u)), x4; second_order = true)
+        # Unreduced seeds from a5.jl (8, 50, 97, 134)
+        x8 = [0.35, 0.52, 0.71, 0.44, 0.63, 0.81, 0.49, 0.67]
+        check_both(
+            x -> (a = x[1:4] .* 1.0;
+            b = x[5:8] .* 1.0;
+            c = x[3] + 0.1;
+            b = a .* b;
+            @views a[2:4] .= b[1:3] .* c;
+            c = a[1] * b[2];
+            sum(a .* w4) + sum(abs2, b) + c^2), x8)
+        check_both(
+            x -> (a = x[1:4] .* 1.0;
+            b = x[5:8] .* 1.0;
+            c = dot(a, b) * 0.1;
+            if c > 0.5
+                a .= a .* 2
+            else
+                b .= b .+ a
+            end;
+            sum(a .* w4) + sum(abs2, b) + c^2), x8)
+        check_both(
+            x -> (a = x[1:4] .* 1.0;
+            b = x[5:8] .* 1.0;
+            M = reshape(x[1:4], 2, 2) .+ 0.2;
+            c = x[3] + 0.1;
+            @views M[:, 2] .= M[:, 1] .* c;
+            a .+= b;
+            w2 = reshape(a, 2, 2);
+            M .= M .+ w2;
+            sum(a .* w4) + sum(abs2, b) + sum(M .* [0.3 0.2; 0.7 0.1]) + c^2), x8)
+        # Multi-cotangent pullback on overlapping views
+        f_vec(x) = (a = copy(x); @views(a[2:4].=a[1:3] .^ 2); a)
+        dy1, dy2 = [1.0, 2.0, 3.0, 4.0], [4.0, -1.0, 0.5, 2.0]
+        _, (g1, g2) = DI.value_and_pullback(f_vec, _AUDIT_R, x4, (dy1, dy2))
+        @test g1≈DI.gradient(x -> dot(f_vec(x), dy1), _AUDIT_F, x4) rtol=1e-6
+        @test g2≈DI.gradient(x -> dot(f_vec(x), dy2), _AUDIT_F, x4) rtol=1e-6
+    end
+
+    @testset "3–7. throw prefix, EnzymeRules mixed struct, axpy!/axpby!/lmul!/rmul!, reduce(vcat), map(Union)" begin
+        # Bug #3: @noinline function whose name starts with `throw`
+        f_td(x) = (y = _audit_throw_dart(x); z = y * 2; z + x)
+        @test DI.derivative(f_td, _AUDIT_R, 2.0) ≈ 25.0
+        @test DI.derivative(f_td, _AUDIT_F, 2.0) ≈ 25.0
+
+        # Bug #4: EnzymeRules with mixed struct (number + array)
+        check_both(x -> _audit_er_mixed(_AuditMixed(x[1], x)), x4)
+
+        # Bug #5: axpy!, axpby!, lmul!, rmul!
+        check_both(
+            x -> (a = copy(x); axpy!(2.0, x, a); sum(a .* w4)), x4; second_order = true)
+        check_both(
+            x -> (a = copy(x); axpy!(x[2], view(a, 1:3), view(a, 2:4)); sum(a .* w4)), x4)
+        check_both(x -> (a = copy(x); axpby!(2.0, x, x[1], a); sum(a .* w4)),
+            x4; second_order = true)
+        check_both(
+            x -> (a = copy(x); axpby!(x[1], view(a, 1:3), x[2], view(a, 2:4)); sum(a .* w4)), x4)
+        check_both(x -> (a = copy(x); lmul!(x[2], a); sum(a .* w4)), x4)
+        check_both(x -> (a = copy(x); rmul!(a, x[2]); sum(a .* w4)), x4)
+
+        # Bug #6: reduce(vcat, ...) and stack
+        check_both(x -> sum(abs2, reduce(vcat, [x[1:2], x[3:4]])), x4)
+        check_both(x -> sum(abs2, stack([x[1:2], x[3:4]])), x4)
+
+        # Keep the loop-carried offset even though it has no derivative.
+        function offset_copy(x)
+            y = zero(x)
+            i = 1
+            for part in (x[1:2], x[3:4])
+                part[1] > 4 && break
+                copyto!(y, i, part)
+                i += length(part)
+            end
+            return sum(abs2, y)
+        end
+        @test DI.gradient(offset_copy, _AUDIT_R, x4) ≈ 2x4
+        @test DI.gradient(offset_copy, _AUDIT_R, [1.0, 2.0, 5.0, 6.0]) ≈
+              [2.0, 4.0, 0.0, 0.0]
+
+        # Nested control flow in the dimension error must retain its primal operands.
+        @test_throws DimensionMismatch DI.gradient(
+            x -> sum(abs2, stack([x[1:1], x[2:3]])), _AUDIT_R, x4)
+
+        # Bug #7: map with Union result (forward) & extrema (both)
+        f_mapu(x) = sum(map(y -> y > 0.5 ? y : 1, x))
+        @test DI.gradient(f_mapu, _AUDIT_F, [0.3, 0.7]) ≈ [0.0, 1.0]
+        check_both(x -> (e = extrema(x); e[2] * 2 - e[1]), x4)
+    end
+
+    @testset "8–11. Scalar edge cases, singular det, ties" begin
+        for b in (_AUDIT_R, _AUDIT_F)
+            @test DI.derivative(y -> rem(1.0, y), b, 0.1) ≈ -9.0
+            @test DI.derivative(y -> mod(1.0, y), b, 0.1) ≈ -9.0
+            @test DI.derivative(y -> rem(-1.0, y), b, 0.1) ≈ 9.0
+            @test DI.derivative(y -> mod(-1.0, y), b, 0.1) ≈ 10.0
+            @test DI.derivative(y -> atan(y, 1e-200), b, 1e-200)≈0.5e200 rtol=1e-12
+            @test DI.derivative(y -> 1e-250 / y, b, 1e-200)≈-1e150 rtol=1e-12
+            @test DI.derivative(sqrt, b, 0.0) == Inf
+            @test DI.gradient(x -> sum(sqrt.(x)), b, [0.0, 1.0]) == [Inf, 0.5]
+            @test DI.gradient(x -> sum(sqrt.(x) .* 2 .+ 1), b, [0.0, 1.0]) == [Inf, 1.0]
+            @test DI.derivative(x -> max(x, x), b, 1.0) == 1.0
+            @test DI.gradient(x -> max(x[1], x[2]), b, [1.0, 1.0]) == [0.5, 0.5]
+            @test DI.gradient(x -> min(x[1], x[2]), b, [1.0, 1.0]) == [0.5, 0.5]
+            # Singular determinant & maximum ties on CPU and JLArray
+            A_sing = [1.0 2.0; 2.0 4.0]
+            @test DI.gradient(det, b, A_sing)≈[4.0 -2.0; -2.0 1.0] rtol=1e-12
+            @test Array(DI.gradient(det, b, JLArray(A_sing)))≈[4.0 -2.0; -2.0 1.0] rtol=1e-12
+            M_tie = [1.0 1.0; 0.0 0.0]
+            @test DI.gradient(maximum, b, M_tie) ≈ [0.5 0.5; 0.0 0.0]
+            @test Array(DI.gradient(maximum, b, JLArray(M_tie))) ≈ [0.5 0.5; 0.0 0.0]
+        end
+    end
+
+    @testset "Rules by function identity, @import_chainrule, inactive_type, const pullback" begin
+        for fn in (
+            _AuditShadowBase.length, _AuditShadowBase.size, _AuditShadowBase.getindex,
+            _AuditShadowBase.axes, _AuditShadowBase.eltype, _AuditShadowBase.iterate,
+            _AuditShadowBase.foo)
+            @test DI.derivative(x -> fn(x) + 0.0, _AUDIT_R, 3.0) == 100.0
+            @test DI.derivative(x -> fn(x) + 0.0, _AUDIT_F, 3.0) == 100.0
+        end
+        @test DI.derivative(x -> _AuditPair(x, 2.0)[1], _AUDIT_R, 3.0) == 100.0
+        @test DI.derivative(x -> _AuditPair(x, 2.0)[1], _AUDIT_F, 3.0) == 100.0
+        @test DI.derivative(x -> _audit_bang!(x), _AUDIT_R, 3.0) == 100.0
+        @test DI.derivative(x -> _audit_bang!(x), _AUDIT_F, 3.0) == 100.0
+
+        # @import_chainrule after a first gradient with chainrules_fallback=false
+        b_no_cr = AutoIRDiff(; chainrules_fallback = false)
+        @test DI.derivative(_audit_import_caller, b_no_cr, 3.0) ≈ 6.0
+        @eval @import_chainrule _AuditImportLib.q!
+        @test Base.invokelatest(DI.derivative, _audit_import_caller, b_no_cr, 3.0) == 100.0
+
+        # EnzymeRules.inactive_type on a concrete user struct
+        @test IRDiff.is_inactive_type(_AuditInactiveCfg)
+        @test IRDiff._is_fwd_inactive(_AuditInactiveCfg)
+        @test IRDiff.classify_type(_AuditInactiveCfg) == ACT_CONST
+
+        # Native value_and_pullback on a constant-result function with context
+        f_const(x, c) = 1.0
+        p_const = IRDiff.prepare_pullback(f_const, [1.0, 2.0], [3.0, 4.0])
+        y_c, g_c = IRDiff.value_and_pullback(p_const, f_const, [1.0, 2.0], 1.0, [3.0, 4.0])
+        @test y_c == 1.0
+        @test g_c == [0.0, 0.0]
+    end
+
+    @testset "Fused broadcast single-pass reverse & 8-factor loop" begin
+        f_bc8(xs) = sum(@. sin(xs[1]) * cos(xs[2]) * cos(xs[3]) * cos(xs[4]) *
+                           cos(xs[5]) * cos(xs[6]) * cos(xs[7]) * cos(xs[8]))
+        xs = ntuple(k -> collect(range(0.1 * k, step = 0.01, length = 32)), 8)
+        yr, gr = IRDiff.value_and_gradient(f_bc8, xs)
+        @test yr ≈ f_bc8(xs)
+        for k in 1:8
+            @test gr[k]≈DI.gradient(v -> f_bc8(Base.setindex(xs, v, k)), _AUDIT_F, xs[k]) rtol=1e-10
+        end
+
+        function f_lp8(xs)
+            s = 0.0
+            for i in eachindex(xs[1])
+                p = sin(xs[1][i])
+                p *= cos(xs[2][i])
+                p *= cos(xs[3][i])
+                p *= cos(xs[4][i])
+                p *= cos(xs[5][i])
+                p *= cos(xs[6][i])
+                p *= cos(xs[7][i])
+                p *= cos(xs[8][i])
+                s += p
+            end
+            return s
+        end
+        plp = IRDiff.prepare_gradient(f_lp8, xs)
+        ylp, glp = IRDiff.value_and_gradient(plp, f_lp8, xs)
+        @test ylp ≈ f_lp8(xs)
+        for k in 1:8
+            @test glp[k]≈gr[k] rtol=1e-10
+        end
+        function _alloc_exec(p, f::F, xs_arg) where {F}
+            IRDiff.execute_ad!(p, 1.0, f, xs_arg)
+            return @allocated IRDiff.execute_ad!(p, 1.0, f, xs_arg)
+        end
+        @test _alloc_exec(plp, f_lp8, xs) == 0
+    end
+
+    @testset "Unified scalar table, Float32 accuracy, and world-age cache" begin
+        # Unary functions unified across reverse and forward
+        for fn in (sinpi, cospi, tanpi, rad2deg, deg2rad)
+            ref_d = _AUDIT_FDM(fn, 0.37)
+            ref_g = FiniteDifferences.grad(_AUDIT_FDM, v -> sum(fn.(v)), [0.23, 0.41])[1]
+            for b in (_AUDIT_R, _AUDIT_F)
+                @test DI.derivative(fn, b, 0.37)≈ref_d rtol=1e-8
+                @test DI.gradient(v -> sum(fn.(v)), b, [0.23, 0.41])≈ref_g rtol=1e-8
+            end
+        end
+
+        # Float32 summation accuracy on 10^6 elements (blocked iterative summation)
+        X32 = fill(Float32(0.5), 10^6)
+        for f32 in (
+            x -> mapreduce(abs2, +, x),
+            x -> sum(sum(x; dims = 1)),
+            x -> (c = x[1]; sum(y -> y * c, x))
+        )
+            v_ad, _ = DI.value_and_gradient(f32, _AUDIT_R, X32)
+            v_ref = f32(X32)
+            @test abs(v_ad - v_ref) / abs(v_ref) < 2e-6
+        end
+
+        # Smart world-age cache: unrelated definitions keep plan valid and cache size stable
+        k_cache(x) = sum(sin.(x) .* x)
+        xc = [0.2, 0.4, 0.6, 0.8]
+        p_cache = IRDiff.prepare_gradient(k_cache, xc)
+        sz_before = IRDiff.plan_cache_size()
+        @eval _audit_unrelated_fn_1() = 1
+        @test Base.invokelatest(IRDiff.is_plan_valid, p_cache.plan)
+        g_after = Base.invokelatest(DI.gradient, k_cache, AutoIRDiff(), xc)
+        @test g_after ≈ ForwardDiff.gradient(k_cache, xc)
+        @test IRDiff.plan_cache_size() == sz_before
+    end
+
+    @testset "Static typing of shadows and of the compiler maps" begin
+        leaf = _AuditLeaf(1.0, 2)
+        nest = _AuditNest(leaf, (leaf, 3.0f0))
+        @test @inferred(IRDiff.zero_rgrad(_AuditLeaf)) isa Any
+        @test @inferred(IRDiff.zero_rgrad(_AuditNest)) isa Any
+        buf = _AuditBuffers([1.0, 2.0], leaf)
+        dbuf = @inferred IRDiff.make_shadow(buf)
+        @test dbuf.v == [0.0, 0.0] && dbuf.v !== buf.v
+        dbuf.v .= 1
+        @inferred IRDiff.zero_shadow!(dbuf)
+        @test dbuf.v == [0.0, 0.0]
+
+        # Only a struct that may hold the same array twice pays for an `IdDict`
+        @test !IRDiff._may_share(_AuditBuffers)
+        @test IRDiff._may_share(_AuditTwoBuffers)
+        shadow_bytes(x) = (IRDiff.make_shadow(x); @allocated IRDiff.make_shadow(x))
+        zeros_bytes(v) = (zero(v); @allocated zero(v))
+        @test shadow_bytes(buf) <= zeros_bytes(buf.v) + 2 * sizeof(_AuditBuffers)
+        v = [1.0, 2.0]
+        d2 = @inferred IRDiff.make_shadow(_AuditTwoBuffers(v, v))
+        @test d2.v === d2.w
+
+        # A location in an array keeps its offset, in new memory
+        ref = Core.memoryrefnew(Core.memoryrefnew([1.0, 2.0, 3.0].ref.mem), 2, false)
+        dref = @inferred IRDiff.make_shadow(ref)
+        @test Core.memoryrefoffset(dref) == 2
+        @test dref.mem !== ref.mem && all(iszero, dref.mem) && ref.mem[2] == 2.0
+
+        # A shadow used again starts from zero, also inside immutable values
+        for (f, x) in (
+            (b -> sum(abs2, b.v) + sum(b.v .* b.w),
+                _AuditTwoBuffers([1.0, 2.0], [3.0, 4.0])),
+            (b -> sum(abs2, b[].v) * b[].w[1],
+                Ref(_AuditTwoBuffers([1.0, 2.0], [3.0, 4.0]))),
+            (b -> b[][1] * b[][2], Ref((2.0, 3.0)))
+        )
+            p = IRDiff.prepare_gradient(f, x)
+            g1, g2 = (repr(IRDiff.value_and_gradient(p, f, x)[2]) for _ in 1:2)
+            @test g1 == g2
+        end
+
+        # Maps of the compiler: constants are never keys
+        S, B, A = IRDiff.SSAValue, IRDiff.BlockArgument, IRDiff.Argument
+        m = IRDiff.IRMap{Any}()
+        m[S(1)] = :ssa
+        m[B(1, Int)] = :barg
+        m[A(1)] = :arg
+        @test (m[S(1)], m[B(1, Int)], m[A(1)]) == (:ssa, :barg, :arg)
+        @test get(m, 1, nothing) === nothing
+        @test get(m, S(2), :none) === :none
+        @test_throws MethodError m[1]=2
+        c = copy(m)
+        c[S(2)] = 0
+        @test !haskey(m, S(2))
+        @test @inferred(Union{Nothing,IRDiff.IRKey}, IRDiff._ir_key(S(1))) ==
+              IRDiff._ssa_key(1)
+    end
+end
+
+# A `return` inside an `if` that other code follows: the reverse pass must not reverse that code when the function has
+# returned before it, and the forward mode must keep its derivatives (`Pkg.test` checks the bounds, which gives
+# `to_tangent` this shape: see the matrix of tests)
+@noinline _audit_next(x, i) = i > length(x) - 1 ? nothing : (x[i], i + 1)
+@noinline function _audit_early(x, y)
+    if x isa Tuple
+        if y isa Tuple
+            return y[1] * x[1]
+        end
+    end
+    s = x === nothing ? 0.0 : x[1]^2
+    return s
+end
+function _audit_early_caller(x)
+    _audit_early(
+        _audit_next(x, round(Int, x[3])), _audit_next(x, round(Int, x[4]))) + x[1]
+end
+
+@testset "Return from inside an if followed by other code" begin
+    T = Union{Nothing,Tuple{Float64,Int}}
+    _, sci, _ = IRDiff.capture_structured_ir_by_type(
+        Tuple{typeof(_audit_early),T,T}, IRDiff.IRDiffConfig())
+    @test IRDiff.IRStructurizer.validate_terminators(sci)
+    @test !IRDiff._needs_return_lift(sci)
+    # Both arguments may be `nothing`, and the result of `_audit_next` unused
+    for (x3, x4, g) in ((1.0, 2.0, [2.2, 0.3, 0.0, 0.0]), (1.0, 9.0, [1.6, 0.0, 0.0, 0.0]),
+        (9.0, 1.0, [1.0, 0.0, 0.0, 0.0]), (9.0, 9.0, [1.0, 0.0, 0.0, 0.0]))
+        X = [0.3, 1.2, x3, x4]
+        @test DI.gradient(_audit_early_caller, AutoIRDiff(), X) ≈ g
+        @test DI.gradient(_audit_early_caller, AutoIRDiffForward(), X) ≈ g
+    end
+end
+
+# A return at the end of nested `if`s, with nothing after it, is left as it is: its lifted form gave wrong hessians of
+# `A \ b` for a matrix that is not square, in reverse over forward
+@testset "Return that ends nested ifs" begin
+    tt = Tuple{typeof(IRDiff.forward_rule),typeof(\),Tuple{Matrix{Float64},Vector{Float64}},
+        Tuple{Matrix{Float64},Vector{Float64}}}
+    _, sci, _ = IRDiff.capture_structured_ir_by_type(tt, IRDiff.IRDiffConfig())
+    @test !IRDiff._needs_return_lift(sci)
+    f(x) = (y = reshape(x, 4, 2) \ [1.0, 2, 3, 4]; sum(abs2, y) + sum(sin, y))
+    x = vec(Float64[3 0.5; -0.2 3; 0.4 0.1; 0.3 -0.7])
+    H = DI.hessian(f, DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff()), x)
+    @test DI.hessian(f, DI.SecondOrder(AutoIRDiff(), AutoIRDiffForward()), x)≈H rtol=1e-8
+end
+
+# `[a b; c d]` of numbers is written as a loop: the rule of ChainRules for `hvcat` catches exceptions
+
+# A change to a callee must invalidate the parent even when its own method
+# and signature did not change.
+_dependency_child(x::Real) = x * x
+_dependency_parent(v) = _dependency_child(v[1]) + v[2]
+
+@testset "Inference dependencies and generated adjoints" begin
+    x = [2.0, 3.0]
+    p = IRDiff.prepare_gradient(_dependency_parent, x)
+    @test IRDiff.gradient(p, _dependency_parent, x) == [4.0, 1.0]
+    @test IRDiff.is_plan_valid(p.plan)
+    @eval _dependency_child(x::Float64) = x * x * x
+    @test !Base.invokelatest(IRDiff.is_plan_valid, p.plan)
+    @test Base.invokelatest(IRDiff.gradient, _dependency_parent, x) == [12.0, 1.0]
+
+    for (T, k, expected) in ((Tuple{Float64,Float64}, 2, (0.0, 3.0)),
+        (NamedTuple{(:a, :b),Tuple{Float64,Float64}}, :b, (a = 0.0, b = 3.0)))
+        v = IRDiff.accum_field_tangent(nothing, Val(k), 3.0, T)
+        @test v === expected
+        @test IRDiff.accum_field_tangent(v, Val(k), 0.0, T) === expected
+    end
+    loss(v) = sum(sin.(v) .* v .+ v)
+    @test IRDiff.gradient(loss, x) ≈ sin.(x) .+ x .* cos.(x) .+ 1
+end
+
+# The strict check of the generated code (`IRDIFF_STRICT`): nothing for a stable plan, the dynamic calls of an unstable
+# one, and an error in `error` mode
+_audit_stable(x) = sum(abs2, sin.(x) .* x)
+_audit_unstable(x) = (r = Ref{Any}(x[1]); r[] * x[2])
+
+@testset "Strict check of the generated code" begin
+    x = [0.3, 1.2, 0.7]
+    p = IRDiff.prepare_gradient(_audit_stable, x)
+    @test isempty(IRDiff.strict_report(p.plan.fwds_mc.oc))
+    @test isempty(IRDiff.strict_report(p.plan.rev_mc.oc))
+    q = IRDiff.prepare_gradient(_audit_unstable, x)
+    @test any(startswith("dynamic call"), IRDiff.strict_report(q.plan.rev_mc.oc))
+    read_any = Base.Experimental.@opaque (x::Vector{Any}) -> x[1]
+    @test any(startswith("Any value"), IRDiff.strict_report(read_any))
+    mktempdir() do dir
+        path = joinpath(dir, "strict.tsv")
+        withenv("IRDIFF_STRICT" => "report", "IRDIFF_STRICT_REPORT" => path) do
+            IRDiff.check_strict(read_any, "read", Tuple{Vector{Any}})
+            @test occursin("read\tTuple{Vector{Any}}\tAny value", read(path, String))
+        end
+    end
+    withenv("IRDIFF_STRICT" => "error") do
+        @test_throws "is not static" IRDiff.check_strict(
+            q.plan.rev_mc.oc, "reverse plan", Tuple{
+                typeof(_audit_unstable),Vector{Float64}})
+    end
+    withenv("IRDIFF_STRICT" => nothing) do
+        @test IRDiff.check_strict(q.plan.rev_mc.oc, "reverse plan", Any) === nothing
+    end
+    # Batched forward mode, with a value of type `Union{Float64, Int64}`: the tangents of its directions have the
+    # same concrete type
+    mixed(x) = (t = (x[1], 2, 3, x[2]);
+    s = 0.0;
+    for i in 1:4
+        s += t[i] * i
+    end;
+    s)
+    r = IRDiff.prepare_pushforward(mixed, [0.3, 0.7]; width = 2)
+    @test isempty(filter(!startswith("Any value"), IRDiff.strict_report(r.plan.closure.oc)))
+    @test DI.gradient(mixed, AutoIRDiffForward(chunksize = 2), [0.3, 0.7]) ≈ [1.0, 4.0]
+    @test_throws "different types" IRDiff.TangentBatch((1.0, 2))
+    # Second order: calls whose arguments have a small `Union` type use one plan for each concrete signature
+    split(f, Ts...) = (F = IRDiff.TypeRef(typeof(f));
+    ts = IRDiff.TypeList(Ts);
+    IRDiff._is_split_call(F, ts, Base.get_world_counter()) ?
+    Set(s.type for s in IRDiff._split_signatures(F, ts)) : nothing)
+    @test split(*, Union{Int,Float64}, Float64) ==
+          Set([Tuple{typeof(*),Int,Float64}, Tuple{typeof(*),Float64,Float64}])
+    @test split(sin, Real) === nothing
+    # A signature without method is an error only if it is met
+    @test split(sin, Union{Nothing,Float64}) === nothing
+    # The reverse pass for a Dict passes the union itself to _union_cotangent.
+    U = Union{Nothing,Float64}
+    sig = Val(Tuple{typeof(IRDiff._union_cotangent),Type{U},Float64})
+    @test IRDiff._split_matches((IRDiff._union_cotangent, U, 1.0), sig)
+    @test !IRDiff._split_matches((IRDiff._union_cotangent, Union{Nothing,Int}, 1.0), sig)
+
+    # A second forward pass through the mixed tuple access used by hvcat.
+    cfg = IRDiff._with_width(IRDiff.IRDiffConfig(AutoIRDiffForward()), 2)
+    T = Tuple{Float64,Int,Int,Float64,Float64,Int}
+    tt = Tuple{typeof(IRDiff.tangent_getfield_batch),Val{2},
+        Float64,IRDiff.TangentBatch{2,T},Int,Bool}
+    plan = IRDiff.get_or_compile_forward_plan(
+        tt, (false, false, true, true, false, false), cfg)
+    @test isempty(filter(!startswith("Any value"), IRDiff.strict_report(plan.closure.oc)))
+    FF = DI.SecondOrder(AutoIRDiffForward(), AutoIRDiffForward())
+    in_union(x) = (v = Union{Float64,Int}[x[1], 2, x[2]]; sum(y * x[1] for y in v))
+    @test DI.hessian(in_union, FF, [0.3, 0.7]) ≈ [2.0 1.0; 1.0 0.0]
+end
+
+end # module
