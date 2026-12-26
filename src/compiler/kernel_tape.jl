@@ -661,10 +661,10 @@ function _acquire_tape(passes::_KernelPasses, allocate::F, items::Int, capacitie
     pool = _tape_pool()
     bucket = get(pool, key, nothing)
     if bucket !== nothing && !isempty(bucket)
-        stacks, counts_buf, dstacks = pop!(bucket)
-        counts_buf === nothing || fill!(counts_buf, 0)
-        dstacks === nothing || _reset_dstacks!(tangents.config, dstacks)
-        return stacks, counts_buf, dstacks, key
+        pooled_stacks, pooled_counts, pooled_dstacks = pop!(bucket)
+        pooled_counts === nothing || fill!(pooled_counts, 0)
+        pooled_dstacks === nothing || _reset_dstacks!(tangents.config, pooled_dstacks)
+        return pooled_stacks, pooled_counts, pooled_dstacks, key
     end
     stacks, counts_buf = kernel_tape(
         allocate, _tape_of(passes), items, capacities, passes.fixed_caps; check_overflow)
@@ -756,58 +756,64 @@ function _zero_memory!(arrays::Tuple)
     return nothing
 end
 
+function _copied_written(copies::_ArrayCopies, xs::Tuple, writes::Vector{Int}, context::Int)
+    return ntuple(
+        k -> (k + 1 + context in writes) ? Adapt.adapt(copies, xs[k]) : xs[k], length(xs))
+end
+
+function _save_written(c::KernelCall, config::ReverseConfig, writes::Vector{Int},
+        context::Int, user_range, all_written::Bool)
+    copies = _ArrayCopies()
+    1 in writes && (all_written || must_restore(config, 2)) && Adapt.adapt(copies, c.f)
+    for k in user_range
+        (k + 1 + context in writes) && (all_written || must_restore(config, k + 2)) ||
+            continue
+        Adapt.adapt(copies, c.xs[k])
+        c.tangents === nothing || Adapt.adapt(copies, c.tangents.xs[k])
+    end
+    return copies
+end
+
+function _filter_restore(backup::_ArrayCopies, c::KernelCall, config::ReverseConfig,
+        writes::Vector{Int}, context::Int, user_range)
+    must_restore(config) || return nothing
+    # Reuse already-copied buffers for the subset of arguments that `replay_kernel` must restore.
+    needed = _ArrayCopies()
+    roots = _Roots(Any[])
+    1 in writes && must_restore(config, 2) && Adapt.adapt(roots, c.f)
+    for k in user_range
+        (k + 1 + context in writes) && must_restore(config, k + 2) || continue
+        Adapt.adapt(roots, c.xs[k])
+        c.tangents === nothing || Adapt.adapt(roots, c.tangents.xs[k])
+    end
+    for a in roots.found
+        if haskey(backup.copies, a)
+            needed.copies[a] = backup.copies[a]
+        end
+    end
+    return needed
+end
+
 function record_kernel(c::KernelCall, config::ReverseConfig, passes::_KernelPasses,
         items::Int, context::Int = 0)
     (; xs, allocate) = c
-    is_written(k) = k + 1 + context in passes.writes
     has_memory = c.f isa KernelWithMemory
     user_range = has_memory ? (1:(length(xs) - 1)) : eachindex(xs)
-    function copied(copies, xs)
-        ntuple(
-            k -> is_written(k) ? Adapt.adapt(copies, xs[k]) : xs[k], length(xs))
-    end
-    function save_written(all_written::Bool)
-        copies = _ArrayCopies()
-        1 in passes.writes && (all_written || must_restore(config, 2)) &&
-            Adapt.adapt(copies, c.f)
-        for k in user_range
-            is_written(k) && (all_written || must_restore(config, k + 2)) || continue
-            Adapt.adapt(copies, xs[k])
-            c.tangents === nothing || Adapt.adapt(copies, c.tangents.xs[k])
-        end
-        return copies
-    end
-    function filter_restore(backup::_ArrayCopies)
-        must_restore(config) || return nothing
-        # Reuse already-copied buffers for the subset of arguments that `replay_kernel` must restore.
-        needed = _ArrayCopies()
-        roots = _Roots(Any[])
-        1 in passes.writes && must_restore(config, 2) && Adapt.adapt(roots, c.f)
-        for k in user_range
-            is_written(k) && must_restore(config, k + 2) || continue
-            Adapt.adapt(roots, xs[k])
-            c.tangents === nothing || Adapt.adapt(roots, c.tangents.xs[k])
-        end
-        for a in roots.found
-            if haskey(backup.copies, a)
-                needed.copies[a] = backup.copies[a]
-            end
-        end
-        return needed
-    end
 
     # Fast path for kernels with loops: try the last observed capacities speculatively in one pass.
     # Written arrays are backed up first so an overflow rolls back cleanly to the exact counting pass.
     if passes.capacities === nothing
         hint = @atomic passes.hint.value
         if hint !== nothing
-            backup = save_written(true)
+            backup = _save_written(c, config, passes.writes, context, user_range, true)
             stacks, counts_buf, dstacks, pool_key = _acquire_tape(
                 passes, allocate, items, hint, true, c.tangents)
             _run_pass(c, KernelForwardPass(passes.forward, c.f), stacks, xs, dstacks)
             if !_overflowed(counts_buf)
+                written = _filter_restore(
+                    backup, c, config, passes.writes, context, user_range)
                 return KernelRecord(
-                    c, passes, stacks, filter_restore(backup), dstacks, counts_buf, pool_key)
+                    c, passes, stacks, written, dstacks, counts_buf, pool_key)
             end
             # Speculative capacities were too small: restore all mutated state and fall back to counting.
             _copy_back!(backup)
@@ -829,11 +835,12 @@ function record_kernel(c::KernelCall, config::ReverseConfig, passes::_KernelPass
         counting, counting_buf = kernel_tape(
             allocate, _tape_of(passes), items, nothing, passes.fixed_caps)
         c.launch(KernelForwardPass(passes.forward, g),
-            (counting, copied(copies, xs), c.df, c.dxs))
+            (counting, _copied_written(copies, xs, passes.writes, context), c.df, c.dxs))
         capacities = tape_counts(counting, counting_buf, items)
         @atomic passes.hint.value = capacities
     end
-    written = must_restore(config) ? save_written(false) : nothing
+    written = must_restore(config) ?
+              _save_written(c, config, passes.writes, context, user_range, false) : nothing
     check_overflow = passes.capacities === nothing
     stacks, counts_buf, dstacks, pool_key = _acquire_tape(
         passes, allocate, items, capacities, check_overflow, c.tangents)
