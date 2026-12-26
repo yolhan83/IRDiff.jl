@@ -11,7 +11,7 @@ const GROUPS = [
     ["containers.jl"],
     ["matrix.jl", "closure_stability.jl", "static_prep.jl", "threads.jl"],
     ["structured.jl", "sparse.jl", "reverse.jl"],
-    ["second_order.jl", "forward.jl"],
+    ["second_order.jl", "forward.jl", "world_age.jl"],
     ["forward_batch.jl", "dict_bigfloat.jl", "base_functions.jl"],
     ["overwritten_constants.jl", "audit_regressions.jl", "contracts.jl",
         "find_rules.jl", "recomputed_values.jl", "number_types.jl"],

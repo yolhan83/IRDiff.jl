@@ -24,9 +24,11 @@ function prepare_ad(
     return _STATIC_PREPARATION[] ? static_prep(prep) : prep
 end
 
-# Only the plan can become a constant during inference. The workspace belongs to this call.
+# A nested lookup that survives inference runs in the caller's world. Its tape
+# and closures were compiled together and must agree even after redefinition.
 @noinline _reverse_plan(@nospecialize(f), @nospecialize(tt), acts::Tuple,
-config::IRDiffConfig) = get_or_compile_plan(f, tt, acts, config)
+config::IRDiffConfig) = get_or_compile_plan(
+    f, tt, acts, config; world = Base.tls_world_age())
 
 # DI converts the completed preparation recursively for static execution. The inner
 # plan must stay visible to inference while differentiating a call without a prep.

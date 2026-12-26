@@ -54,10 +54,11 @@ for f in (zero_tangent, zero_component, _zero_shared, _is_fwd_inactive, zero_tan
     @eval EnzymeRules.inactive(::typeof($f), args...) = nothing
 end
 
+# As in _reverse_plan, honour the world of the calling closure.
 @noinline _forward_plan(@nospecialize(tt), @nospecialize(mask::Tuple), config::IRDiffConfig) = get_or_compile_forward_plan(
-    tt, mask, config)
+    tt, mask, config; world = Base.tls_world_age())
 @noinline _entry_forward_plan(@nospecialize(tt), @nospecialize(mask::Tuple), config::IRDiffConfig) = _checked_forward_plan(
-    tt, mask, config)
+    tt, mask, config; world = Base.tls_world_age())
 
 # Julia 1.14 also passes the world of the inference
 @static if hasmethod(CC.update_valid_age!, Tuple{CC.AbsIntState,UInt,CC.WorldRange})
@@ -71,17 +72,38 @@ else
             sv, CC.WorldRange(world, world))
     end
 end
+# Inference may reuse a caller without entering _known_call again. A folded
+# plan depends on dispatch and on the bodies of its callees, even if its type
+# stays unchanged. Record those edges in Julia as well as in our plan cache.
+struct _PlanDependencies <: CC.CallInfo
+    cis::Vector{Core.CodeInstance}
+end
+function CC.add_edges_impl(edges::Vector{Any}, info::_PlanDependencies)
+    for ci in info.cis
+        CC.add_one_edge!(edges, ci)
+    end
+    return nothing
+end
+
+function _known_plan(@nospecialize(plan), cis::Vector{Core.CodeInstance},
+        sv::CC.AbsIntState, world::UInt)
+    _propagate_cis!(cis)
+    _update_valid_age!(sv, world)
+    info = CC.MethodResultPure(_PlanDependencies(cis))
+    return CC.Future(CC.CallMeta(CC.Const(plan), Union{}, CC.EFFECTS_TOTAL, info))
+end
+
 # What IRDiff infers itself, `nothing` for the other calls
 function _known_call(interp::IRDiffInterpreter, @nospecialize(f), arginfo::CC.ArgInfo,
         sv::CC.AbsIntState)
     if f === _reverse_plan && length(arginfo.argtypes) == 5
         fn, tt, acts, config = map(_constant_value, arginfo.argtypes[2:end])
         if fn !== nothing && tt !== nothing && acts !== nothing && config !== nothing
-            plan = get_or_compile_plan(something(fn), something(tt)::Type{<:Tuple},
+            cis = Core.CodeInstance[]
+            plan = @_collect_cis cis get_or_compile_plan(
+                something(fn), something(tt)::Type{<:Tuple},
                 something(acts)::Tuple, something(config)::IRDiffConfig; world = interp.world)
-            _update_valid_age!(sv, interp.world)
-            return CC.Future(CC.CallMeta(
-                CC.Const(plan), Union{}, CC.EFFECTS_TOTAL, CC.MethodResultPure()))
+            return _known_plan(plan, cis, sv, interp.world)
         end
     end
     if (f === _forward_plan || f === _entry_forward_plan) && length(arginfo.argtypes) == 4
@@ -90,13 +112,11 @@ function _known_call(interp::IRDiffInterpreter, @nospecialize(f), arginfo::CC.Ar
         if tt !== nothing && mask !== nothing && config !== nothing
             compile = f === _forward_plan ? get_or_compile_forward_plan :
                       _checked_forward_plan
-            plan = compile(
+            cis = Core.CodeInstance[]
+            plan = @_collect_cis cis compile(
                 something(tt)::Type{<:Tuple}, something(mask)::_Mask,
                 something(config)::IRDiffConfig; world = interp.world)
-            # The plan is only valid in this world
-            _update_valid_age!(sv, interp.world)
-            return CC.Future(CC.CallMeta(
-                CC.Const(plan), Union{}, CC.EFFECTS_TOTAL, CC.MethodResultPure()))
+            return _known_plan(plan, cis, sv, interp.world)
         end
     end
     if f === Core._apply_iterate && interp.config.nonempty_splats &&

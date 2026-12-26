@@ -30,6 +30,10 @@ DI.derivative(t -> sin(t)^2, AutoIRDiffForward(), 0.5)
 Compiling the derivative and allocating its memory is done once, by the preparation. It can be reused for any input of
 the same type and size, but not by several tasks at once (see [Multithreading](@ref)).
 
+A preparation keeps the code compiled when you created it. After redefining the function, a callee or a
+differentiation rule, prepare again to use the new definition. Calls without an explicit preparation look up
+a plan in the caller's world, including when one derivative calls another.
+
 !!! warning "Use the same size for the preparation and the execution"
     We strongly recommend to prepare with an input of the size that you will run. With another size, the gradient is
     still correct, but **the buffers are built again**, which allocates and costs time: **at every call** in forward

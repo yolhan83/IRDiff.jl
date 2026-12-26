@@ -92,6 +92,14 @@ end
     rule_world <= entry.world <= world || return false
     for ci in entry.cis
         (ci.min_world <= world <= ci.max_world) || return false
+        # A CodeInstance can remain callable by invoke after ordinary dispatch
+        # has switched to a replacement or a more specific method.
+        world == entry.world && continue
+        ci.owner isa IRDiffCacheOwner || continue
+        mi = CC.get_ci_mi(ci)::MethodInstance
+        mi.def isa Method || continue
+        mi.def.is_for_opaque_closure && continue
+        _only_method(TypeRef(mi.specTypes), mi.def, world) || return false
     end
     return true
 end

@@ -43,12 +43,16 @@ IRDiff aims at a right derivative or an error. This page lists what throws, then
 | Recursive functions | error | yes | a loop, or a rule |
 | `Base.invokelatest`, `eval` | error | error | call the function itself |
 | `setprecision(f, n)` whose result has a type that is not inferred | error | error | a result of a single type |
-| `deepcopy` of an immutable object that holds numbers | error | yes | `copy` of its arrays |
-| Array or `Dict` whose values hold both numbers and arrays (a struct with a `Float64` and a `Vector{Float64}`) | error | yes | one array for the numbers, another one for the arrays |
+| `deepcopy` of an immutable struct | works when Julia eliminates the copy, as for two `Float64` fields. Can fail when a field is an array | yes | construct a new value and copy its arrays explicitly |
+| Array of structs with both a `Float64` and a `Vector{Float64}` field | yes for construction, indexing and reductions such as `sum(t -> t.a * sum(t.w), v)` | yes | |
+| `Dict` with the same mixed struct as its value type | can fail when reading or storing values | yes | separate the scalar and array fields into two dictionaries |
 | Array of structs with a field of abstract type, built by a comprehension | error | yes | a concrete type of field |
 | `A \ b` where `A` has more rows than columns, or fewer, and not a full rank | error | error | a full rank |
-| Local `Core.OpaqueClosure` (`@opaque`) capturing an active value | error | error | a regular closure |
+| Local `Core.OpaqueClosure` (`@opaque`) capturing an active value | error if the closure creation remains in the IR | same | a regular closure |
 | `Threads.@threads` or OhMyThreads with reverse over forward or reverse over reverse | error | | `AutoIRDiff()` (`SecondOrder(AutoIRDiffForward(), AutoIRDiff())`) |
+
+Julia can inline a direct call to a local `@opaque` and eliminate the closure before IRDiff sees it.
+Passing the same closure through an `@noinline` helper can therefore turn a working example into an error in both modes.
 
 `Dict`s and `IdDict`s of active values, `BigFloat` with all its digits, `setprecision(f, n)`, `deepcopy`, lists and trees, `@goto`, comprehensions, generators, `while`, keyword arguments, `sort`, `Core.OpaqueClosure` (constant or passed as an argument), reverse mode inside reverse mode (see [Combinations](@ref)),
 arrays and dictionaries of structs or of arrays, vectors whose length changes (`push!`, `pop!`, `append!`, `insert!`, `filter!`...), complex numbers, and
