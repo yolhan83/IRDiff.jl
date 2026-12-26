@@ -80,6 +80,12 @@ function _forward_expr!(
         _forward_call!(b, e, idx, stmt, typ, block)
     elseif stmt.head === :new || stmt.head === :splatnew
         _forward_new!(b, e, idx, stmt, typ, block)
+    elseif stmt.head === :new_opaque_closure
+        for a in _operands(stmt.args[6:end])
+            _is_nothing(_tangent(e, a)) || _emit_unsupported!(b, block,
+                "an `OpaqueClosure` created inside the function that captures an active value")
+        end
+        e.vals[ssa] = Operand(_emit!(b, block, _remap_expr(e, stmt), typ))
     elseif stmt.head === :foreigncall
         _forward_foreigncall!(b, e, idx, stmt, typ, block)
     elseif stmt.head === :gc_preserve_begin

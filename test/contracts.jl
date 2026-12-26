@@ -884,3 +884,385 @@ _tuple_arrays(p) = (v = zeros(2); _own_arrays!((v, p)); 3v[1])
         @test gradient(f, [2.0, 3.0]) == [3.0, 2.0]
     end
 end
+
+#=============================================================================
+ OpaqueClosure, stored-and-returned objects, forward globals & read-only arrays
+=============================================================================#
+const _CT_OC_VARARG_RET = Base.Experimental.@opaque (xs...) -> sum(abs2, xs)::Float64
+const _CT_OC_SINE = Base.Experimental.@opaque (a::Float64,) -> sin(exp(a))
+const _CT_OC_NORM = Base.Experimental.@opaque (v::Vector{Float64},) -> sum(abs2, v)
+const _CT_OC_SQ = Base.Experimental.@opaque (a::Float64,) -> a^2
+const _CT_OC_CUBE = Base.Experimental.@opaque (a::Float64,) -> a^3
+const _CT_OC_MUT = Base.Experimental.@opaque (v::Vector{Float64}, a::Float64) -> (
+    v[1] += a^2; v[2] *= a; nothing)
+const _CT_OC_VIEW = Base.Experimental.@opaque (v::Vector{Float64},) -> view(v, 1:2)
+const _CT_OC_UNTYPED = Base.Experimental.@opaque a -> a^2 + sin(a)
+const _CT_OC_UNTYPED_RET = Base.Experimental.@opaque (a::Any,) -> (a^2 + sin(a))::Float64
+const _CT_OC_VARARG = Base.Experimental.@opaque (xs...) -> sum(abs2, xs)
+const _CT_OC_ZERO = Base.Experimental.@opaque () -> 3.0
+function _ct_boxed_helper(a::Float64)
+    s = 0.0
+    f = () -> (s += a^2)
+    f()
+    f()
+    return s
+end
+const _CT_OC_BOX = Base.Experimental.@opaque (a::Float64,) -> _ct_boxed_helper(a)
+const _CT_OC_BOX_RET = Base.Experimental.@opaque (a::Float64,) -> _ct_boxed_helper(a)::Float64
+const _CT_CAP_V = [2.0]
+const _CT_OC_CAP_MUT = Base.Experimental.@opaque (a::Float64,) -> a^2 * _CT_CAP_V[1]
+
+struct _CtOCHolder{O}
+    oc::O
+end
+struct _CtMixS
+    v::Vector{Float64}
+    s::Float64
+end
+struct _CtTagS
+    s::Float64
+    tag::Symbol
+end
+const _CT_OC_MIX = Base.Experimental.@opaque (m::_CtMixS,) -> sum(abs2, m.v) + m.s^3
+const _CT_OC_TAG = Base.Experimental.@opaque (t::_CtTagS,) -> t.s^2
+
+const _CT_G_REF = Ref(0.0)
+const _CT_OC_GWRITE = Base.Experimental.@opaque (a::Float64,) -> (_CT_G_REF[] = a^2; true)
+
+const _CT_G_FWD = Ref(0.0)
+@noinline _ct_ecrit_g(a) = (_CT_G_FWD[] = a^2; true)
+struct _CtFnBox{Fn}
+    f::Fn
+end
+@noinline _ct_run_box(b, a) = (b.f(a); nothing)
+
+_ct_wa_helper(a) = 2.0 * a^2
+const _CT_OC_WA_OLD = Base.Experimental.@opaque (a::Float64,) -> _ct_wa_helper(a)
+_ct_wa_helper(a) = 10.0 * a^2
+const _CT_OC_WA_NEW = Base.Experimental.@opaque (a::Float64,) -> _ct_wa_helper(a)
+
+@noinline _ct_inval_fn(a::Float64) = a^2
+const _CT_OC_INVAL = Base.Experimental.@opaque (a::Float64,) -> _ct_inval_fn(a)
+
+@noinline _ct_ajoute!(l) = (b = zeros(2); push!(l, b); b)
+@noinline _ct_ajoute_dict!(d, k) = get!(() -> zeros(2), d, k)
+@noinline _ct_ajoute_ref!(r) = (b = zeros(2); r[] = b; b)
+mutable struct _CtBoxVec
+    v::Vector{Float64}
+end
+@noinline _ct_ajoute_field!(box) = (b = zeros(2); box.v = b; b)
+@noinline _ct_ajoute_deux!(l1, l2) = (b = zeros(2); push!(l1, b); push!(l2, b); b)
+@noinline _ct_store_ref!(r, b) = (r[] = b; nothing)
+@noinline _ct_ajoute_indirect!(r) = (b = zeros(2); _ct_store_ref!(r, b); b)
+
+@noinline _ct_my_push!(l, v) = (push!(l, v); nothing)
+mutable struct _CtBag
+    data::Vector{Vector{Float64}}
+end
+@noinline _ct_bag_push!(bag::_CtBag, v) = (push!(bag.data, v); nothing)
+struct _CtHolder
+    v::Vector{Float64}
+end
+const _CT_HOLDER = _CtHolder([1.0, 2.0])
+@noinline _ct_store_bag!(b, v) = (push!(b, v); nothing)
+
+struct _CtReadOnlyMat{T} <: AbstractMatrix{T}
+    m::Matrix{T}
+end
+Base.size(a::_CtReadOnlyMat) = size(a.m)
+Base.getindex(a::_CtReadOnlyMat, i::Int, j::Int) = a.m[i, j] * (i + j)
+
+@testset "OpaqueClosure, stored-and-returned objects & forward globals" begin
+    x0 = [3.0, 2.0]
+    R_nw = AutoIRDiff(chainrules_warn = false, boxes_warn = false)
+    F_nw = AutoIRDiffForward(chainrules_warn = false, boxes_warn = false)
+
+    @testset "OpaqueClosure" begin
+        f_pair(x, oc) = oc(x[1], x[2])
+        f_one(x, oc) = oc(x[1])
+        for b in (R_nw, F_nw)
+            @test DI.derivative(_CT_OC_SQ, b, 3.0) ≈ 6.0
+            @test DI.gradient(_CT_OC_NORM, b, x0) ≈ 2x0
+            @test_throws ArgumentError DI.gradient(f_pair, b, x0, DI.Constant(_CT_OC_SQ))
+            @test_throws ArgumentError DI.gradient(
+                f_one, b, Float32.(x0), DI.Constant(_CT_OC_SQ))
+        end
+        for b in (R_nw, F_nw)
+            @test DI.gradient(x -> _CT_OC_SQ(x[1]) * x[2], b, x0) ≈ [12.0, 9.0]
+            @test DI.gradient(x -> (v = copy(x); _CT_OC_MUT(v, x[1]); sum(v)), b, x0) ≈ [9.0, 3.0]
+            @test DI.gradient(x -> sum(abs2, _CT_OC_VIEW(x)), b, [3.0, 2.0, 5.0]) ≈ [6.0, 4.0, 0.0]
+            @test DI.gradient(x -> _CT_OC_UNTYPED_RET(x[1]) * x[2], b, x0) ≈
+                  [(6.0 + cos(3.0)) * 2.0, 9.0 + sin(3.0)]
+            @test DI.gradient(x -> _CT_OC_VARARG(x[1], x[2]), b, x0) ≈ [6.0, 4.0]
+            @test DI.gradient(x -> _CT_OC_ZERO() * x[1] + x[2], b, x0) ≈ [3.0, 1.0]
+            @test DI.gradient(x -> _CT_OC_BOX_RET(x[1]) * x[2], b, x0) ≈ [24.0, 18.0]
+        end
+        # Uninferred Any-returning opaques: refused in reverse, accepted in forward
+        @test_throws ArgumentError DI.gradient(x -> _CT_OC_UNTYPED(x[1]) * x[2], R_nw, x0)
+        @test DI.gradient(x -> _CT_OC_UNTYPED(x[1]) * x[2], F_nw, x0) ≈
+              [(6.0 + cos(3.0)) * 2.0, 9.0 + sin(3.0)]
+        @test_throws ArgumentError DI.gradient(x -> _CT_OC_BOX(x[1]) * x[2], R_nw, x0)
+        @test DI.gradient(x -> _CT_OC_BOX(x[1]) * x[2], F_nw, x0) ≈ [24.0, 18.0]
+
+        # World-age preservation
+        f_arg(x, oc) = oc(x[1]) * x[2]
+        for b in (R_nw, F_nw)
+            @test DI.gradient(x -> _CT_OC_WA_OLD(x[1]) * x[2], b, x0) ≈ [24.0, 18.0]
+            @test DI.gradient(x -> _CT_OC_WA_NEW(x[1]) * x[2], b, x0) ≈ [120.0, 90.0]
+            p = DI.prepare_gradient(f_arg, b, x0, DI.Constant(_CT_OC_WA_OLD))
+            @test DI.gradient(f_arg, p, b, x0, DI.Constant(_CT_OC_WA_OLD)) ≈ [24.0, 18.0]
+            @test DI.gradient(f_arg, p, b, x0, DI.Constant(_CT_OC_WA_NEW)) ≈ [120.0, 90.0]
+            @test DI.gradient(f_arg, p, b, x0, DI.Constant(_CT_OC_WA_OLD)) ≈ [24.0, 18.0]
+        end
+
+        # Dynamic arg, branch, vector of opaques, struct field
+        f_branch(x, o1, o2) = (x[1] > 0 ? o1 : o2)(x[1]) * x[2]
+        f_vec(x, ocs) = ocs[1](x[1]) * x[2] + ocs[2](x[2])
+        f_struct(x, h) = h.oc(x[1]) * x[2]
+        for b in (R_nw, F_nw)
+            @test DI.gradient(f_arg, b, x0, DI.Constant(_CT_OC_SQ)) ≈ [12.0, 9.0]
+            @test DI.gradient(f_arg, b, x0, DI.Constant(_CT_OC_CUBE)) ≈ [54.0, 27.0]
+            @test DI.gradient(
+                f_branch, b, [3.0, 2.0], DI.Constant(_CT_OC_SQ), DI.Constant(_CT_OC_CUBE)) ≈
+                  [12.0, 9.0]
+            @test DI.gradient(
+                f_branch, b, [-3.0, 2.0], DI.Constant(_CT_OC_SQ), DI.Constant(_CT_OC_CUBE)) ≈
+                  [54.0, -27.0]
+            @test DI.gradient(f_vec, b, x0, DI.Constant([_CT_OC_SQ, _CT_OC_CUBE])) ≈
+                  [12.0, 21.0]
+            @test DI.gradient(f_struct, b, x0, DI.Constant(_CtOCHolder(_CT_OC_SQ))) ≈
+                  [12.0, 9.0]
+        end
+
+        # Same (source, world) with different capture types & values on reused prep
+        make_cap(c) = Base.Experimental.@opaque (a::Float64,) -> a^2 * c
+        oc_int, oc_flt, oc_flt2 = make_cap(2), make_cap(2.5), make_cap(5.0)
+        for b in (R_nw, F_nw)
+            p = DI.prepare_gradient(f_arg, b, x0, DI.Constant(oc_int))
+            @test DI.gradient(f_arg, p, b, x0, DI.Constant(oc_int)) ≈ [24.0, 18.0]
+            @test DI.gradient(f_arg, p, b, x0, DI.Constant(oc_flt)) ≈ [30.0, 22.5]
+            @test DI.gradient(f_arg, p, b, x0, DI.Constant(oc_flt2)) ≈ [60.0, 45.0]
+            @test DI.gradient(f_arg, p, b, x0, DI.Constant(oc_int)) ≈ [24.0, 18.0]
+        end
+
+        # Captured mutable vector modified between calls on same prep
+        f_cap_mut(x) = _CT_OC_CAP_MUT(x[1]) * x[2]
+        for b in (R_nw, F_nw)
+            p = DI.prepare_gradient(f_cap_mut, b, x0)
+            _CT_CAP_V[1] = 2.0
+            @test DI.gradient(f_cap_mut, p, b, x0) ≈ [24.0, 18.0]
+            _CT_CAP_V[1] = 7.0
+            @test DI.gradient(f_cap_mut, p, b, x0) ≈ [84.0, 63.0]
+        end
+
+        # ACT_MIXED & inactive-field structs through dynamic opaque
+        f_mix(x, oc) = oc(_CtMixS([x[1]], x[2]))
+        f_tag(x, oc) = oc(_CtTagS(x[1], :ok)) * x[2]
+        for b in (R_nw, F_nw)
+            @test DI.gradient(f_mix, b, x0, DI.Constant(_CT_OC_MIX)) ≈ [6.0, 12.0]
+            @test DI.gradient(f_tag, b, x0, DI.Constant(_CT_OC_TAG)) ≈ [12.0, 9.0]
+        end
+
+        # Global write inside const & arg opaque refused in reverse, forward & batch
+        f_gw_const(x) = (_CT_OC_GWRITE(x[1]); _CT_G_REF[] + x[2])
+        f_gw_arg(x, oc) = (oc(x[1]); _CT_G_REF[] + x[2])
+        for b in (R_nw, F_nw, AutoIRDiffForward(; chunksize = 2))
+            @test_throws ArgumentError DI.gradient(f_gw_const, b, x0)
+            @test_throws ArgumentError DI.gradient(f_gw_arg, b, x0, DI.Constant(_CT_OC_GWRITE))
+        end
+
+        # Local new_opaque_closure: active capture refused, constant capture allowed
+        @noinline call_oc(oc, a) = oc(a)
+        function f_local_act(x)
+            c = x[2]
+            oc = Base.Experimental.@opaque (a::Float64,) -> a^2 * c
+            return call_oc(oc, x[1])
+        end
+        function f_local_const(x)
+            c = 5.0
+            oc = Base.Experimental.@opaque (a::Float64,) -> a^2 * c
+            return (call_oc(oc, x[1])::Float64) * x[2]
+        end
+        for b in (R_nw, F_nw)
+            @test_throws ArgumentError DI.gradient(f_local_act, b, x0)
+            @test DI.gradient(f_local_const, b, x0) ≈ [60.0, 45.0]
+        end
+
+        # clear_plan_cache! resets opaque registry cleanly
+        IRDiff.clear_plan_cache!()
+        for b in (R_nw, F_nw)
+            @test DI.gradient(x -> _CT_OC_SQ(x[1]) * x[2], b, x0) ≈ [12.0, 9.0]
+            @test DI.gradient(f_arg, b, x0, DI.Constant(_CT_OC_SQ)) ≈ [12.0, 9.0]
+        end
+
+        # Second order (FF, FR, RF, RR) on dynamic arg opaque (scalar & mutating)
+        f_mut_arg(x, oc) = (v = copy(x); oc(v, x[1]); sum(v))
+        for (b1, b2) in ((F_nw, F_nw), (F_nw, R_nw), (R_nw, F_nw), (R_nw, R_nw))
+            # A discarded primal still leaves a live tape, including non-linear intermediates.
+            for (fn, oc, expected) in (
+                    (f_pair, _CT_OC_VARARG_RET, [2.0, 2.0]),
+                    (f_one, _CT_OC_SINE, [exp(3.0) * cos(exp(3.0)) -
+                        exp(6.0) * sin(exp(3.0)), 0.0]),
+                    (f_one, _CT_OC_UNTYPED_RET, [2.0 - sin(3.0), 0.0]))
+                p = DI.prepare_gradient(fn, b1, x0, DI.Constant(oc))
+                g = x -> sum(DI.gradient(fn, p, b1, x, DI.Constant(oc)))
+                @test DI.gradient(g, b2, x0) ≈ expected
+            end
+            p1 = DI.prepare_gradient(f_arg, b1, x0, DI.Constant(_CT_OC_SQ))
+            g1 = x -> sum(DI.gradient(f_arg, p1, b1, x, DI.Constant(_CT_OC_SQ)))
+            @test DI.gradient(g1, b2, x0) ≈ [10.0, 6.0]
+
+            pm1 = DI.prepare_gradient(f_mut_arg, b1, x0, DI.Constant(_CT_OC_MUT))
+            gm1 = x -> sum(DI.gradient(f_mut_arg, pm1, b1, x, DI.Constant(_CT_OC_MUT)))
+            @test DI.gradient(gm1, b2, x0) ≈ [3.0, 1.0]
+        end
+
+        # Fast-cache invalidation when a custom rule is added at a newer world
+        p_inval_r = DI.prepare_gradient(f_arg, R_nw, x0, DI.Constant(_CT_OC_INVAL))
+        p_inval_f = DI.prepare_gradient(f_arg, F_nw, x0, DI.Constant(_CT_OC_INVAL))
+        @test DI.gradient(f_arg, p_inval_r, R_nw, x0, DI.Constant(_CT_OC_INVAL)) ≈ [12.0, 9.0]
+        @test DI.gradient(f_arg, p_inval_f, F_nw, x0, DI.Constant(_CT_OC_INVAL)) ≈ [12.0, 9.0]
+        @eval ChainRulesCore.rrule(::typeof(_ct_inval_fn), a::Float64) = (
+            a^2, dy -> (ChainRulesCore.NoTangent(), 100.0 * dy))
+        @eval ChainRulesCore.frule((_, da), ::typeof(_ct_inval_fn), a::Float64) = (
+            a^2, 100.0 * da)
+        @test Base.invokelatest(
+            DI.gradient, f_arg, p_inval_r, R_nw, x0, DI.Constant(_CT_OC_INVAL)) ≈ [200.0, 9.0]
+        @test Base.invokelatest(
+            DI.gradient, f_arg, p_inval_f, F_nw, x0, DI.Constant(_CT_OC_INVAL)) ≈ [200.0, 9.0]
+    end
+
+    @testset "Stored-and-returned objects & field/element constant-write separation" begin
+        function f_list(x)
+            l = Vector{Vector{Float64}}()
+            b = _ct_ajoute!(l)
+            b[1] = x[1]^2 * 5.0
+            b[2] = x[2]^3
+            return sum(l[1])
+        end
+        function f_dict(x)
+            d = Dict{Int,Vector{Float64}}()
+            b = _ct_ajoute_dict!(d, 1)
+            b[1] = x[1]^2 * 5.0
+            b[2] = x[2]^3
+            return sum(d[1])
+        end
+        function f_ref(x)
+            r = Ref(zeros(2))
+            b = _ct_ajoute_ref!(r)
+            b[1] = x[1]^2 * 5.0
+            b[2] = x[2]^3
+            return sum(r[])
+        end
+        function f_field(x)
+            box = _CtBoxVec(zeros(2))
+            b = _ct_ajoute_field!(box)
+            b[1] = x[1]^2 * 5.0
+            b[2] = x[2]^3
+            return sum(box.v)
+        end
+        function f_deux(x)
+            l1, l2 = Vector{Vector{Float64}}(), Vector{Vector{Float64}}()
+            b = _ct_ajoute_deux!(l1, l2)
+            b[1] = x[1]^2 * 5.0
+            b[2] = x[2]^3
+            return sum(l1[1]) + sum(l2[1])
+        end
+        function f_indirect(x)
+            r = Ref(zeros(2))
+            b = _ct_ajoute_indirect!(r)
+            b[1] = x[1]^2 * 5.0
+            b[2] = x[2]^3
+            return sum(r[])
+        end
+        function f_loop(x)
+            l = Vector{Vector{Float64}}()
+            for k in 1:3
+                b = _ct_ajoute!(l)
+                b[1] = k * x[1]^2
+                b[2] = k * x[2]^2
+            end
+            return sum(sum, l)
+        end
+        function f_branch_stored(x)
+            l = Vector{Vector{Float64}}()
+            b = x[1] > 0 ? _ct_ajoute!(l) : (c = zeros(2); push!(l, c); c)
+            b[1] = x[1]^2 * 5.0
+            b[2] = x[2]^3
+            return sum(l[1])
+        end
+        for b in (R_nw, F_nw)
+            @test DI.gradient(f_list, b, x0) ≈ [30.0, 12.0]
+            @test DI.gradient(f_dict, b, x0) ≈ [30.0, 12.0]
+            @test DI.gradient(f_ref, b, x0) ≈ [30.0, 12.0]
+            @test DI.gradient(f_field, b, x0) ≈ [30.0, 12.0]
+            @test DI.gradient(f_deux, b, x0) ≈ [60.0, 24.0]
+            @test DI.gradient(f_indirect, b, x0) ≈ [30.0, 12.0]
+            @test DI.gradient(f_loop, b, x0) ≈ [36.0, 24.0]
+            @test DI.gradient(f_branch_stored, b, x0) ≈ [30.0, 12.0]
+        end
+
+        # Pushing a constant vector alongside an active vector does not mutate the constant vector
+        A_const = [10.0, 20.0]
+        function f_push_const_and_act(x, A)
+            l = Vector{Vector{Float64}}()
+            _ct_my_push!(l, A)
+            _ct_my_push!(l, x)
+            return sum(l[1]) + sum(abs2, l[2])
+        end
+        function f_bag_const_and_act(x, A)
+            bag = _CtBag(Vector{Vector{Float64}}())
+            _ct_bag_push!(bag, A)
+            _ct_bag_push!(bag, x)
+            return sum(bag.data[1]) + sum(abs2, bag.data[2])
+        end
+        function f_holder_promoted(x)
+            b = Vector{Vector{Float64}}()
+            v = _CT_HOLDER.v
+            _ct_store_bag!(b, v)
+            _ct_store_bag!(b, x)
+            return sum(b[1]) + sum(abs2, b[2])
+        end
+        for b in (R_nw, F_nw)
+            @test DI.gradient(f_push_const_and_act, b, x0, DI.Constant(A_const)) ≈ [6.0, 4.0]
+            @test DI.gradient(f_bag_const_and_act, b, x0, DI.Constant(A_const)) ≈ [6.0, 4.0]
+            @test DI.gradient(f_holder_promoted, b, x0) ≈ [6.0, 4.0]
+        end
+
+        # Negative guards: writing an active element INTO a constant vector via a container MUST throw
+        @noinline _ct_write_elem!(l, v) = (l[1][1] = v; nothing)
+        function f_bad_elem(x, A)
+            l = Vector{Vector{Float64}}()
+            _ct_my_push!(l, A)
+            _ct_write_elem!(l, x[1]^2)
+            return A[1] + x[2]
+        end
+        @noinline _ct_bag_write!(bag::_CtBag, v) = (bag.data[1][1] = v; nothing)
+        function f_bad_bag(x, A)
+            bag = _CtBag(Vector{Vector{Float64}}())
+            _ct_bag_push!(bag, A)
+            _ct_bag_write!(bag, x[1]^2)
+            return A[1] + x[2]
+        end
+        for b in (R_nw, F_nw)
+            @test_throws ArgumentError DI.gradient(f_bad_elem, b, x0, DI.Constant(copy(A_const)))
+            @test_throws ArgumentError DI.gradient(f_bad_bag, b, x0, DI.Constant(copy(A_const)))
+        end
+    end
+
+    @testset "Globals in forward mode" begin
+        f_g1(x) = (_ct_ecrit_g(x[1]); _CT_G_FWD[] + x[2])
+        f_gbox(x) = (_ct_run_box(_CtFnBox(_ct_ecrit_g), x[1]); _CT_G_FWD[] + x[2])
+        for b in (R_nw, F_nw, AutoIRDiffForward(; chunksize = 2))
+            @test_throws ArgumentError DI.gradient(f_g1, b, x0)
+            @test_throws ArgumentError DI.gradient(f_gbox, b, x0)
+        end
+    end
+
+    @testset "Read-only AbstractArray" begin
+        A_ro = [1.0 2.0; 3.0 4.0]
+        for b in (R_nw, F_nw)
+            @test DI.gradient(M -> sum(_CtReadOnlyMat(M)), b, A_ro) ≈ [2.0 3.0; 3.0 4.0]
+        end
+    end
+end

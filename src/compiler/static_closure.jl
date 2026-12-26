@@ -82,7 +82,8 @@ end
 end
 
 const _STATIC_FORBIDDEN_NAMES = (
-    :forward_call, :_call_opaque, :_forward_plan, :_entry_forward_plan,
+    :forward_call, :_call_opaque, :_run_opaque, :_plan_of_run,
+    :_forward_plan, :_entry_forward_plan, :_reverse_plan,
     :compile_ad_plan, :compile_ad_plan_by_type,
     :get_or_compile_plan, :get_or_compile_plan_by_type,
     :compile_forward_plan, :get_or_compile_forward_plan,
@@ -93,7 +94,10 @@ function _check_static_forbidden(@nospecialize(x))
         throw(ArgumentError(
             "static_prep requires all call types to be known at compile time: the differentiated code goes through `_call_opaque`, the derivative of a preparation that is not static. For second derivatives, convert the inner preparation first, or use `static_prep(prepare, args...)`."))
     end
-    if x === forward_call || x === _call_opaque || x === _forward_plan ||
+    # A dynamic reverse rule recovers its plan from the actual closure at execution.
+    # Reject the rule argument as well as direct calls to the compiler entry point.
+    if x === _run_opaque || x === _plan_of_run || x === _reverse_plan ||
+       x === forward_call || x === _forward_plan ||
        x === _entry_forward_plan ||
        x === compile_ad_plan || x === compile_ad_plan_by_type ||
        x === get_or_compile_plan || x === get_or_compile_plan_by_type ||

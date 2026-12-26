@@ -42,6 +42,9 @@ function _capture_forward(tt::TypeRef, config::IRDiffConfig, world::UInt)
     end
     mi, sci, R, config = _capture_with_boxes(
         tt.type, config, world, FuncRef(F.type), argt.type)
+    # The synthetic opaque entry already has one argument per actual value.
+    F.type <: Core.OpaqueClosure && return sci, nothing, R, config
+    _is_derivative_code(F) && return sci, nothing, R, config
     _rewrite_forward_calls!(sci, _map_types(widen_type, sci.argtypes), config)
     _hoist_invariants!(sci, config.verify_ir, false)
     return sci, mi, R, config

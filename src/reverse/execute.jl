@@ -52,7 +52,11 @@ end
 # Before the forward pass: the shadows of this run, set to zero. They are those of the preparation, unless it was made for a
 # value of another size, or that shares its memory otherwise (see `_fits`). Nothing is compiled.
 @inline function _start_shadows!(prep::ADPrep, args::Vararg{Any,N}) where {N}
-    shadows = _all_fit(prep.shadows, args) ? prep.shadows : _other_shadows!(prep, args)
+    return _start_shadows!(prep.plan, prep.shadows, args...)
+end
+@inline function _start_shadows!(
+        plan::AbstractReverseADPlan, shadows_in, args::Vararg{Any,N}) where {N}
+    shadows = _all_fit(shadows_in, args) ? shadows_in : _other_shadows!(plan, shadows_in, args)
     zero_shadow!(shadows)
     return shadows
 end
@@ -64,7 +68,11 @@ end
 _ER.inactive(::typeof(_fits), args...) = nothing
 
 @noinline function _other_shadows!(prep::ADPrep{P,S}, args::Tuple)::S where {P,S}
-    return map(_renewed_shadow, prep.shadows, args, prep.plan.activities)
+    return _other_shadows!(prep.plan, prep.shadows, args)
+end
+@noinline function _other_shadows!(
+        plan::AbstractReverseADPlan, shadows::S, args::Tuple)::S where {S}
+    return map(_renewed_shadow, shadows, args, plan.activities)
 end
 function _renewed_shadow(sh::S, x, act::ActivityKind) where {S}
     _fits(sh, x) && return sh
@@ -85,6 +93,50 @@ function _new_shadow(sh::SubArray, x::SubArray, act::ActivityKind)
     return _fits(p, parent(x)) ? view(p, parentindices(x)...) : _make_arg_shadow(x, act)
 end
 
+# A captured preparation is constant, but execute_ad! writes active values
+# into its shadows and tape. Tie the workspace to the differentiated input
+# and reuse its tangent when the caller already supplied one (e.g. HVP).
+@inline _reverse_buffer(p, x) = p
+@inline function forward_rule(::typeof(_reverse_buffer), xs::Tuple, ds::Tuple)
+    p = _reverse_buffer(xs[1], xs[2])
+    d = ds[1] === nothing ? _reverse_buffer(zero_tangent(p), xs[2]) : ds[1]
+    return (p, d)
+end
+@inline function forward_rule(
+        w::Val, ::typeof(_reverse_buffer), xs::Tuple, ds::Tuple)
+    p = _reverse_buffer(xs[1], xs[2])
+    d = ds[1] === nothing ? _reverse_buffer(zero_tangent_batch(w, p), xs[2]) : ds[1]
+    return (p, d)
+end
+
+# The same in reverse mode. Both primal and shadow stay wrapped with `_reverse_buffer` so outer passes
+# also treat them as active workspaces tied to `x`.
+@inline function augmented_rule(::ReverseConfig,
+        ::typeof(_reverse_buffer), (p, x)::Tuple, (dp, _)::Tuple)
+    sh = dp === nothing ?
+         (is_inactive_type(typeof(p)) ? nothing :
+          _reverse_buffer(make_shadow(p), x)) : dp
+    return (_reverse_buffer(p, x), sh, nothing)
+end
+@inline reverse_rule(::ReverseConfig, ::typeof(_reverse_buffer),
+    dp, _, ::Tuple, ::Tuple) = (nothing, nothing)
+
+# An explicit output cotangent may be the only active input of an outer pass.
+@inline _workspace_input(x, ::Nothing) = x
+@inline _workspace_input(x, seed) = (x, seed)
+@inline function _reverse_workspace(prep::ADPrep, x, seed)
+    input = _workspace_input(x, seed)
+    return _reverse_buffer(prep.shadows, input), _reverse_buffer(prep.tape, input)
+end
+
+# DI owns these buffers. Keep the plan constant and leave raw ADPrep calls
+# under their existing constant-write checks.
+@inline function _execute_prepared!(
+        fw, prep::ADPrep, seed, f::F, x, contexts::Vararg{Any,N}) where {F,N}
+    shadows, tape = _reverse_workspace(prep, x, seed)
+    return _execute_ad!(fw, prep.plan, shadows, tape, seed, f, x, contexts...)
+end
+
 """
     execute_ad!(prep::ADPrep, dret_in, f, args...)
 
@@ -97,12 +149,17 @@ end
 
 @inline function _execute_ad!(
         fw, prep::ADPrep, dret_in, f::F, args::Vararg{Any,N}) where {F,N}
-    reset!(prep.tape)
-    shadows = _start_shadows!(prep, f, args...)
-    y = _call_ad(fw, prep.tape, f, args..., shadows...)
-    dret = _resolve_dret(prep.plan, y, dret_in)
-    rev = prep.plan.rev_mc
-    grads = _call_ad(rev, prep.tape, _fit_dret(rev, dret), f, args..., shadows...)
+    return _execute_ad!(fw, prep.plan, prep.shadows, prep.tape, dret_in, f, args...)
+end
+@inline function _execute_ad!(
+        fw, plan::AbstractReverseADPlan, shadows_in, tape, dret_in,
+        f::F, args::Vararg{Any,N}) where {F,N}
+    reset!(tape)
+    shadows = _start_shadows!(plan, shadows_in, f, args...)
+    y = _call_ad(fw, tape, f, args..., shadows...)
+    dret = _resolve_dret(plan, y, dret_in)
+    rev = plan.rev_mc
+    grads = _call_ad(rev, tape, _fit_dret(rev, dret), f, args..., shadows...)
     return (y, grads, shadows)
 end
 
@@ -177,30 +234,23 @@ end
     return dst
 end
 
-@inline function _multi_rev_step!(
-        prep::ADPrep,
-        shadows::Tuple,
-        ptrs::Tuple,
-        dy_b,
-        f::F,
-        args::Tuple
-) where {F}
-    restore_ptrs!(prep.tape, ptrs)
-    zero_shadow!(shadows)
-    rev = prep.plan.rev_mc
-    grads_b = _call_ad(
-        rev, prep.tape, _fit_dret(rev, _structural(dy_b)), f, args..., shadows...)
-    return (grads_b, make_shadow_copy(shadows))
+# Execute seeds in order. Pass the tape and buffers explicitly so a nested
+# reverse pass does not have to differentiate a closure capturing the plan.
+@inline @generated function _map_seeds(
+        step::F, seeds::NTuple{B,Any}, args::Vararg{Any,N}) where {F,B,N}
+    return Expr(:tuple, [:(step($i, seeds[$i], args...)) for i in 1:B]...)
 end
 
-@inline function _multi_full_step!(
-        prep::ADPrep,
-        dy_b,
-        f::F,
-        args::Tuple
-) where {F}
-    _, grads_b, sh_b = execute_ad!(prep, dy_b, f, args...)
-    return (grads_b, make_shadow_copy(sh_b))
+@inline function _multi_rev_step!(_, dy, rev, tape, shadows, ptrs, f::F, args::Tuple) where {F}
+    restore_ptrs!(tape, ptrs)
+    zero_shadow!(shadows)
+    grads = _call_ad(rev, tape, _fit_dret(rev, _structural(dy)), f, args..., shadows...)
+    return (grads, make_shadow_copy(shadows))
+end
+
+@inline function _multi_full_step!(_, dy, prep::ADPrep, f::F, args::Tuple) where {F}
+    _, grads, shadows = _execute_prepared!(prep.plan.fwds_mc, prep, dy, f, args...)
+    return (grads, make_shadow_copy(shadows))
 end
 
 # Whether the reverse pass can run several times after one forward pass. It cannot when it uses up what was
@@ -218,18 +268,19 @@ end
         prep::ADPrep, dys::NTuple{B,Any}, f::F, args::Vararg{Any,N}) where {B,F,N}
     B == 0 && return (f(args...), ())
     if _can_reverse_again(prep.plan)
-        reset!(prep.tape)
-        shadows = _start_shadows!(prep, f, args...)
-        y = _call_ad(prep.plan.fwds_mc, prep.tape, f, args..., shadows...)
-        ptrs = checkpoint_ptrs(prep.tape)
-        results = ntuple(
-            b -> _multi_rev_step!(prep, shadows, ptrs, dys[b], f, args), Val(B))
+        buffers, tape = _reverse_workspace(prep, isempty(args) ? nothing : first(args), dys)
+        reset!(tape)
+        shadows = _start_shadows!(prep.plan, buffers, f, args...)
+        y = _call_ad(prep.plan.fwds_mc, tape, f, args..., shadows...)
+        ptrs = checkpoint_ptrs(tape)
+        results = _map_seeds(
+            _multi_rev_step!, dys, prep.plan.rev_mc, tape, shadows, ptrs, f, args)
         return (y, results)
     else
-        res1 = execute_ad!(prep, dys[1], f, args...)
+        res1 = _execute_prepared!(prep.plan.fwds_mc, prep, dys[1], f, args...)
         y = res1[1]
         r1 = (res1[2], make_shadow_copy(res1[3]))
-        rest = ntuple(b -> _multi_full_step!(prep, dys[b + 1], f, args), Val(B - 1))
+        rest = _map_seeds(_multi_full_step!, Base.tail(dys), prep, f, args)
         return (y, (r1, rest...))
     end
 end

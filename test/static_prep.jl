@@ -186,6 +186,8 @@ _sp_call_oc(x::Float64, g) = g(x)
         end
         @test err_oc isa ArgumentError
         @test occursin("_call_opaque", sprint(showerror, err_oc))
+        p_rev = DI.prepare_gradient((x, f) -> f(x[1]), AutoIRDiff(), [0.5], DI.Constant(oc))
+        @test_throws "_run_opaque" static_prep(p_rev)
     end
 
     @testset "Second order ($name)" for (name, f) in _SP_PROGRAMS

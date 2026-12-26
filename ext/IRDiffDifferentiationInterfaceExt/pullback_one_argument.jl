@@ -49,7 +49,8 @@ function DI.value_and_pullback(
 ) where {F,C}
     DI.check_prep(f, prep, backend, x, ty, contexts...)
     ctx_vals = _unwrap_contexts(contexts...)
-    y, rgrads, shadows = IRDiff.execute_ad!(prep.adprep, ty[1], f, x, ctx_vals...)
+    ad = prep.adprep
+    y, rgrads, shadows = IRDiff._execute_prepared!(ad.plan.fwds_mc, ad, ty[1], f, x, ctx_vals...)
     dx = IRDiff._extract_arg_grad(rgrads[2], shadows[2], x)
     return (y, (dx,))
 end
@@ -97,7 +98,8 @@ function DI.value_and_pullback!(
 ) where {F,C}
     DI.check_prep(f, prep, backend, x, ty, contexts...)
     ctx_vals = _unwrap_contexts(contexts...)
-    y, rgrads, shadows = IRDiff.execute_ad!(prep.adprep, ty[1], f, x, ctx_vals...)
+    ad = prep.adprep
+    y, rgrads, shadows = IRDiff._execute_prepared!(ad.plan.fwds_mc, ad, ty[1], f, x, ctx_vals...)
     IRDiff._store_grad!(tx[1], rgrads[2], shadows[2])
     return (y, tx)
 end

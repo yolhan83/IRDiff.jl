@@ -174,6 +174,7 @@ function _call_activity!(p::_Activities, idx::Int, stmt::Expr)::ActivityKind
     is_mut, kind, targets, sources = _mutation(callee, args, idx, p.mutated_args)
     if is_mut
         _activate_targets!(p, kind, _open_targets(p.closed_args, idx, targets), sources)
+        _activate_stored!(p, targets, sources)
         # The builtins return the value that they store
         kind === :memoryrefset! &&
             return length(args) >= 2 ? _known(p, args[2]) : ACT_CONST
@@ -224,6 +225,39 @@ function _activate_targets!(p::_Activities, kind::Symbol, targets::Vector{Operan
     return nothing
 end
 
+# A new object stored in a container that has a shadow (an argument, or a local container that reaches one) may also be
+# reached through the result or another alias. It needs one shadow for all of them, even if nothing gives it a derivative here.
+function _activate_stored!(
+        p::_Activities, targets::Vector{Operand}, sources::Vector{Operand})
+    for t in targets
+        # A global is not among the arguments
+        _raw(t) isa IRRef && _keeps_references(_value_type(p, t)) || continue
+        _has_shadow(_memory_activity(p, t)) || continue
+        for x in sources, r in _known(p.roots, x)
+            _is_ssa_key(r) || continue
+            T = TypeRef(get(p.work.index.types, r.id, Any))
+            _has_shadow(_type_activity(T, p.numbers)) &&
+                _join_memory!(p, r, ACT_DUPLICATED)
+        end
+    end
+    return nothing
+end
+
+# An `OpaqueClosure` created inside the function has an inactive type, so active captures would lose their derivative silently.
+function _check_new_opaque_closures(acts::_Activities, index::_AnalysisIndex)
+    for inst in index.expressions
+        inst.ssa_idx in index.dead && continue
+        stmt = _statement(inst)::Expr
+        stmt.head === :new_opaque_closure || continue
+        for a in _operands(stmt.args[6:end])
+            _known_or_memory(acts, a) != ACT_CONST && throw(ArgumentError(
+                "IRDiff reverse mode cannot differentiate an `OpaqueClosure` created inside the function \
+                 that captures an active value. Use a regular closure instead."))
+        end
+    end
+    return nothing
+end
+
 #=============================================================================
  Usefulness: from the result back to the values on which it depends. The others lose their activity.
 =============================================================================#
@@ -234,12 +268,13 @@ struct _Usefulness
     ssas::Set{Int}
     variables::Set{Int}
     memory::Set{IRKey}
+    record_calls::Set{Int}
     fields::Dict{Int,Set{Int}}       # useful results of a branch or of a loop that is not useful as a whole
 end
 function _Usefulness(acts::_Activities)
     args = Set{IRKey}(_arg_key(k) for (k, act) in enumerate(acts.args) if _has_shadow(act))
     return _Usefulness(
-        acts.work, acts, Set{Int}(), Set{Int}(), args, Dict{Int,Set{Int}}())
+        acts.work, acts, Set{Int}(), Set{Int}(), args, Set{Int}(), Dict{Int,Set{Int}}())
 end
 
 function _mark_ssa!(u::_Usefulness, id::Int)
@@ -372,10 +407,29 @@ function _mark_operands!(u::_Usefulness, inst::Instruction)
     idx, stmt = inst.ssa_idx, _statement(inst)
     callee, args = extract_call_target(stmt)
     is_mut, _, targets, sources = _mutation(callee, args, idx, u.acts.mutated_args)
-    # What is written in useful memory
+    # What is written in useful memory, or an opaque closure called with active arguments (it may write a global)
     if is_mut && any(t -> _is_useful_target(u, t), targets)
         _mark_ssa!(u, idx)
         _mark!(u, vcat(targets, sources))
+    elseif callee.f isa _OpaqueFunction && !isempty(args) &&
+           _carries_opaque_record(_orig_type(args[1], u.acts.arg_types, u.work.index.types)) &&
+           _is_derivative_code(TypeRef(typeof(callee.f))) &&
+           any(a -> _known_or_memory(u.acts, a) != ACT_CONST, @view args[2:end])
+        # A generated pass can write a dependency even when its only output
+        # is an inactive tape. Keep both its arguments and its reverse pass.
+        push!(u.record_calls, idx)
+        _mark_ssa!(u, idx)
+        _mark!(u, args)
+    elseif callee.f === augmented_rule && length(args) == 4 &&
+           _resolve_fn_obj(_raw(args[2])).f === _run_opaque
+        # The opaque record carries dependencies through its tape, even when the
+        # caller discards the primal result. Its type alone cannot expose them.
+        _mark_ssa!(u, idx)
+        _mark!(u, args)
+    elseif callee.f === _run_opaque && length(args) >= 2 &&
+           any(a -> _known_or_memory(u.acts, a) != ACT_CONST, @view args[2:end])
+        _mark_ssa!(u, idx)
+        _mark!(u, args)
     end
     idx in u.ssas || return nothing
     if stmt isa PiNode

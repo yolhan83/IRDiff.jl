@@ -37,6 +37,15 @@ function _restore_tangents!(saved::Tuple)
 end
 @inline forward_rule(::typeof(make_shadow), xs::Tuple{Any}, dxs::Tuple) = (
 y = make_shadow(xs[1]); (y, zero_tangent(y)))
+@inline function augmented_rule(
+        config::ReverseConfig, ::typeof(make_shadow), xs::Tuple{Any}, ::Tuple)
+    y = make_shadow(xs[1])
+    return (y, result_shadow(config, y), nothing)
+end
+@inline function reverse_rule(config::ReverseConfig, ::typeof(make_shadow), dy, _,
+        xs::Tuple{Any}, ::Tuple)
+    return (by_value(config, 1) ? zero_rgrad(Core.Typeof(xs[1])) : nothing,)
+end
 for f in (zero_tangent, zero_component, _zero_shared, _is_fwd_inactive, zero_tangent_batch,
     _check_const_write, _is_zero_tangent)
     push!(_INACTIVE_CALLS, FuncRef(f))
@@ -63,6 +72,16 @@ end
 # What IRDiff infers itself, `nothing` for the other calls
 function _known_call(interp::IRDiffInterpreter, @nospecialize(f), arginfo::CC.ArgInfo,
         sv::CC.AbsIntState)
+    if f === _reverse_plan && length(arginfo.argtypes) == 5
+        fn, tt, acts, config = map(_constant_value, arginfo.argtypes[2:end])
+        if fn !== nothing && tt !== nothing && acts !== nothing && config !== nothing
+            plan = get_or_compile_plan(something(fn), something(tt)::Type{<:Tuple},
+                something(acts)::Tuple, something(config)::IRDiffConfig; world = interp.world)
+            _update_valid_age!(sv, interp.world)
+            return CC.Future(CC.CallMeta(
+                CC.Const(plan), Union{}, CC.EFFECTS_TOTAL, CC.MethodResultPure()))
+        end
+    end
     if (f === _forward_plan || f === _entry_forward_plan) && length(arginfo.argtypes) == 4
         tt, mask, config = _constant_value(arginfo.argtypes[2]),
         _constant_value(arginfo.argtypes[3]), _constant_value(arginfo.argtypes[4])
@@ -86,10 +105,6 @@ function _known_call(interp::IRDiffInterpreter, @nospecialize(f), arginfo::CC.Ar
             FuncRef(something(joined)), TypeRef(widen_type(arginfo.argtypes[4])))
         R.type === Union{} ||
             return CC.Future(CC.CallMeta(R.type, Any, CC.Effects(), CC.NoCallInfo()))
-    end
-    # Reverse mode over reverse mode is refused (`_check_nested_reverse`): do not infer the whole compiler first
-    if !interp.config.forward && _is_reverse_preparation(f, arginfo.argtypes)
-        return CC.Future(CC.CallMeta(Any, Any, CC.Effects(), CC.NoCallInfo()))
     end
     return nothing
 end
@@ -118,15 +133,6 @@ else
             interp::CC.AbstractInterpreter, f::Any, arginfo::CC.ArgInfo,
             si::CC.StmtInfo, sv::CC.AbsIntState, max_methods::Int)
     end
-end
-
-function _is_reverse_preparation(@nospecialize(f), argtypes::Vector{Any})::Bool
-    if f === Core.kwcall && length(argtypes) >= 3
-        g = _constant_value(argtypes[3])
-        g === nothing && return false
-        f = something(g)
-    end
-    return f === prepare_ad || f === get_or_compile_plan
 end
 
 function _constant_value(@nospecialize(T))::Union{Nothing,Some{Any}}

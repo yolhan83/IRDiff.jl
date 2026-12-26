@@ -232,7 +232,8 @@ function _augment_getfield!(
         emit!(
             s, Expr(:call, Core.getfield, _raw(x), _raw(fld), _raws(rest)...), T)
     end
-    _set_value!(s, read(resolve_val(s, obj), s.typ))
+    val = read(resolve_val(s, obj), s.typ)
+    _set_value!(s, val)
     obj_sh = get_shadow(s, obj)
     has_sh = _raw(obj_sh) !== nothing && _has_shadow(s.act)
     # The shadow of an array of tuples holds tuples of numbers, also where they carry no derivative
@@ -243,11 +244,15 @@ function _augment_getfield!(
             _is_remat_getfield(s.ctx, obj, orig_fld, _orig_type(s, obj), s.typ, reshape_sh)
     T = has_sh ? TypeRef(shadow_type_for_arg(s.typ, s.act)) : nothing
     if T !== nothing
-        sh = read(obj_sh, reshape_sh ? TypeRef(Any) : T)
+        sh = read(obj_sh,
+            reshape_sh ? _stored_field_type(_builder_val_type(s, obj_sh), orig_fld) : T)
         reshape_sh &&
             (sh = emit!(s, Expr(:call, GlobalRef(IRDiff, :_as_shadow), sh, Val(s.act)), T))
         _set_shadow!(s, Operand(sh))
         again || _record_shadow!(s, Operand(sh), T)
+    elseif _has_shadow(s.act) && _orig_activity(s, obj) == ACT_CONST
+        # Activity may have promoted this field (e.g. stored into an active container) even when `obj` is constant.
+        _new_result_shadow!(s, val)
     end
     again && (s.ctx.remat_getfield[s.idx] = _RematGetfield(obj, orig_fld, s.typ, T))
     haskey(s.ctx.remat_getfield, s.idx) || _record_value!(s)
@@ -337,7 +342,7 @@ function _augment_call!(::typeof(Base.getindex), s::_FwdStmt, call::CallParts)::
     args = call.args
     _is_memory_element_access(s.ctx, call.fn, args, s.typ, s.act) &&
         return _augment_memory_element!(s, call)
-    length(args) >= 2 && _is_memory_array(s, args[1]) || return false
+    length(args) >= 2 && _is_primitive_getindex(s, args[1]) || return false
     val = emit!(s, _primal_call(s, call), s.typ, s.flag)
     _set_value!(s, val)
     if _has_shadow(s.act)
@@ -361,6 +366,9 @@ end
 function _is_memory_array(s::_PassStmt, a::Operand)::Bool
     return _is_memory_array_type(TypeRef(widen_type(_orig_type(s, a).type)))
 end
+function _is_primitive_getindex(s::_PassStmt, a::Operand)::Bool
+    return _is_memory_array(s, a) && _is_writable_array(_orig_type(s, a), s.ctx.world)
+end
 function _is_array(s::_PassStmt, a::Operand)::Bool
     return _is_array_type(TypeRef(widen_type(_orig_type(s, a).type)))
 end
@@ -368,7 +376,8 @@ end
 # The element is itself memory: its shadow is in the shadow of the array
 function _augment_memory_element!(s::_FwdStmt, call::CallParts)::Bool
     fargs = _resolve_all(s, call.args)
-    _set_value!(s, emit!(s, Expr(:call, call.fn.f, _raws(fargs)...), s.typ))
+    val = emit!(s, Expr(:call, call.fn.f, _raws(fargs)...), s.typ)
+    _set_value!(s, val)
     parent = get_shadow(s, call.args[1])
     if _raw(parent) !== nothing
         T = TypeRef(shadow_type_for_arg(s.typ, s.act))
@@ -380,6 +389,8 @@ function _augment_memory_element!(s::_FwdStmt, call::CallParts)::Bool
             s, Expr(:call, GlobalRef(IRDiff, :_fshadow_part), elem, elem), T))
         _set_shadow!(s, sh)
         _needs_shadow_push(s) && _record_shadow!(s, sh, T)
+    elseif _has_shadow(s.act) && _orig_activity(s, call.args[1]) == ACT_CONST
+        _new_result_shadow!(s, val)
     end
     _record_value!(s)
     return true
@@ -574,7 +585,6 @@ function _augment_general!(s::_FwdStmt, call::CallParts)
     ctx, fn, args = s.ctx, call.fn, call.args
     types = _call_types(s, args)
     mutates = s.idx in ctx.analysis.mutating_calls
-    any(a -> _orig_activity(s, a) != ACT_CONST, args) && _check_nested_reverse(types)
     # A loop has no result, whatever the type that Julia finds for `threading_run`
     fn.f === _run_loop || _check_result_type(ctx, fn, args, s.typ, s.act)
     # `K .= K .* 0.5` on constants runs as it is: `_save_constants!` records what the reverse of other statements reads
@@ -582,6 +592,8 @@ function _augment_general!(s::_FwdStmt, call::CallParts)
                      all(a -> _orig_activity(s, a) == ACT_CONST, args)
     is_const = s.act == ACT_CONST && !mutates && !_is_mutating_builtin(fn) &&
                fn.f !== _push! && fn.f !== _pop! && !_is_dict_write(fn) &&
+               !(fn.f === _run_opaque && length(args) >= 2 &&
+                 any(a -> _orig_activity(s, a) != ACT_CONST, @view args[2:end])) &&
                (only_constants || !has_gpu_rule(fn, types))
     fn.f === Threads.threading_run && _throw_unknown_loop(types)
     if fn.f === _run_loop && (mutates || s.act != ACT_CONST)

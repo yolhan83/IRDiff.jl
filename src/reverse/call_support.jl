@@ -50,16 +50,6 @@ function _check_shadows(ctx::DiffContext, am::AdjointMap, idx::Int,
     return nothing
 end
 
-# The activity of a value is deduced from its type: an abstract one would lose the derivative silently
-function _check_nested_reverse(argtypes::TypeRef)
-    any(T -> T.type isa Type && T.type <: Union{AutoIRDiff,ADPrep,CompiledADPlan},
-        _params_from(argtypes.type, 1)) && throw(ArgumentError(
-        "IRDiff does not support reverse mode over its own reverse mode. Use `AutoIRDiff()` alone or \
-        `SecondOrder(AutoIRDiffForward(), AutoIRDiff())` for second derivatives, and `AutoIRDiffForward()` for a \
-        derivative inside a function differentiated with `AutoIRDiff()`."))
-    return nothing
-end
-
 # The compiler of Julia forgets the type of a result that is not used
 function _result_type_of_call(
         ctx::DiffContext, fn::FuncRef, args::Vector{Operand}, typ::TypeRef)::TypeRef

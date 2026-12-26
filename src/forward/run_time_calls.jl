@@ -167,7 +167,7 @@ end
 
 function _nested_forward(w::Val, ::typeof(_call_opaque), args, ds)
     config, mask, _, oc = args
-    plan = _plan_of_opaque(oc, _opaque_mask(mask), config)
+    plan = _opaque_call_plan(oc, mask, config, args[5:end])
     return _pushforward_plan(w, config, plan, args[4:end], ds[4:end])
 end
 _opaque_mask(::Val{M}) where {M} = M

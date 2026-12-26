@@ -18,6 +18,7 @@ _save_memory(xs...) = map(_save_content, xs)
 @inline _save_content(x::_SharedObject) = _save_content(_shared_value(x))
 @inline function _save_content(x::X) where {X}
     X <: StridedArray && _is_value_type(eltype(X)) && return x => copy(x)
+    X <: Base.RefValue && isbitstype(eltype(X)) && return x => x[]
     objects = IdDict{Any,Any}()
     _save_objects!(objects, x)
     return objects
@@ -78,6 +79,7 @@ function _restore_memory!((x, content)::Pair{<:AbstractArray,<:AbstractArray})
     return nothing
 end
 _restore_memory!((x, n)::Pair{<:Vector,Int}) = (resize!(x, n); nothing)
+_restore_memory!((x, v)::Pair{<:Base.RefValue}) = (x[] = v; nothing)
 @inline function _restore_memory!((ref, old)::Pair{<:Core.GenericMemoryRef})
     old === nothing && return nothing
     Core.memoryrefset!(ref, old isa Some ? something(old) : old, :not_atomic, false)

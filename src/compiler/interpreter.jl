@@ -741,8 +741,18 @@ end
 # boxed variables
 function _capture_with_boxes(@nospecialize(tt::Type{<:Tuple}), config::IRDiffConfig,
         world::UInt, f::FuncRef, @nospecialize(argtypes))
-    mi = resolve_method_instance(tt, world)
     F = TypeRef(_params(tt)[1])
+    _is_opaque_function(F) &&
+        return _capture_opaque(
+            _opaque_info(F), F, _params_from(tt, 2), _opaque_result_of(F), config)
+    if F.type isa DataType && F.type <: Core.OpaqueClosure
+        # The same entry plan can receive different closures of this signature.
+        _check_opaque_signature(F, TypeRef(argtypes))
+        R = TypeRef(_params(F.type)[2])
+        mi = resolve_method_instance(tt, world)
+        return mi, _single_call_sci(FuncRef(Argument(1)), TypeRef(tt), R), R, config
+    end
+    mi = resolve_method_instance(tt, world)
     if F.type isa Type && F.type <: _ForwardClosure
         sci, R = _forward_closure_source(tt, config, world)
         return (mi, sci, R, config)
@@ -782,16 +792,21 @@ function _capture_with_boxes(@nospecialize(tt::Type{<:Tuple}), config::IRDiffCon
         ir = _unpack_vararg!(ir, TypeRef(tt), Int(def.nargs) - 1)
     end
     sci = try
-        invoke(_struct_entry, _STRUCT_METHOD[], ir)::StructuredIRCode
+        _structured_code!(ir, inferred, config)
     catch e
         locs = _collect_ir_locations(ir)
         throw(IRDiffStructurizationError(
             f.f, argtypes, _error_string(e), locs))
     end
+    return (mi, sci, inferred, config)
+end
+function _structured_code!(
+        ir::IRCode, inferred::TypeRef, config::IRDiffConfig)::StructuredIRCode
+    sci = invoke(_struct_entry, _STRUCT_METHOD[], ir)::StructuredIRCode
     _type_copies!(sci)
     config.forward || _count_array_loops!(sci, config.verify_ir)
     # Each return must end the code that runs (see `early_returns.jl`)
     _lift_nested_returns!(sci, inferred.type, config.verify_ir)
     config.forward || _lift_loop_exits!(sci, config.verify_ir)
-    return (mi, sci, inferred, config)
+    return _name_opaques!(sci)
 end

@@ -29,6 +29,7 @@ function analyze_structured_ir(
     acts = _Activities(roots, arg_acts, TypeRef(numbers), mutated_args, closed_args,
         _map_types(widen_type, sci.argtypes))
     _solve!(acts, sci.entry)
+    _check_new_opaque_closures(acts, index)
 
     useful = _Usefulness(acts)
     ret_activity = _mark_returns!(useful, sci.entry)
@@ -42,6 +43,7 @@ function analyze_structured_ir(
     mutating_calls = Set{Int}(idx
     for (idx, targets) in mutated_args
     if any(t -> _known(acts, t) != ACT_CONST, targets))
+    union!(mutating_calls, useful.record_calls)
     aliased_calls = Set{Int}()
     _collect_aliased_calls!(aliased_calls, sci.entry, acts, aliased)
 

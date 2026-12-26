@@ -265,10 +265,16 @@ function _call_params(tt::TypeRef, config::IRDiffConfig, world::UInt)::_CallPara
             end
         end
         returned = Set{Int}()
-        _reaches_memory(ret_type) && for v in _returned_values!(Operand[], sci.entry)
-            _collect_origins!(
-                returned, v, defs, arg_types, ssa_types, returns, every, carried,
-                Set{IRKey}())
+        if _reaches_memory(ret_type)
+            objects = Set{IRKey}()
+            for v in _returned_values!(Operand[], sci.entry)
+                seen = Set{IRKey}()
+                _collect_origins!(returned, v, defs, arg_types, ssa_types, returns,
+                    every, carried, seen)
+                union!(objects, seen)
+            end
+            _collect_containers!(returned, objects, defs, arg_types, ssa_types, calls,
+                returns, every, carried)
         end
         setdiff!(closed, found)
         (mutated = sort!(filter(in(every), collect(union(found, closed)))),
@@ -282,6 +288,34 @@ function _call_params(tt::TypeRef, config::IRDiffConfig, world::UInt)::_CallPara
     end
     lock(() -> (_CALL_PARAMS_CACHE[key] = params), _PLAN_CACHE_LOCK)
     return params
+end
+
+# The arguments in which the function stores one of the `objects` that it returns, as in `(b = zeros(2); push!(l, b); b)`: for
+# the caller, the result is a part of them
+function _collect_containers!(found::Set{Int}, objects::Set{IRKey}, defs,
+        arg_types::TypeList, ssa_types, calls, returns, every, carried)
+    any(_is_ssa_key, objects) || return nothing
+    for idx in keys(ssa_types)
+        call = _extract_call(_statement(IRStructurizer.def(
+            defs, SSAValue(idx))::Instruction))
+        is_mut, _, targets, sources = _mutation(call.fn, call.args, idx, calls)
+        is_mut || continue
+        # A new list: that of `calls` belongs to the analysis
+        targets = filter(
+            t -> _keeps_references(_orig_type(t, arg_types, ssa_types)), targets)
+        isempty(targets) && continue
+        stored = Set{IRKey}()
+        for x in sources
+            _collect_origins!(Set{Int}(), x, defs, arg_types, ssa_types, returns, every,
+                carried, stored)
+        end
+        any(k -> _is_ssa_key(k) && k in objects, stored) || continue
+        for t in targets
+            _collect_origins!(found, t, defs, arg_types, ssa_types, returns, every,
+                carried, Set{IRKey}())
+        end
+    end
+    return nothing
 end
 
 function _collect_defs!(defs::Dict{Int,Statement}, block::Block)

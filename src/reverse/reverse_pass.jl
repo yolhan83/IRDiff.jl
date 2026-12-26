@@ -305,7 +305,7 @@ function _reverse_call!(::typeof(Base.getindex), s::_RevStmt, call::CallParts)::
     # What is read from the element accumulates in its own shadow
     s.act == ACT_DUPLICATED &&
         _is_memory_element_access(s.ctx, call.fn, args, s.typ, s.act) && return true
-    !isempty(args) && _is_memory_array(s, args[1]) || return false
+    !isempty(args) && _is_primitive_getindex(s, args[1]) || return false
     dA, d = get_shadow(s, args[1]), _result_cotangent(s)
     _raw(dA) !== nothing && _raw(d) !== nothing || return true
     idxs = _resolve_all(s, args[2:end])

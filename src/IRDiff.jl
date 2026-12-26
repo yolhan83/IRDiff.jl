@@ -46,6 +46,7 @@ include("core/rule_notes.jl")
 # Access to the compiler of Julia, and preparation of the code to differentiate
 include("compiler/compiler_compat.jl")
 include("compiler/interpreter.jl")
+include("compiler/opaque_functions.jl")
 include("compiler/boxes.jl")
 include("compiler/early_returns.jl")
 include("compiler/array_loops.jl")
@@ -169,6 +170,7 @@ include("forward/compile.jl")
 include("forward/nested.jl")
 include("forward/api.jl")
 include("rules/called_functions.jl")
+include("rules/opaque_calls.jl")
 
 # From the generated code to a function of Julia
 include("compiler/liveness.jl")

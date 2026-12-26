@@ -40,6 +40,12 @@ end
 
 function resolve_method_instance(
         @nospecialize(tt::Type{<:Tuple}), world::UInt = get_world_counter())::MethodInstance
+    ps = _params(tt)
+    # An `OpaqueClosure` has a method of its own, identified by its `_OpaqueFunction` wrapper type
+    if !isempty(ps) && _is_opaque_function(TypeRef(ps[1]))
+        F = TypeRef(ps[1])
+        return _opaque_instance(_opaque_info(F), F, _params_from(tt, 2))
+    end
     matches = Base._methods_by_ftype(tt, 1, world)
     if matches === nothing || isempty(matches)
         unknown = any(T -> T.type === Any, _params_from(tt, 1))
@@ -48,8 +54,7 @@ function resolve_method_instance(
             ". The type of an argument is not known at compile time: is it a global variable that is \
              not `const`?" : "")))
     end
-    match = only(matches)
-    return CC.specialize_method(match)
+    return CC.specialize_method(only(matches))
 end
 
 # Whether a call by dispatch with arguments of type `tt` can only run the method `m`

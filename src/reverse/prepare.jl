@@ -18,24 +18,24 @@ function prepare_ad(
         config::IRDiffConfig = IRDiffConfig(),
         inplace::Bool = config.discard_result
 )::ADPrep
-    raw_args = map(_unwrap_arg, args)
-    raw_f = _unwrap_arg(f)
-    all_raw = (raw_f, raw_args...)
-    N = length(all_raw)
-
-    full_acts = if activities === nothing
-        (_arg_activity(f), map(_arg_activity, args)...)
-    else
-        _normalize_activities(
-            raw_f, Tuple{map(Core.Typeof, raw_args)...}, Tuple(activities))
-    end
-
-    argtypes = Tuple{map(Core.Typeof, raw_args)...}
-    plan = get_or_compile_plan(raw_f, argtypes, full_acts, config)
-    all_wrapped = (f, args...)
-    shadows = ntuple(i -> _make_arg_shadow(all_wrapped[i], plan.activities[i]), N)
-    tape = _empty_tape(plan.tape_type.type)
-    prep = inplace ? ADPrep(plan, shadows, tape, Val(true)) :
-           ADPrep(plan, shadows, tape, Val(false))
+    acts = activities === nothing ? (_arg_activity(f), map(_arg_activity, args)...) :
+           Tuple(activities)
+    prep = _prepare_reverse(f, args, acts, config, inplace)
     return _STATIC_PREPARATION[] ? static_prep(prep) : prep
+end
+
+# Only the plan can become a constant during inference. The workspace belongs to this call.
+@noinline _reverse_plan(@nospecialize(f), @nospecialize(tt), acts::Tuple,
+    config::IRDiffConfig) = get_or_compile_plan(f, tt, acts, config)
+
+# DI converts the completed preparation recursively for static execution. The inner
+# plan must stay visible to inference while differentiating a call without a prep.
+@inline function _prepare_reverse(f, args::Tuple, acts::Tuple, config::IRDiffConfig,
+        inplace::Bool = false)
+    raw = map(_unwrap_arg, args)
+    plan = _reverse_plan(_unwrap_arg(f), Tuple{map(Core.Typeof, raw)...}, acts, config)
+    shadows = map(_make_arg_shadow, (f, args...), plan.activities)
+    tape = _empty_tape(plan.tape_type.type)
+    return inplace ? ADPrep(plan, shadows, tape, Val(true)) :
+           ADPrep(plan, shadows, tape, Val(false))
 end

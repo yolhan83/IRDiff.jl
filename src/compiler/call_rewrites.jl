@@ -385,7 +385,7 @@ function rewrite_calls!(
         sci::StructuredIRCode, arg_types::TypeList, config::IRDiffConfig)
     numbers, verify = TypeRef(config.numbers.type), config.verify_ir
     # Reverse over forward reuses the already differentiated structured body.
-    differentiated = !isempty(arg_types) && arg_types[1].type <: _ForwardClosure
+    differentiated = !isempty(arg_types) && _is_derivative_code(arg_types[1])
     config.overlay === nothing || _take_memory!(sci, arg_types)
     _rewrite_splats!(sci, arg_types)
     # Turn fully static `_apply_iterate` calls into direct calls (see below).
@@ -1107,6 +1107,12 @@ function _rewrite_calls!(
             fn = FuncRef(F.type.instance)
         end
         if fn.f === nothing
+            # Its code is only known when it runs
+            if !config.forward && F.type isa Type && F.type <: Core.OpaqueClosure
+                _replace_statement!(block, inst.ssa_idx,
+                    Expr(:call, _run_opaque, _raw(callee), _raws(args)...))
+                continue
+            end
             # The call of a value
             F.type isa DataType && Base.isconcretetype(F.type) &&
                 !(F.type <: Union{Type,Core.OpaqueClosure,MistyClosure}) || continue

@@ -28,12 +28,33 @@ function _is_number(T::TypeRef, numbers::TypeRef)
     Union{AbstractFloat,Complex{<:AbstractFloat},numbers.type,Complex{<:numbers.type}}
 end
 
+function _is_readonly_active_array(T::TypeRef, world::UInt)::Bool
+    T = _unwrap_type(T)
+    T.type isa DataType && T.type <: AbstractArray || return false
+    # Value arrays (including ranges) have no mutable backing store to scatter into.
+    return !(T.type <: AbstractRange) && !_is_value_array(T.type) && _activity(T.type) != ACT_CONST &&
+           !_is_writable_array(T, world)
+end
+function _has_readonly_array(T::TypeRef, world::UInt)::Bool
+    T = _unwrap_type(T)
+    T.type isa DataType || return false
+    return _is_readonly_active_array(T, world) ||
+           (T.type <: Union{Base.Broadcast.Broadcasted,Tuple} &&
+            any(P -> _has_readonly_array(P, world), _type_params(T)))
+end
+
 function _is_immutable_array_call(f::FuncRef, argtypes::TypeRef)::Bool
     types = _type_list(argtypes.type)
-    # Elements of an array of immutable arrays
-    (f.f === getindex || f.f === setindex!) &&
-        return !isempty(types) && _has_value_array(types[1])
-    return any(_has_value_array, types) && !any(_type_contains_gpu, types)
+    world = get_world_counter()
+    # Elements of an array of immutable arrays, or indexing a read-only `AbstractArray` (no `setindex!`)
+    if f.f === getindex || f.f === setindex!
+        isempty(types) && return false
+        return _has_value_array(types[1]) ||
+               (f.f === getindex && _has_readonly_array(types[1], world))
+    end
+    return (any(_has_value_array, types) ||
+            any(T -> _has_readonly_array(T, world), types)) &&
+           !any(_type_contains_gpu, types)
 end
 
 """

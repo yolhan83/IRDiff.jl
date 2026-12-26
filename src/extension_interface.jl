@@ -7,7 +7,11 @@
 
 const _EXTENSION_INTERFACE = (
     # Reverse mode: one forward pass, then one reverse pass for each cotangent of the result
-    :execute_ad!,                # value, cotangents of the arguments and shadows
+    :_prepare_reverse,          # plan and fresh workspace for explicit activities
+    :_execute_prepared!,        # one sweep with active workspace and a constant plan
+    :_reverse_workspace,        # shadows and tape of an input and its output seeds
+    :_reverse_buffer,           # extra scratch memory owned by a preparation
+    :_map_seeds,                 # ordered calls with explicit workspace for each seed
     :execute_multi_pullback!,    # the same with several cotangents, read by a function given by the caller
     :_start_shadows!,            # sets the shadows to zero, and allocates them again when they do not suit the arguments
     :_fits,                      # whether they do

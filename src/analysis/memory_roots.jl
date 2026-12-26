@@ -127,6 +127,10 @@ function _transfer_call!(
            length(args) >= 2 && _may_hold_memory(p, args[2])
         _share_roots!(p, args[1], args[2])
         return callee.f === Base.setindex! && first_roots()
+    elseif _among(callee.f, (Core.setfield!, Base.setfield!)) &&
+           length(args) >= 3 && _may_hold_memory(p, args[3])
+        _share_roots!(p, args[1], args[3])
+        return _join_value!(p, idx, _known(p, args[3]))
     elseif _among(callee.f, (Core.getfield, Base.getfield)) && length(args) >= 2
         obj, fld = args[1], Operand(_unwrap_quote(_raw(args[2])))
         if _raw(obj) isa SSAValue && haskey(p.outputs, _id(obj)) && _raw(fld) isa Int

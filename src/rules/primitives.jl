@@ -115,7 +115,8 @@ function _accepts(::typeof(LinearAlgebra.axpby!), ts::TypeList)
     return length(ts) == 4 && _is_number_type(ts[1]) && _is_array_type(ts[2]) &&
            _is_number_type(ts[3]) && _is_array_type(ts[4])
 end
-_accepts(::typeof(getindex), ts::TypeList) = length(ts) >= 2 && _is_array_type(ts[1])
+_accepts(::typeof(getindex), ts::TypeList) = length(ts) >= 2 && _is_array_type(ts[1]) &&
+                                             _is_writable_array(ts[1], get_world_counter())
 _accepts(::typeof(setindex!), ts::TypeList) = length(ts) >= 3 && _is_array_type(ts[1])
 _accepts(::Union{typeof(ifelse),typeof(Core.ifelse)}, ts::TypeList) = length(ts) == 3
 function _accepts(::typeof(rem), ts::TypeList)

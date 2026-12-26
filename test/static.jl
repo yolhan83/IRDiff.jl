@@ -220,11 +220,11 @@ const ALLOWED = mergewith(union,
         "_capture_reverse" => "dummy_args", "FwdBuilder" => "in_progress", "_flags" => "mask",
         "_opaque_plan" => "cached in_progress mask oc plan", "_child_closure" => "mask rec tt",
         "_compile_forward_plan" => "closure in_progress mask mc rec", "_forward_closure_source" => "mask plan tt wide",
-        "_forward_plan!" => "callee", "_forward_opaque!" => "callee mask", "_opaque_closure" => "plan",
+        "_forward_plan!" => "callee", "_forward_opaque!" => "mask", "_opaque_closure" => "plan",
         "_Key" => "parts", "_put!" => "d v value"),
     # 5. Tables of methods and code of Julia, whose elements are `Any`
     allowed(
-        "resolve_method_instance" => "match matches tt", "_collect_memory_args" => "argtypes",
+        "resolve_method_instance" => "matches tt", "_collect_memory_args" => "argtypes",
         "_check_while_loops" => "vals", "_collect_ir_locations" => "stmt", "_resolve_static_parameters!" => "stmt",
         "_position_of_parameter" => "tv", "_has_foreigncall" => "s", "_calls_foreign_code" => "s",
         "_should_block_inlining_forward" => "u", "_call_params" => "e",

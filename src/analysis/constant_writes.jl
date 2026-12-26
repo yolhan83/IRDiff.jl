@@ -18,19 +18,28 @@ const _SITE_ARG, _SITE_GLOBAL, _SITE_LOCAL = 0x01, 0x02, 0x03
 
 # An object in memory: an argument, an object of the program (by its `objectid`) or an allocation (by its statement).
 # `path` holds up to three nested fields, 16 bits each, the first one in the low bits. Zero is the whole object.
+# Bit 48 (`_PATH_DEEP`) marks a site obtained by loading an element of a container (or overflowing 3 nested fields), so
+# callers know whether a callee access targets the container itself or an object stored inside it.
+const _PATH_MASK = UInt(0xffffffffffff)
+const _PATH_DEEP = UInt(1) << 48
 struct _Site
     kind::UInt8
     id::UInt
     path::UInt
 end
 _whole(s::_Site) = _Site(s.kind, s.id, 0)
+_field_bits(path::UInt) = path & _PATH_MASK
+_is_deep(s::_Site) = (s.path & _PATH_DEEP) != 0
+_mark_deep(s::_Site) = _Site(s.kind, s.id, s.path | _PATH_DEEP)
 
 function _subsite(s::_Site, path::UInt)
-    out, shift = s.path, 0
+    deep = s.path & _PATH_DEEP
+    out, shift = _field_bits(s.path), 0
     while shift < 48 && (out >> shift) & 0xffff != 0
         shift += 16
     end
-    return shift >= 48 ? s : _Site(s.kind, s.id, (out | (path << shift)) & 0xffffffffffff)
+    return shift >= 48 ? s :
+           _Site(s.kind, s.id, ((out | (path << shift)) & _PATH_MASK) | deep)
 end
 # Whether one contains the other
 function _overlap(a::UInt, b::UInt)
@@ -54,6 +63,8 @@ struct _MemoryAccess
     # Whether this is a proof that the memory is modified. Not for a write that is only assumed, for unknown code, nor for
     # one of several possible objects. A read is one when LAPACK or BLAS writes there.
     proven::Bool
+    # Whether a write stores an element inside a container (`setindex!`, `push!`) rather than replacing a struct field (`setfield!`).
+    elem::Bool
 end
 
 struct _MemorySummary
@@ -64,6 +75,7 @@ struct _MemorySummary
     result::BitSet                   # arguments on which the result depends
     kept::Set{_Site}                 # all that can be reached from the result, with the objects that it allocated
     held::Set{_Site}                 # objects reached through another one, or by a variable that may also be another one
+    known::Bool                      # false when the callee's code was not analyzed (`_unknown_summary`)
 end
 const _MEMORY_SUMMARIES = Dict{_Key,_MemorySummary}()
 const _EFFECT_FREE_CALLS = Dict{_Key,Bool}()
@@ -105,18 +117,20 @@ struct _MemoryFlow
     recording::Base.RefValue{Bool}
     order::Base.RefValue{Int}
     current::Base.RefValue{Int}               # statement visited
+    known::Base.RefValue{Bool}                # false if any callee's writes were not analyzed
 end
 
 # The field `path` of an object. An object that refers to itself, or with many nested fields, would have thousands of
 # them: beyond a few, its fields are no longer told apart, which can only find more reads and writes.
-const _MAX_NESTED_FIELDS = 32
+const _MAX_NESTED_FIELDS = 256
 function _field_site!(s::_MemoryFlow, x::_Site, path::UInt)
     y = _subsite(x, path)
-    (x.path == 0 || y.path == x.path) && return y
+    (_field_bits(x.path) == 0 || y.path == x.path) && return y
     known = get!(Set{UInt}, s.paths, _whole(x))
-    y.path in known && return y
+    fp = _field_bits(y.path)
+    fp in known && return y
     length(known) < _MAX_NESTED_FIELDS || return x
-    push!(known, y.path)
+    push!(known, fp)
     return y
 end
 
@@ -140,7 +154,9 @@ end
 function _global_value(s::_MemoryFlow, c::Constant)
     v = _Value()
     T = TypeRef(Core.Typeof(c.value))
-    _is_followed(s, T) || return v
+    # A global counter can be reachable from a saved wrapper. Its final content
+    # must survive replay, even though its integers carry no derivative.
+    _is_followed(s, T) || T.type <: Base.RefValue || return v
     id = UInt(objectid(c.value))
     s.objects[id] = c
     push!(v.sites, _Site(_SITE_GLOBAL, id, 0))
@@ -182,10 +198,11 @@ function _binding_site(s::_MemoryFlow, mod::Module, name::Symbol)
 end
 
 # The objects stored in `x`
-function _inner!(s::_MemoryFlow, out::Set{_Site}, x::_Site)
+function _inner!(s::_MemoryFlow, out::Set{_Site}, x::_Site, include_elems::Bool = true)
     inner = get(s.contents, _whole(x), nothing)
     inner === nothing && return out
     for (path, sites) in inner
+        !include_elems && (path & _PATH_DEEP) != 0 && continue
         _overlap(path, x.path) && union!(out, sites)
     end
     return out
@@ -200,7 +217,7 @@ function _closure!(s::_MemoryFlow, sites::Set{_Site}, only_fields::Bool)
         contents = get(s.contents, _whole(x), nothing)
         contents === nothing && continue
         for (path, inner) in contents
-            only_fields && path == 0 && continue
+            only_fields && (path == 0 || (path & _PATH_DEEP) != 0) && continue
             field = _Site(x.kind, x.id, path)
             (field in added || !_overlap(path, x.path)) && continue
             push!(added, field)
@@ -218,16 +235,16 @@ _reach(s::_MemoryFlow, v::_Value) = _reach(s, v.sites)
 function _inner_objects(s::_MemoryFlow, v::_Value)
     out = Set{_Site}()
     for x in v.sites
-        _inner!(s, out, x)
+        _inner!(s, out, x, true)
     end
     return out
 end
 # The field `path` of these objects
-function _fields(s::_MemoryFlow, sites::Set{_Site}, path::UInt)
+function _fields(s::_MemoryFlow, sites::Set{_Site}, path::UInt, include_elems::Bool = false)
     from = Set{_Site}(_field_site!(s, x, path) for x in sites)
     out = copy(from)
     for x in from
-        _inner!(s, out, x)
+        _inner!(s, out, x, include_elems)
     end
     return out
 end
@@ -242,17 +259,19 @@ function _stored_deps!(s::_MemoryFlow, out::BitSet, sites::Set{_Site})
     return out
 end
 _all_deps(s::_MemoryFlow, v::_Value) = _stored_deps!(s, copy(v.deps), _reach(s, v))
-function _store!(s::_MemoryFlow, x::_Site, deps::BitSet, objects::Set{_Site})
+function _store!(s::_MemoryFlow, x::_Site, deps::BitSet, objects::Set{_Site},
+        elem::Bool = false)
+    fp = _field_bits(x.path) | (elem ? _PATH_DEEP : UInt(0))
     isempty(deps) || _union!(s,
-        get!(BitSet, get!(Dict{UInt,BitSet}, s.stored, _whole(x)), x.path), deps)
+        get!(BitSet, get!(Dict{UInt,BitSet}, s.stored, _whole(x)), fp), deps)
     isempty(objects) || _union!(s,
-        get!(Set{_Site}, get!(Dict{UInt,Set{_Site}}, s.contents, _whole(x)), x.path), objects)
+        get!(Set{_Site}, get!(Dict{UInt,Set{_Site}}, s.contents, _whole(x)), fp), objects)
     return nothing
 end
 
 function _access!(
         s::_MemoryFlow, write::Bool, sites::Set{_Site}, deps::BitSet, objects::Set{_Site},
-        proven::Set{_Site})
+        proven::Set{_Site}, elem::Bool = false)
     s.recording[] || return nothing
     for x in sites
         x.kind == _SITE_LOCAL && continue
@@ -260,18 +279,18 @@ function _access!(
             _MemoryAccess(
                 write, s.current[], x, copy(deps), objects,
                 s.order[], copy(s.loops), copy(s.arms),
-                x in proven))
+                x in proven, elem))
     end
     return nothing
 end
 function _read!(s::_MemoryFlow, sites::Set{_Site}, proven::Set{_Site} = Set{_Site}())
-    _access!(s, false, sites, BitSet(), Set{_Site}(), proven)
+    _access!(s, false, sites, BitSet(), Set{_Site}(), proven, false)
 end
 
 function _write!(s::_MemoryFlow, sites::Set{_Site}, deps::BitSet, objects::Set{_Site},
-        proven::Set{_Site} = sites)
+        proven::Set{_Site} = sites, elem::Bool = false)
     for x in sites
-        _store!(s, x, deps, objects)
+        _store!(s, x, deps, objects, elem)
         isempty(proven) && push!(s.assumed, _whole(x))
     end
     s.recording[] || return nothing
@@ -281,20 +300,24 @@ function _write!(s::_MemoryFlow, sites::Set{_Site}, deps::BitSet, objects::Set{_
     while n != length(owners)
         n = length(owners)
         for (owner, fields) in s.contents, (path, inner) in fields
-            x = _Site(owner.kind, owner.id, path)
+            x = _Site(owner.kind, owner.id, _field_bits(path))
             x in owners || isdisjoint(inner, owners) || push!(owners, x)
         end
     end
     proven = filter(x -> !_is_one_of_many(s, x), proven)
-    _access!(s, true, owners, deps, _reach(s, objects), proven)
+    _access!(s, true, owners, deps, _reach(s, objects), proven, elem)
     return nothing
 end
 
 # Whether `x` was stored with other objects in an array, whose elements are not told apart
 function _is_one_of_many(s::_MemoryFlow, x::_Site)
     return any(s.contents) do (owner, fields)
-        inner = owner in s.assumed ? nothing : get(fields, UInt(0), nothing)
-        inner !== nothing && length(inner) > 1 && x in inner
+        owner in s.assumed && return false
+        for k in (UInt(0), _PATH_DEEP)
+            inner = get(fields, k, nothing)
+            inner !== nothing && length(inner) > 1 && x in inner && return true
+        end
+        return false
     end
 end
 
@@ -361,16 +384,30 @@ function _keeps_references(T::TypeRef)::Bool
 end
 
 # The object `args[1].field`, `args[1][i]`
-function _load!(s::_MemoryFlow, out::_Value, T::TypeRef, args::Vector{Operand}, path::UInt)
+function _load!(s::_MemoryFlow, out::_Value, T::TypeRef, args::Vector{Operand},
+        path::UInt, deref::Bool = false)
     v = _value(s, args[1])
     from = Set{_Site}(_field_site!(s, x, path) for x in v.sites)
     union!(out.deps, v.deps)
     _stored_deps!(s, out.deps, from)
-    _holds_memory(T) && union!(out.sites, _fields(s, v.sites, path))
+    if _holds_memory(T)
+        loaded = _fields(s, v.sites, path, deref)
+        if deref
+            for x in loaded
+                push!(out.sites, x.kind == _SITE_ARG ? _mark_deep(x) : x)
+            end
+        else
+            union!(out.sites, loaded)
+        end
+    end
     # The address that an array holds is that of its own elements
     T.type isa DataType && T.type <: Ptr && union!(out.sites, v.sites)
-    (_has_inline_number(T) || _is_index(T) && _is_index_array(_operand_type(s, args[1]))) &&
+    if _has_inline_number(T)
         _read!(s, from)
+    elseif _is_index(T)
+        A = _operand_type(s, args[1])
+        (_is_index_array(A) || A.type <: Base.RefValue) && _read!(s, from)
+    end
     return nothing
 end
 
@@ -413,13 +450,17 @@ function _known_write!(s::_MemoryFlow, out::_Value, f::FuncRef, args::Vector{Ope
     isempty(args) && return nothing
     sources = args[2:end]
     keeps = true
+    elem = true
     if f in _GLOBAL_WRITES
         g, sources = _accessed_global(args)
         g === nothing && return nothing
         sites = Set{_Site}((_binding_site(s, g.mod, g.name),))
+        elem = false
     elseif f in _ATOMIC_WRITES
-        sites = _targets(s, args[1], _field_path(_operand_type(s, args[1]), args))
+        path = _field_path(_operand_type(s, args[1]), args)
+        sites = _targets(s, args[1], path)
         keeps = _keeps_references(_operand_type(s, args[1]))
+        elem = path == 0
     else
         _, kind = _is_mutating_call(f)
         target, sources = _mutating_target_and_sources(kind, args)
@@ -427,6 +468,7 @@ function _known_write!(s::_MemoryFlow, out::_Value, f::FuncRef, args::Vector{Ope
         path = kind === :setfield! ? _field_path(_operand_type(s, target), args) : UInt(0)
         sites = _targets(s, target, path)
         kind in (:setfield!, :memoryrefset!) || _merge!(out, _value(s, target))
+        elem = kind !== :setfield!
     end
     deps, objects = BitSet(), Set{_Site}()
     for a in sources
@@ -451,7 +493,7 @@ function _known_write!(s::_MemoryFlow, out::_Value, f::FuncRef, args::Vector{Ope
     end
     f in _PLAIN_WRITES || (f.f === LinearAlgebra.mul! && length(args) == 3) ||
         _read!(s, sites)
-    _write!(s, sites, deps, objects)
+    _write!(s, sites, deps, objects, sites, elem)
     union!(out.deps, deps)
     if f.f === Core.setfield! || f.f === Core.memoryrefset! || f in _ATOMIC_WRITES
         union!(out.sites, objects)
@@ -549,6 +591,7 @@ function _called_function!(s::_MemoryFlow, out::_Value, id::Int, T::TypeRef,
     end
     sub = _memory_summary(
         TypeRef(Tuple{_raw_types(types)...}), s.config, s.world, s.any_memory, s.suppose)
+    sub.known || (s.known[] = false)
     merge!(s.objects, sub.objects)
     deps_of = BitSet[_all_deps(s, v) for v in values]
     function direct_sites(x::_Site)
@@ -561,15 +604,21 @@ function _called_function!(s::_MemoryFlow, out::_Value, id::Int, T::TypeRef,
         end
         return found
     end
-    # The function may have gone further: its summary does not tell apart what an element holds
-    # Many accesses are to the same memory. What the loops below store is only seen at the next visit of this call: the analysis visits
-    # the code until nothing changes.
+    # A deep site (`_PATH_DEEP`) reached an element stored inside the argument, so expand its contents in the caller.
+    # A shallow site only touched the argument (or its wrapper fields), not arbitrary objects previously pushed into it.
     found_sites = Dict{_Site,Set{_Site}}()
     function sites_of(x::_Site)
         return get!(found_sites, x) do
-            x.kind == _SITE_ARG ? _reach(s, direct_sites(x)) : direct_sites(x)
+            base = direct_sites(x)
+            x.kind == _SITE_ARG || return base
+            if _is_deep(x)
+                reached = _reach(s, base)
+                return Set{_Site}(y.kind == _SITE_ARG ? _mark_deep(y) : y for y in reached)
+            end
+            return _closure!(s, copy(base), true)
         end
     end
+    late_reads = false
     for a in sub.accesses
         if a.write
             deps, objects = BitSet(), Set{_Site}()
@@ -580,8 +629,18 @@ function _called_function!(s::_MemoryFlow, out::_Value, id::Int, T::TypeRef,
                 union!(objects, sites_of(x))
             end
             _write!(s, sites_of(a.site), deps, objects,
-                a.proven ? direct_sites(a.site) : Set{_Site}())
+                a.proven ? direct_sites(a.site) : Set{_Site}(), a.elem)
+        elseif a.order == 0
+            sites = sites_of(a.site)
+            _read!(s, sites, a.proven ? direct_sites(a.site) : Set{_Site}())
         else
+            late_reads = true
+        end
+    end
+    if late_reads
+        s.order[] += 1
+        for a in sub.accesses
+            (!a.write && a.order != 0) || continue
             sites = sites_of(a.site)
             _read!(s, sites, a.proven ? direct_sites(a.site) : Set{_Site}())
         end
@@ -636,14 +695,16 @@ function _foreign_flow!(s::_MemoryFlow, out::_Value, id::Int, stmt::Expr)
     source = name === :jl_genericmemory_copyto ? 3 : name in (:memmove, :memcpy) ? 2 : 0
     if source != 0 && length(args) >= source
         v = _value(s, args[source])
-        _write!(s, _targets(s, args[1]), _all_deps(s, v), _inner_objects(s, v))
+        _write!(s, _targets(s, args[1]), _all_deps(s, v), _inner_objects(s, v),
+            _targets(s, args[1]), true)
     elseif name === :jl_get_current_task
         # What a task holds, as with `task_local_storage`, outlives the call: it is like a global
         _merge!(out, _global_value(s, Constant(_TASK_MEMORY)))
     elseif name === :jl_eqtable_put && length(args) >= 3
         # `d[key] = value` for an `IdDict`: its table is modified and returned
         v = _value(s, args[3])
-        _write!(s, _targets(s, args[1]), _all_deps(s, v), v.sites)
+        t = _targets(s, args[1])
+        _write!(s, t, _all_deps(s, v), v.sites, t, true)
         _merge!(out, _value(s, args[1]))
     elseif !(name in _HARMLESS_FOREIGN_CALLS)
         # Another unknown one is refused when it receives active values: only its reads matter here
@@ -658,13 +719,20 @@ function _foreign_flow!(s::_MemoryFlow, out::_Value, id::Int, stmt::Expr)
 end
 
 # They return new memory, without anything of their arguments
-const _NEW_MEMORY = (Core.memorynew, Base.similar, Base.zeros, Base.ones)
+const _NEW_MEMORY = (
+    Core.memorynew, Base.similar, Base.zeros, Base.ones,
+    make_shadow, extract_fshadow, zero_tangent, zero_tangent_batch)
 
 function _call_flow!(s::_MemoryFlow, out::_Value, id::Int, stmt::Expr, T::TypeRef)
     call = _extract_call(stmt)
     f, args = call.fn, call.args
     if f.f !== nothing && (_has_known_targets(f) || f in _ATOMIC_WRITES)
         _known_write!(s, out, f, args)
+    elseif f.f === Base.getindex && !isempty(args) &&
+           _is_readonly_active_array(_operand_type(s, args[1]), s.world)
+        # A computed element may also write through a field of the wrapper. The reverse
+        # must preserve the final state of those globals when it restores the wrapper.
+        _unknown_call_flow!(s, out, id, f, _called_values(f, call.callee, args), T)
     elseif _among(f.f, (Core.getfield, Base.getfield, Core.memoryrefget, Base.getindex)) ||
            _is_dict_read(f)
         isempty(args) || _read_flow!(s, out, id, f, args, T)
@@ -675,9 +743,10 @@ function _call_flow!(s::_MemoryFlow, out::_Value, id::Int, stmt::Expr, T::TypeRe
         _read_binding!(s, out, T)
     elseif f.f === Core.Intrinsics.pointerset && length(args) >= 2
         v = _value(s, args[2])
-        _write!(s, _targets(s, args[1]), _all_deps(s, v), Set{_Site}())
+        t = _targets(s, args[1])
+        _write!(s, t, _all_deps(s, v), Set{_Site}(), t, true)
     elseif f.f === Core.Intrinsics.pointerref && !isempty(args)
-        _load!(s, out, T, args, UInt(0))
+        _load!(s, out, T, args, UInt(0), true)
     elseif f.f === Core.tuple || f.f === Base.Broadcast.broadcasted
         _container!(s, out, id, args, T)
     elseif f.f !== nothing && _is_alias_call(f, args)
@@ -715,8 +784,16 @@ function _read_flow!(s::_MemoryFlow, out::_Value, id::Int, f::FuncRef,
         # `x[1:2]` is a new array
         _reading_call!(s, out, id, args)
     else
-        path = _among(f.f, (Core.getfield, Base.getfield)) ? _field_path(A, args) : UInt(0)
-        _load!(s, out, T, args, path)
+        is_getfield = _among(f.f, (Core.getfield, Base.getfield))
+        path = is_getfield ? _field_path(A, args) : UInt(0)
+        # Reading an element (`getindex`, `memoryrefget`, `Dict`), or an unknown field of a non-array,
+        # reaches into the container's contents; `getfield(::Array, :ref)` / `getfield(::MemoryRef, :mem)` stays on the array itself.
+        deref = if is_getfield
+            path == 0 && !(widen_type(A.type) <: Union{Array,Core.GenericMemory,Core.GenericMemoryRef})
+        else
+            true
+        end
+        _load!(s, out, T, args, path, deref)
     end
     return nothing
 end
@@ -725,8 +802,9 @@ end
 function _unknown_call_flow!(s::_MemoryFlow, out::_Value, id::Int, f::FuncRef,
         callees::Vector{Operand}, T::TypeRef)
     # The code of a derivative, static or not, takes care of its tape and of its shadows: as for an `OpaqueClosure`
-    derivative = !isempty(callees) &&
-                 _operand_type(s, callees[1]).type <: _StaticClosure
+    derivative = !isempty(callees) && (
+        _operand_type(s, callees[1]).type <: _StaticClosure ||
+        _is_derivative_code(_operand_type(s, callees[1])))
     if f.f !== nothing && !derivative && !(f in _INDIRECT_CALLS) &&
        !(f.f isa Core.OpaqueClosure)
         types = _map_types(a -> _operand_type(s, a).type, callees)
@@ -749,7 +827,21 @@ function _unknown_call_flow!(s::_MemoryFlow, out::_Value, id::Int, f::FuncRef,
             rule === :recurse && return _called_function!(s, out, id, T, callees, types)
         end
     end
-    # The author of a rule answers for what it writes
+    # Reverse derivative closures write active data into their tape (arg 1) and shadow arguments (second half):
+    # record those writes without recursing into the derivative IR, so raw constant `ADPrep`s are still caught.
+    if derivative && length(callees) >= 2 && _operand_type(s, callees[2]).type <: Tape
+        deps = BitSet()
+        for a in callees[2:end]
+            union!(deps, _all_deps(s, _value(s, a)))
+        end
+        _write!(s, _targets(s, callees[2]), deps, Set{_Site}())
+        n_sh = (length(callees) - 2) ÷ 2
+        for j in (length(callees) - n_sh + 1):length(callees)
+            _write!(s, _targets(s, callees[j]), deps, Set{_Site}())
+        end
+    end
+    # Unanalyzed call (dynamic callee, opaque closure, or rule whose body was not inspected)
+    s.known[] = false
     _reading_call!(s, out, id, callees)
     return nothing
 end
@@ -822,7 +914,7 @@ function _memory_flow(entry::Block, index::_AnalysisIndex, arg_types::TypeList,
         Set{_Site}(),
         Dict{UInt,Constant}(), _MemoryAccess[],
         Int[], Tuple{Int,Int}[], Dict{_Site,Set{UInt}}(), Ref(true), Ref(false), Ref(0),
-        Ref(0))
+        Ref(0), Ref(true))
     constants = _constant_edges!(Tuple{Operand,_FlowKey}[], index)
     while s.changed[]
         s.changed[] = false
@@ -868,7 +960,7 @@ function _memory_flow(entry::Block, index::_AnalysisIndex, arg_types::TypeList,
         end
     end
     return _MemorySummary(
-        s.accesses, s.objects, returned, fields, result, kept, _held_objects(s))
+        s.accesses, s.objects, returned, fields, result, kept, _held_objects(s), s.known[])
 end
 # Forward mode does not differentiate the code of such a function, so it makes no copy of what this code stores: a rule
 # looks at the derivatives that it writes into constant memory
@@ -897,17 +989,17 @@ end
 # When its code cannot be read, a function may read and write all that it receives.
 function _unknown_summary(types::TypeList, any_memory::Bool, suppose::Bool)
     every = BitSet(eachindex(types))
-    sites = Set{_Site}(_Site(_SITE_ARG, k % UInt, 0)
+    sites = Set{_Site}(_Site(_SITE_ARG, k % UInt, _PATH_DEEP)
     for k in eachindex(types)
     if _is_memory_arg(types[k]) || any_memory && _holds_memory(types[k]))
     accesses = _MemoryAccess[_MemoryAccess(
                                  write, 0, x, copy(every), write ? sites : Set{_Site}(),
                                  0, Int[], Tuple{Int,Int}[],
-                                 false)
+                                 false, true)
                              for x in sites for write in (true, false)
                              if suppose || !write]
     return _MemorySummary(accesses, Dict{UInt,Constant}(), sites,
-        Dict{UInt,Set{_Site}}(), every, Set{_Site}(), Set{_Site}())
+        Dict{UInt,Set{_Site}}(), every, Set{_Site}(), Set{_Site}(), false)
 end
 
 # The caller only looks at the memory and at what is written there, not at where the function does it. Without this, a
@@ -920,18 +1012,32 @@ function _for_callers!(summary::_MemorySummary)::_MemorySummary
             push!(summary.returned, a.site)
     end
     empty!(summary.kept)
+    # Remember which reads may follow a value-carrying write inside the callee (`order = 1`) so callers detect
+    # write-then-read of constant memory that happens within a single call.
+    writes = _MemoryAccess[a for a in summary.accesses
+                           if a.write && (!isempty(a.deps) || !isempty(a.objects))]
+    after_write = Set{_Site}()
+    for r in summary.accesses
+        !r.write && any(w -> _may_follow(r, w), writes) && push!(after_write, r.site)
+    end
     # A write into several objects has one access for each, with the same set of objects: numbered, it is compared once
     numbers, known = IdDict{Set{_Site},Int}(), Dict{Set{_Site},Int}()
-    seen = Set{Tuple{Bool,_Site,BitSet,Int,Bool}}()
+    seen = Set{Tuple{Bool,_Site,BitSet,Int,Bool,Bool}}()
     filter!(summary.accesses) do a
         n = get!(numbers, a.objects) do
             filter!(x -> x.kind != _SITE_LOCAL, a.objects)
             get!(known, a.objects, length(known) + 1)
         end
-        key = (a.write, a.site, a.deps, n, a.proven)
+        key = (a.write, a.site, a.deps, n, a.proven, a.elem)
         key in seen && return false
         push!(seen, key)
         return true
+    end
+    for i in eachindex(summary.accesses)
+        a = summary.accesses[i]
+        ord = !a.write && a.site in after_write ? 1 : 0
+        a.order == ord || (summary.accesses[i] = _MemoryAccess(
+            a.write, a.idx, a.site, a.deps, a.objects, ord, a.loops, a.arms, a.proven, a.elem))
     end
     return summary
 end
@@ -1045,7 +1151,7 @@ end
 
 function _site_description(x::_Site, objects::Dict{UInt,Constant}, arg_types::TypeList)
     if x.kind == _SITE_ARG
-        x.id == 1 && return "an object captured by the function"
+        x.id == 1 && return "an object captured by the function and therefore declared constant"
         return "its argument $(Int(x.id) - 1), of type `$(_show_string(arg_types[Int(x.id)].type))`, which is constant"
     end
     c = objects[x.id]

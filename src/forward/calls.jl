@@ -98,7 +98,7 @@ function _forward_call!(
         _forward_intrinsic!(c)
     elseif c.fn.f isa Core.Builtin
         _forward_builtin!(c)
-    elseif c.ct.type === Nothing && _is_nothing(c.df) && !_may_write_numbers(c)
+    elseif c.ct.type === Nothing && _is_nothing(c.df) && !_writes_derivative(c)
         primal!()
     else
         _forward_function!(c)
@@ -163,14 +163,27 @@ Base.@constprop :none function _may_return_shared(c::_FwdCall)::Bool
     summary = _memory_summary(tt, c.b.config, c.b.world)
     return !isempty(summary.returned) || any(!isempty, values(summary.fields))
 end
-# Whether a derivative can leave the call through memory, constant memory included: writing an active value into it must
-# throw
-function _may_write_numbers(c::_FwdCall)::Bool
-    function holds_numbers(T::TypeRef)
-        return (!isbitstype(T.type) || _has_kernel_array(T)) &&
-               _activity(T.type) != ACT_CONST
+# Whether a derivative can leave the call through memory: that of an argument which has a tangent, or constant memory,
+# where writing an active value must throw. A lock is modified, but holds no derivative.
+Base.@constprop :none function _writes_derivative(c::_FwdCall)::Bool
+    c.F.type <: Core.OpaqueClosure && return true
+    types = vcat(TypeList[c.F.type], c.types)
+    tt = TypeRef(_tuple_type(types))
+    Base.isdispatchtuple(tt.type) || return true
+    if c.fn.f !== nothing
+        argt = TypeRef(_tuple_type(c.types))
+        rule = resolve_forward_rule(c.fn, argt.type, c.b.config, c.b.world)
+        rule === :inactive && return false
+        rule !== :recurse && return true
     end
-    return holds_numbers(c.F) || any(holds_numbers, c.types.refs)
+    active = BitSet(k + 1 for k in eachindex(c.ds) if !_is_nothing(c.ds[k]))
+    filter!(k -> _activity(types[k].type) != ACT_CONST, active)
+    summary = _memory_summary(tt, c.b.config, c.b.world)
+    summary.known || return true
+    return any(summary.accesses) do a
+        _loses_derivative(a, active) ||
+            a.write && a.site.kind == _SITE_ARG && Int(a.site.id) in active
+    end
 end
 
 #=
@@ -494,6 +507,13 @@ Base.@constprop :none function _forward_function!(c::_FwdCall)
     c.fn.f === Threads.threading_run && Base.isdispatchelem(c.types[1].type) &&
         return _forward_threads!(c)
     c.fn.f in (_record_tasks!, _replay_tasks!) && return _forward_tasks!(c)
+    # Precision scopes and forward wrappers reveal their callee after IR normalization.
+    # Give a known closure the same code identity as a direct opaque call.
+    if c.fn.f isa Core.OpaqueClosure
+        named = _opaque_function(c.fn)
+        op = Operand(named.f)
+        c = _with_callee(c, named, op, op, c.df, eachindex(c.args))
+    end
     FT = c.F
     FT.type isa DataType && FT.type <: Core.OpaqueClosure &&
         return _forward_opaque!(c, precision)
@@ -759,22 +779,14 @@ function _forward_opaque!(c::_FwdCall, precision::Operand)
     b = c.b
     ds = _materialize_tangents!(c)
     mask = _active_mask(Operand(nothing), ds)
-    if c.fn.f === nothing
-        _is_nothing(precision) ||
-            _throw_unsupported_forward("`setprecision` of a function only known when it runs")
-        discard = c.typ.type <: Base.IEEEFloat &&
-                  _count_uses(b.source, _ssa_key(c.idx)) == 0
-        cfg = _with_discarded_result(b.config, discard)
-        _unpack_result!(c,
-            _emit_helper!(b, c.block, _call_opaque,
-                Operand[Operand(cfg), Operand(Val(mask)), _width_val(b),
-                    c.f, c.vals..., Operand(nothing), ds...]))
-    else
-        callee = get(
-            b.in_progress, _Key(((c.fn.f::Core.OpaqueClosure).source, mask)), nothing)
-        callee === nothing && (callee = _opaque_plan(
-            c.fn.f, mask, b.config; world = b.world, in_progress = b.in_progress).closure)
-        _call_plan!(c, FuncRef(callee), precision, Operand(nothing), ds)
-    end
+    _is_nothing(precision) ||
+        _throw_unsupported_forward("`setprecision` of a function only known when it runs")
+    discard = c.typ.type <: Base.IEEEFloat &&
+              _count_uses(b.source, _ssa_key(c.idx)) == 0
+    cfg = _with_discarded_result(b.config, discard)
+    _unpack_result!(c,
+        _emit_helper!(b, c.block, _call_opaque,
+            Operand[Operand(cfg), Operand(Val(mask)), _width_val(b),
+                c.f, c.vals..., Operand(nothing), ds...]))
     return nothing
 end

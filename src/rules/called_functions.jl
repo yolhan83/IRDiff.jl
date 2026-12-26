@@ -44,7 +44,9 @@ end
 Forward pass of `f(xs[1]...)`.
 """
 function record_call(outer::_Outer, plan::CompiledADPlan, f, xs::Tuple, shadows::Tuple)
-    tapes = ntuple(_ -> _empty_tape(plan.tape_type.type), length(xs))
+    # Read in the type of the pass, which the compiler knows
+    T = _first_argument(plan.fwds_mc)
+    tapes = map(_ -> _empty_tape(T), xs)
     ys = _run_lanes(outer, plan.fwds_mc,
         _each_lane(
             (tape, x, dx) -> (tape, f, x..., nothing, dx...), tapes, xs, shadows))
@@ -76,6 +78,7 @@ function replay_call(
     return map(g -> g === nothing ? nothing : Base.tail(g), grads)
 end
 
+_first_argument(::MistyClosure{<:Core.OpaqueClosure{A}}) where {A} = fieldtype(A, 1)
 _run_lanes(::Nothing, mc::MistyClosure, lanes::Tuple{Tuple}) = (_call_ad(mc, lanes[1]...),)
 function _run_lanes(outer::IRDiffConfig, mc::MistyClosure, lanes::Tuple)
     xs = lanes[1]
@@ -106,7 +109,8 @@ end
 function argument_activity(value::Bool, x, dx)::ActivityKind
     value && return ACT_ACTIVE
     dx === nothing && return ACT_CONST
-    return classify_type(Core.Typeof(x)) == ACT_MIXED ? ACT_MIXED : ACT_DUPLICATED
+    act = classify_type(Core.Typeof(x))
+    return act == ACT_CONST ? ACT_CONST : act == ACT_MIXED ? ACT_MIXED : ACT_DUPLICATED
 end
 "The shadow that the passes of a function expect, from the one that a rule receives."
 passed_shadow(::Nothing, act::ActivityKind) = nothing

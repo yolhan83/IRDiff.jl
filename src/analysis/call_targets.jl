@@ -104,6 +104,35 @@ end
 # An array whose elements are in memory, with a shadow. A value array (`SVector`, `Diagonal` of an `SVector`) has none:
 # its `getindex` is differentiated as any call
 _is_memory_array_type(T::TypeRef)::Bool = _is_array_type(T) && !_is_value_array(T.type)
+const _ABSTRACT_SETINDEX = which(Base.setindex!, Tuple{AbstractArray,Any,Vararg{Any}})
+const _ABSTRACT_ARRAY_NAME = Base.typename(AbstractArray)
+function _array_ndims(T::TypeRef)::Int
+    T.type isa DataType || return 0
+    S = T.type
+    while true
+        S.name === _ABSTRACT_ARRAY_NAME && return _params(S)[2]::Int
+        S === Any && return 0
+        S = supertype(S)
+    end
+end
+# Whether `A` can be written through `setindex!` (or has a dedicated `prim_getindex_rev!` / GPU gather).
+# Read-only `AbstractArray` wrappers that compute elements on the fly (e.g. `_BatchBroadcastArray`, custom views)
+# do not define `setindex!`: differentiating `getindex` by recursing into its body handles them in general.
+function _is_writable_array(A::TypeRef, world::UInt)::Bool
+    T = TypeRef(widen_type(A.type))
+    T.type isa DataType && T.type <: AbstractArray || return false
+    (T.type <: Array || T.type <: PartialMatrix || is_gpu_array_type(T)) && return true
+    Base.isconcretetype(T.type) || return true
+    E = TypeRef(_eltype(T.type))
+    _only_method(
+        TypeRef(Tuple{typeof(Base.setindex!),T.type,E.type,Int}),
+        _ABSTRACT_SETINDEX, world) || return true
+    N = _array_ndims(T)
+    N <= 1 && return false
+    return !_only_method(
+        TypeRef(Tuple{typeof(Base.setindex!),T.type,E.type,Vararg{Int,N}}),
+        _ABSTRACT_SETINDEX, world)
+end
 function _is_memory_element_access(
         ctx, fn::FuncRef, args::Vector{Operand}, typ::TypeRef, act::ActivityKind)::Bool
     (fn.f === Base.getindex || fn.f === Core.memoryrefget) && !isempty(args) &&

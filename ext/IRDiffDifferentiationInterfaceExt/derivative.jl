@@ -7,14 +7,14 @@
 # the output seed from the runtime value) and again during execution, and builds seeds whose type follows the runtime primal value rather than the
 # compiled plan (internal errors on union or inactive
 # returns). This preparation compiles the plan without executing the primal, and execution
-# runs a single `execute_ad!` sweep whose seed is resolved from the runtime output inside
+# runs a single reverse sweep whose seed is resolved from the runtime output inside
 # IRDiff.
 struct IRDiffReverseDerivativePrep{SIG,P<:IRDiff.ADPrep} <: DI.DerivativePrep{SIG}
     _sig::Val{SIG}
     adprep::P
 end
 
-function DI.prepare_derivative_nokwarg(
+@inline function DI.prepare_derivative_nokwarg(
         strict::Val,
         f::F,
         backend::IRDiff.AutoIRDiff,
@@ -36,7 +36,7 @@ function DI.prepare_derivative_nokwarg(
     x_act = IRDiff._input_activity(x)
     acts = (IRDiff.ACT_CONST, x_act, ctx_acts...)
     cfg = IRDiff.IRDiffConfig(backend)
-    adprep = IRDiff.prepare_ad(f, x, ctx_vals...; activities = acts, config = cfg)
+    adprep = IRDiff._prepare_reverse(f, (x, ctx_vals...), acts, cfg)
     # Array-valued outputs: the single-sweep reverse derivative is only defined for
     # scalar outputs. Delegate to DI's generic fallback (PushforwardSlow -> one pullback
     # per output basis element). Tuple/struct/Union outputs keep
@@ -80,7 +80,7 @@ end
 # Such a call is nonsensical (a backend as the output storage); these intersection
 # methods delegate to DI's generic mutating preparation via `invoke`, preserving the
 # pre-existing behavior exactly.
-function DI.prepare_derivative_nokwarg(
+@inline function DI.prepare_derivative_nokwarg(
         strict::Val,
         f::F,
         backend::IRDiff.AutoIRDiff,
@@ -131,7 +131,8 @@ end
 ) where {F,C}
     DI.check_prep(f, prep, backend, x, contexts...)
     ctx_vals = _unwrap_contexts(contexts...)
-    y, rgrads, shadows = IRDiff.execute_ad!(prep.adprep, nothing, f, x, ctx_vals...)
+    ad = prep.adprep
+    y, rgrads, shadows = IRDiff._execute_prepared!(ad.plan.fwds_mc, ad, nothing, f, x, ctx_vals...)
     a = IRDiff._extract_arg_grad(rgrads[2], shadows[2], x)
     return (y, _reverse_derivative_result(y, a, x, prep.adprep))
 end
