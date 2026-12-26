@@ -736,7 +736,7 @@ end
 # They return new memory, without anything of their arguments
 const _NEW_MEMORY = (
     Core.memorynew, Base.similar, Base.zeros, Base.ones,
-    make_shadow, extract_fshadow, zero_tangent, zero_tangent_batch)
+    make_shadow, _zero_immutable_shadow, extract_fshadow, zero_tangent, zero_tangent_batch)
 
 function _call_flow!(s::_MemoryFlow, out::_Value, id::Int, stmt::Expr, T::TypeRef)
     call = _extract_call(stmt)

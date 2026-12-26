@@ -22,6 +22,7 @@ const _PlainFloat = Union{Base.IEEEFloat,Complex{<:Base.IEEEFloat}}
     # a GPU
     T <: Union{_PlainFloat,Tuple{_PlainFloat,Vararg{_PlainFloat}}} && return false
     T <: Union{Bool,Base.BitInteger} && return true
+    T <: Enum && isprimitivetype(T) && return true
     Base.has_free_typevars(T) && return false
     Base.issingletontype(T) && return true
     return _inactive(T)

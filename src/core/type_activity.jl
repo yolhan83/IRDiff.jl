@@ -58,7 +58,8 @@ end
 end
 
 @inline function is_inactive_type(::Type{T})::Bool where {T}
-    if T === Int || T <: Integer || T === Bool || T === Symbol || T === DataType ||
+    if T === Int || T <: Integer || (T <: Enum && isprimitivetype(T)) ||
+       T === Bool || T === Symbol || T === DataType ||
        T <: Type || T === UnionAll || T === Nothing || T === Missing || T === Module ||
        T <: IO || T <: AbstractString || T === Char || T <: CartesianIndex ||
        T <: AbstractUnitRange || T <: AbstractRange{<:Integer} || T === Colon ||

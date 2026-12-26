@@ -108,11 +108,11 @@ const _ABSTRACT_SETINDEX = which(Base.setindex!, Tuple{AbstractArray,Any,Vararg{
 const _ABSTRACT_ARRAY_NAME = Base.typename(AbstractArray)
 function _array_ndims(T::TypeRef)::Int
     T.type isa DataType || return 0
-    S = T.type
+    S::DataType = T.type
     while true
         S.name === _ABSTRACT_ARRAY_NAME && return _params(S)[2]::Int
         S === Any && return 0
-        S = supertype(S)
+        S = supertype(S)::DataType
     end
 end
 # Whether `A` can be written through `setindex!` (or has a dedicated `prim_getindex_rev!` / GPU gather).

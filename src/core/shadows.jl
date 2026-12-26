@@ -398,6 +398,9 @@ end
     fill!(dx, zero(T))
     return dx
 end
+@inline _zero_immutable_shadow(el) = _may_share(typeof(el)) ?
+                                     _zero_field(el, IdDict{Any,Any}()) :
+                                     _zero_field_noshare(el)
 @inline function zero_shadow!(dx::AbstractArray{T}) where {T}
     if T <: Number && Base.isconcretetype(T)
         fill!(dx, zero(T))
@@ -409,9 +412,7 @@ end
             if ismutable(dx[i])
                 zero_shadow!(dx[i])
             else
-                el = dx[i]
-                dx[i] = _may_share(typeof(el)) ? _zero_field(el, IdDict{Any,Any}()) :
-                        _zero_field_noshare(el)
+                dx[i] = _zero_immutable_shadow(dx[i])
             end
         end
     end

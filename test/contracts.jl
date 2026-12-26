@@ -1002,6 +1002,20 @@ end
 @noinline _ct_use_bc_pair(w::_CtBCBox) = sum(Base.Broadcast.materialize(w.val[1])) +
                                          sum(Base.Broadcast.materialize(w.val[2]))
 
+@enum _CtEnum _CT_A _CT_B
+struct _CtWithEnum
+    x::Float64
+    mode::_CtEnum
+end
+struct _CtActiveEnumStruct <: Enum{Int}
+    x::Float64
+end
+const _CT_OPAQUE_PAIR = Base.Experimental.@opaque (x::Float64, y::Float64) -> x * y
+function _ct_opaque_union(x::Float64, flag::Bool)
+    y = flag ? x : nothing
+    return _CT_OPAQUE_PAIR(x, y)
+end
+
 @testset "OpaqueClosure, stored-and-returned objects & forward globals" begin
     x0 = [3.0, 2.0]
     R_nw = AutoIRDiff(chainrules_warn = false, boxes_warn = false)
@@ -1375,5 +1389,41 @@ end
             f_overwrite_nothing_with_vec, f_int_union)
             @test DI.gradient(fn, R_nw, xv)≈DI.gradient(fn, F_nw, xv) rtol=1e-12
         end
+    end
+
+    @testset "OpaqueClosure called with Union argument in forward mode" begin
+        @test DI.derivative(x -> _ct_opaque_union(x, true), F_nw, 2.5) ≈ 5.0
+        @test_throws ArgumentError DI.derivative(
+            x -> _ct_opaque_union(x, false), F_nw, 2.5)
+    end
+
+    @testset "Primitive Enum inactivity and non-primitive Enum subtypes" begin
+        @test IRDiff.is_inactive_type(_CtEnum)
+        @test !IRDiff.is_inactive_type(_CtActiveEnumStruct)
+        @test IRDiff.zero_tangent(_CT_A) === nothing
+        @test IRDiff.zero_tangent(_CtWithEnum(3.0, _CT_A)) === _CtWithEnum(0.0, _CT_A)
+        @test IRDiff.zero_tangent(_CtActiveEnumStruct(3.0)) === _CtActiveEnumStruct(0.0)
+        @test DI.pushforward(
+            w -> w.mode == _CT_A ? w.x^2 : w.x^3, F_nw, _CtWithEnum(3.0, _CT_A),
+            (_CtWithEnum(1.0, _CT_A),)) == (6.0,)
+        @test DI.pushforward(
+            e -> e.x^2, F_nw, _CtActiveEnumStruct(3.0),
+            (_CtActiveEnumStruct(1.0),)) == (6.0,)
+    end
+
+    @testset "zero_shadow! forward rule on shared-reference containers and immutables" begin
+        f_shared(x::Float64) = begin
+            v = [x, 2x]
+            a = [(v, v)]
+            IRDiff.zero_shadow!(a)
+            return a[1][1][1]
+        end
+        @test DI.derivative(f_shared, AutoIRDiffForward(; chunksize = 1), 3.0) == 0.0
+        @test DI.gradient(
+            x -> f_shared(x[1]) + x[2]^2, AutoIRDiffForward(; chunksize = 2),
+            [3.0, 4.0]) == [0.0, 8.0]
+        @test DI.gradient(
+            x -> IRDiff.zero_shadow!((x[1], x[2]))[1] + x[2]^2,
+            AutoIRDiffForward(; chunksize = 2), [3.0, 4.0]) == [0.0, 8.0]
     end
 end

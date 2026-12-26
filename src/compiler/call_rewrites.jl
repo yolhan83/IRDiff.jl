@@ -1148,7 +1148,8 @@ function _collect_plain_broadcasts(block::Block)::Set{Int}
         if stmt isa Operand
             _raw(stmt) isa SSAValue && push!(work, _id(stmt))
         elseif stmt isa Core.PiNode
-            stmt.val isa SSAValue && push!(work, stmt.val.id)
+            op = Operand(stmt.val)
+            _raw(op) isa SSAValue && push!(work, _id(op))
         elseif stmt isa Expr
             stmt.head === :new && push!(out, id)
             for a in _operands(stmt.args[2:end])

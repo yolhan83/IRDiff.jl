@@ -313,6 +313,11 @@ end
     return (y, zero_tangent_batch(Val(B), y))
 end
 @inline function forward_rule(
+        ::Val{B}, ::typeof(_zero_immutable_shadow), xs::Tuple{Any}, dxs::Tuple) where {B}
+    y = _zero_immutable_shadow(xs[1])
+    return (y, zero_tangent_batch(Val(B), y))
+end
+@inline function forward_rule(
         ::Val{B}, ::typeof(_add_copy!), xs::Tuple{Any,Any}, dxs::Tuple) where {B}
     _add_copy!(xs...)
     dxs[2] === nothing && return (nothing, nothing)

@@ -740,8 +740,22 @@ function _forward_split!(c::_FwdCall)
 end
 
 # Is every type of the call concrete or a `Union` of concrete types, with at most 4 signatures as in the union splitting
-# of Julia? Not for closures of Julia and `BigFloat`, nor if a signature has no method: `forward_call` only fails if it
-# is met
+# of Julia? Not for closures of Julia and `BigFloat`, nor if a signature has no method (or rejects the arguments of an
+# `_OpaqueFunction` wrapper): `forward_call` only fails if a dead branch is actually met at run time.
+function _has_call_target(sig::TypeRef, world::UInt)::Bool
+    ps = _params(sig.type)
+    if !isempty(ps)
+        F = TypeRef(ps[1])
+        if _is_opaque_function(F)
+            O = _opaque_type_of(F)
+            O.type isa DataType || return false
+            A = TypeRef(_params(O.type)[1])
+            return TypeRef(_tuple_type(_params_from(sig.type, 2))).type <: A.type
+        end
+    end
+    return Base._which(sig.type; world, raise = false) !== nothing
+end
+
 function _is_split_call(FT::TypeRef, argts::TypeList, world::UInt)::Bool
     FT.type <: Core.OpaqueClosure && return false
     n = 1
@@ -755,7 +769,7 @@ function _is_split_call(FT::TypeRef, argts::TypeList, world::UInt)::Bool
         n <= 4 || return false
     end
     for sig in _split_signatures(FT, argts)
-        Base._which(sig.type; world, raise = false) === nothing && return false
+        _has_call_target(sig, world) || return false
     end
     return true
 end

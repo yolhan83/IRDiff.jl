@@ -35,16 +35,18 @@ function _restore_tangents!(saved::Tuple)
     foreach(s -> s === nothing || _restore_memory!(s), saved)
     return nothing
 end
-@inline forward_rule(::typeof(make_shadow), xs::Tuple{Any}, dxs::Tuple) = (
-y = make_shadow(xs[1]); (y, zero_tangent(y)))
-@inline function augmented_rule(
-        config::ReverseConfig, ::typeof(make_shadow), xs::Tuple{Any}, ::Tuple)
-    y = make_shadow(xs[1])
-    return (y, result_shadow(config, y), nothing)
-end
-@inline function reverse_rule(config::ReverseConfig, ::typeof(make_shadow), dy, _,
-        xs::Tuple{Any}, ::Tuple)
-    return (by_value(config, 1) ? zero_rgrad(Core.Typeof(xs[1])) : nothing,)
+for f in (make_shadow, _zero_immutable_shadow)
+    @eval @inline forward_rule(::typeof($f), xs::Tuple{Any}, dxs::Tuple) = (
+    y = $f(xs[1]); (y, zero_tangent(y)))
+    @eval @inline function augmented_rule(
+            config::ReverseConfig, ::typeof($f), xs::Tuple{Any}, ::Tuple)
+        y = $f(xs[1])
+        return (y, result_shadow(config, y), nothing)
+    end
+    @eval @inline function reverse_rule(config::ReverseConfig, ::typeof($f), dy, _,
+            xs::Tuple{Any}, ::Tuple)
+        return (by_value(config, 1) ? zero_rgrad(Core.Typeof(xs[1])) : nothing,)
+    end
 end
 for f in (zero_tangent, zero_component, _zero_shared, _is_fwd_inactive, zero_tangent_batch,
     _check_const_write, _is_zero_tangent)
