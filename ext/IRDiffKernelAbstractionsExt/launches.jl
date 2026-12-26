@@ -174,8 +174,11 @@ function _record(config::ReverseConfig, args::Tuple, call)
     kernel = similar(kernel, call.f)
     sites, _ = _memory(config.ad, kernel, context, call.xs)
     # The two passes have the same groups: the second one computes again what depends on them
-    kw = _with_groups(kernel, kw, context, call.xs)
-    context = _context(kernel, kw)::KA.CompilerMetadata
+    kw_groups = _with_groups(kernel, kw, context, call.xs)
+    if kw_groups !== kw
+        kw = kw_groups
+        context = _context(kernel, kw)::KA.CompilerMetadata
+    end
     items, groups = _counts(context)
     call = call_with_memory(
         with_launch(call, _launcher(kernel, kw)), sites, items, groups)

@@ -749,6 +749,39 @@ const GLOBAL_BUFFER = zeros(N)
     end
 end
 
+@kernel function growing_loop!(y, @Const(x), n)
+    i = @index(Global)
+    @inbounds begin
+        s = y[i]
+        for k in 1:n
+            s = sin(s) + x[i] * k
+        end
+        y[i] = s
+    end
+end
+
+@testset "Speculative tape capacity and pool reuse" begin
+    # Speculative single-pass forward must hit on repeated launches, roll back cleanly when loop bounds grow,
+    # and stay exact on subsequent smaller launches and second derivatives (with pooled tape/tangent workspaces).
+    v = [(-1.0)^i * 0.25 for i in 1:N]
+    for A in ARRAYS
+        xA, vA = A(X), A(v)
+        for n in (2, 2, 6, 6, 3)
+            f(z) = (y = copy(z); run!(growing_loop!, y, z, n); sum(y))
+            @test isapprox(
+                Array(DI.gradient(f, REV, xA)), Array(DI.gradient(f, FWD, xA)); rtol = 1e-6)
+        end
+        for n in (2, 5, 3)
+            f(z) = (y = copy(z); run!(growing_loop!, y, z, n); sum(y))
+            hv = Array(DI.hvp(f, DI.SecondOrder(FWD, REV), xA, (vA,))[1])
+            h = 1e-5
+            ref = (Array(DI.gradient(f, FWD, A(X .+ h .* v))) .-
+                   Array(DI.gradient(f, FWD, A(X .- h .* v)))) ./ 2h
+            @test isapprox(hv, ref; rtol = 1e-5, atol = 1e-6)
+        end
+    end
+end
+
 @testset "A function defined again" begin
     @eval changing(t) = t^2
     @eval @kernel function follows!(y, @Const(x))

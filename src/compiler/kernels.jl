@@ -57,7 +57,11 @@ end
 const _KNOWN_KERNELS = Set{_Key}()
 # The code already made for the device: each launch asks for it. The world is in the key, so a function defined again is read again.
 const _KERNEL_CODE = Dict{_Key,Any}()
-_clear_known_kernels!() = (empty!(_KNOWN_KERNELS); empty!(_KERNEL_CODE); nothing)
+_clear_known_kernels!() = (empty!(_KNOWN_KERNELS);
+empty!(_KERNEL_CODE);
+empty!(_tape_pool());
+empty!(_memory_pool());
+nothing)
 function _cached_code(make::F, @nospecialize(key::Tuple)) where {F}
     key = _Key((key..., get_world_counter()))
     found = lock(() -> get(_KERNEL_CODE, key, nothing), _PLAN_CACHE_LOCK)
