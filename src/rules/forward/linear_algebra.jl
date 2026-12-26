@@ -9,13 +9,21 @@
 
 const _Arr = AbstractArray{<:Number}
 
+# Unlike scalar tangent addition, array arithmetic allocates an independent result.
+# A later write through the result must never reach the surviving operand's tangent.
+@inline _array_sum_tangent(y, a, b) = to_tangent(y, _tadd(a, b))
+@inline _array_sum_tangent(y, a::AbstractArray, ::Nothing) = to_tangent(y, copy(a))
+@inline _array_sum_tangent(y, ::Nothing, b::AbstractArray) = to_tangent(y, copy(b))
+@inline _array_difference_tangent(y, a, b) = to_tangent(y, _tsub(a, b))
+@inline _array_difference_tangent(y, a::AbstractArray, ::Nothing) = to_tangent(y, copy(a))
+
 @inline function forward_rule(::typeof(+), xs::Tuple{_Arr,_Arr}, dxs::Tuple)
     y = xs[1] + xs[2]
-    return (y, to_tangent(y, _tadd(dxs[1], dxs[2])))
+    return (y, _array_sum_tangent(y, dxs[1], dxs[2]))
 end
 @inline function forward_rule(::typeof(-), xs::Tuple{_Arr,_Arr}, dxs::Tuple)
     y = xs[1] - xs[2]
-    return (y, to_tangent(y, _tadd(dxs[1], _tneg(dxs[2]))))
+    return (y, _array_difference_tangent(y, dxs[1], dxs[2]))
 end
 
 @inline function forward_rule(

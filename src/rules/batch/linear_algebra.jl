@@ -44,7 +44,7 @@ end
     (d1 === nothing && d2 === nothing) && return (y, nothing)
     return (y,
         TangentBatch(ntuple(
-            b -> to_tangent(y, _tadd(_lane(d1, b), _lane(d2, b))), Val(B))))
+            b -> _array_sum_tangent(y, _lane(d1, b), _lane(d2, b)), Val(B))))
 end
 @inline function forward_rule(
         ::Val{B}, ::typeof(-), xs::Tuple{_Arr,_Arr}, dxs::Tuple) where {B}
@@ -53,7 +53,7 @@ end
     (d1 === nothing && d2 === nothing) && return (y, nothing)
     return (y,
         TangentBatch(ntuple(
-            b -> to_tangent(y, _tadd(_lane(d1, b), _tneg(_lane(d2, b)))), Val(B))))
+            b -> _array_difference_tangent(y, _lane(d1, b), _lane(d2, b)), Val(B))))
 end
 
 # Matrix-vector `*` with BLAS-3 GEMM batching for `A * [dx_1 ... dx_B]`

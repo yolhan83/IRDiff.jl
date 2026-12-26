@@ -37,11 +37,13 @@ Adapt.@adapt_structure KernelSubtapes
                                                                                                                eltype(C);
 nothing)
 @inline _place(s::KernelStack, k::Int) = (k - 1) * s.items + s.item
+# All work-items signal the same flag. The host checks it only after the launch completes.
+function device_overflow! end
 @inline function _write_entry!(s::KernelStack{E}, k::Int, x) where {E}
     if k <= s.capacity
         @inbounds s.data[_place(s, k)] = convert(E, x)
     elseif s.overflow != 0
-        @inbounds s.count[s.overflow] = Int32(1)
+        device_overflow!(s.count, s.overflow)
     end
     return nothing
 end
@@ -68,7 +70,7 @@ nothing)
     base = _stack_ptr(s)
     next = base + n
     _set_ptr!(s, next)
-    next > s.capacity && s.overflow != 0 && (@inbounds s.count[s.overflow] = Int32(1))
+    next > s.capacity && s.overflow != 0 && device_overflow!(s.count, s.overflow)
     return base
 end
 @inline function _retreat_tape!(s::KernelStack, n::Int)::Int

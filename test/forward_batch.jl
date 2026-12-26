@@ -173,6 +173,48 @@ function f_inplace!(y, x)
     return nothing
 end
 
+@testset "Independent array tangents" begin
+    x = [2.0, 3.0]
+    for (op, side) in ((+, 1), (+, 2), (-, 1), (-, 2))
+        d = ones(2)
+        args(v) = side == 1 ? (v, nothing) : (nothing, v)
+        _, dy = IRDiff.forward_rule(op, (x, x), args(d))
+        expected = op === (-) && side == 2 ? -d : d
+        @test dy == expected
+        dy[1] = 9
+        @test d == ones(2)
+        batch = IRDiff.TangentBatch((d, 2d))
+        _, ds = IRDiff.forward_rule(Val(2), op, (x, x), args(batch))
+        @test ds.vals == (expected, 2expected)
+        ds.vals[1][1] = 8
+        ds.vals[2][1] = 7
+        @test batch.vals == (ones(2), fill(2.0, 2))
+    end
+end
+
+@testset "Reject overlapping pushforward destinations before writes" begin
+    x, y, d = ones(4), fill(2.0, 4), fill(3.0, 4)
+    p = IRDiff.prepare_pushforward_inplace(f_inplace!, y, x)
+    for dest in (x, y, d)
+        @test_throws ArgumentError IRDiff.value_and_pushforward!(
+            p, dest, f_inplace!, y, x, d)
+    end
+    b = IRDiff.prepare_pushforward_inplace(f_inplace!, y, x; width = 2)
+    tx = (d, 2d)
+    buf = fill(4.0, 5)
+    views = (view(buf, 1:4), view(buf, 2:5))
+    dest = copy(d)
+    for ty in ((dest, dest), views, (tx[2], copy(d)), (copy(d), y))
+        @test_throws ArgumentError IRDiff.value_and_pushforward_batch!(
+            b, ty, f_inplace!, y, x, tx)
+    end
+    q = IRDiff.prepare_pushforward(identity, x; width = 2)
+    @test_throws ArgumentError IRDiff.value_and_pushforward_batch!(
+        q, views, identity, x, tx)
+    @test (x, y, d, tx[2], buf) ==
+          (ones(4), fill(2.0, 4), fill(3.0, 4), fill(6.0, 4), fill(4.0, 5))
+end
+
 function f_inplace_matvec!(y, x)
     mul!(y, A4, x)
     y .+= x .^ 2

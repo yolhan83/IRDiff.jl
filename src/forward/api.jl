@@ -145,6 +145,28 @@ end
     d -> _check_tangent(x, d), dx.vals);
 nothing)
 
+# Validate all destinations before resetting the first one. A lane can overlap a later
+# seed even when its own input and output are disjoint.
+@inline _buffer_overlap(a, b) = a === b && ismutable(a)
+@inline _buffer_overlap(a::AbstractArray, b::AbstractArray) = Base.mightalias(a, b)
+@inline _buffer_overlap(a::Tuple, b) = any(x -> _buffer_overlap(x, b), a)
+@inline _buffer_overlap(a, b::Tuple) = any(x -> _buffer_overlap(a, x), b)
+@inline _buffer_overlap(a::Tuple, b::Tuple) = any(x -> _buffer_overlap(x, b), a)
+@noinline _throw_forward_overlap() = throw(ArgumentError(
+    "IRDiff.value_and_pushforward!: output buffers must be disjoint from the primal, input tangents and each other."))
+@inline function _check_forward_buffers(ty::Tuple, y, x, tx::Tuple)
+    _buffer_overlap(y, tx) && _throw_forward_overlap()
+    for i in eachindex(ty)
+        d = ty[i]
+        (_buffer_overlap(d, y) || _buffer_overlap(d, x) || _buffer_overlap(d, tx)) &&
+            _throw_forward_overlap()
+        for j in 1:(i - 1)
+            _buffer_overlap(d, ty[j]) && _throw_forward_overlap()
+        end
+    end
+    return nothing
+end
+
 _forward_contexts(p, ctx) = ctx
 # Context tangent buffers are scratch memory reset on every call: when an outer pass
 # differentiates through a captured `ForwardADPrep`, tie them to the call inputs so they
@@ -254,12 +276,16 @@ Same as [`value_and_pushforward`](@ref), writing the derivative into `dy`.
 """
 @inline function value_and_pushforward!(
         prep::ForwardADPrep{false}, dy, f::F, x, dx, contexts::Vararg{Any,N}) where {F,N}
+    _check_forward_buffers((dy,), nothing, x, (dx,))
     y, d = execute_forward!(prep, f, x, dx, contexts...)
     _copy_tangent!(dy, d)
     return (y, dy)
 end
 @inline function value_and_pushforward!(
         prep::ForwardADPrep{true}, dy, f!::F, y, x, dx, contexts::Vararg{Any,N}) where {F,N}
+    _check_forward_buffers((dy,), y, x, (dx,))
+    _check_tangent(x, dx)
+    _check_tangent(y, dy)
     if typeof(dy) === typeof(y)
         execute_forward_inplace!(prep, f!, y, reset_tangent(dy), x, dx, contexts...)
     else
@@ -360,6 +386,7 @@ Same as [`value_and_pushforward_batch`](@ref), writing the `B` directional deriv
         y, _ = value_and_pushforward!(prep, ty[1], f, x, tx[1], contexts...)
         return (y, ty)
     end
+    _check_forward_buffers(ty, nothing, x, tx)
     y, d = execute_forward_batch!(prep, f, x, TangentBatch(tx), contexts...)
     _copy_tangent_batch!(ty, d)
     return (y, ty)
@@ -374,6 +401,9 @@ end
         value_and_pushforward!(prep, ty[1], f!, y, x, tx[1], contexts...)
         return (y, ty)
     end
+    _check_forward_buffers(ty, y, x, tx)
+    _check_tangent_batch(x, TangentBatch(tx))
+    foreach(d -> _check_tangent(y, d), ty)
     if ty isa NTuple{B,typeof(y)}
         dy = TangentBatch(map(reset_tangent, ty))
         execute_forward_inplace_batch!(prep, f!, y, dy, x, TangentBatch(tx), contexts...)

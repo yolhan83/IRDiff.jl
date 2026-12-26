@@ -461,6 +461,10 @@ function IRDiff.device_passes(config::ReverseConfig, signature::Type{<:Tuple},
     return IRDiff.kernel_passes(
         config, DEVICE, _is_unsupported, signature, activities; aliased)
 end
+@inline function IRDiff.device_overflow!(counts, i::Int)
+    Atomix.set!(Atomix.IndexableRef(counts, (i,)), Int32(1), Atomix.monotonic)
+    return nothing
+end
 @inline function IRDiff.device_atomic_add!(a, x, i::Int)
     Atomix.modify!(Atomix.IndexableRef(a, (i,)), +, x, Atomix.monotonic)
     return nothing

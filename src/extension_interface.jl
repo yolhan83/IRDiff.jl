@@ -18,6 +18,7 @@ const _EXTENSION_INTERFACE = (
     :_call_ad,                   # runs a closure of a plan
     :_fit_dret,                  # the cotangent that the reverse pass takes, from that of the caller
     :_can_reverse_again,         # whether the reverse pass can run several times after one forward pass
+    :_check_forward_buffers,  # validate all lanes before a sequence of single-direction calls
     :_check_input,               # throws for an argument that has no derivative, such as an integer
     :cotangent_type,             # type of the gradient with respect to an argument of this type
     :_input_activity,            # activity of the argument to differentiate
@@ -46,7 +47,7 @@ const _EXTENSION_INTERFACE = (
     :call_with_memory, :with_launch, :local_array, :private_array, :device_item, :device_group,
     :kernel_barrier, :depends_on_groups, :is_of_the_item,
     :kernel_passes, :device_passes, :kernel_call, Symbol("@kernel_rules"), :record_kernel,
-    :atomic_add!, :device_atomic_add!, :_linear_index, :device_array,
+    :atomic_add!, :device_atomic_add!, :device_overflow!, :_linear_index, :device_array,
     :_may_alias,
     :scatter!, :has_scatter, :is_gpu_array, # `dx[idx...] .+= dy` on a GPU, see `rules/arrays/indexing.jl`
     :_is_ignored_rule,           # a function whose rules of other packages are not used

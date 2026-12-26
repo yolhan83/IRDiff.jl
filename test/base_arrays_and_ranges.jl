@@ -52,6 +52,16 @@ struct Labelled
     n::Int
 end
 
+@testset "Fold init before the first block" begin
+    f(x) = mapreduce(identity, +, x; init = 1e16)^2
+    for n in (63, 64, 65, 129), b in (FWD, REV)
+        x = [-1e16; ones(n - 1)]
+        y, g = DI.value_and_gradient(f, b, x)
+        @test y == f(x) == (n - 1)^2
+        @test g == fill(2.0 * (n - 1), n)
+    end
+end
+
 @testset "Base: cumsum and cumprod" begin
     for g in (cumsum, cumprod)
         @test check(x -> sum(w .* g(x) .^ 2))

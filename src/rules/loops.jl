@@ -487,18 +487,8 @@ function _reduce_loop(kw::NamedTuple, ::typeof(reduce), op, x::AbstractArray)
 end
 function _reduce_loop(kw::@NamedTuple{init::I}, ::typeof(mapreduce),
         f::F, op::O, x::AbstractArray) where {I,F,O}
-    # As in Base, `init` is returned as it is when there is nothing to reduce, and enters `op` without conversion
-    isempty(x) && return kw.init
-    R = Base.promote_op(op, I, Base.promote_op(f, eltype(x)))
-    if (op === Base.:+ || op === Base.add_sum) && length(x) > _SUM_INNER_BLOCK &&
-       R <: Number && Base.isconcretetype(R)
-        return op(kw.init, _mapreduce_loop(f, op, x))
-    end
-    v = op(kw.init, f(x[1]))
-    for i in 2:length(x)
-        v = op(v, f(x[i]))
-    end
-    return v
+    # Grouping the tail before init can change the primal enough to select another branch.
+    return _irc_mapreduce_init(kw, f, op, x)
 end
 # A function that counts its calls sees those that Base makes to start a reduction over `dims`: one with zero for the sums, one
 # with one for the products, those of a first slice for `max` and `min`, which give the value that all the results start from

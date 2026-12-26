@@ -252,6 +252,7 @@ function DI.value_and_pushforward!(
         y, _ = IRDiff.value_and_pushforward_batch!(prep.fwdprep, ty, f, x, tx, ctx...)
         return (y, ty)
     elseif W == 1
+        IRDiff._check_forward_buffers(ty, nothing, x, tx)
         ys = map(
             (dy, dx) -> IRDiff.value_and_pushforward!(prep.fwdprep, dy, f, x, dx, ctx...)[1],
             ty, tx)
@@ -379,6 +380,7 @@ function DI.value_and_pushforward!(
         IRDiff.value_and_pushforward_batch!(prep.fwdprep, ty, f!, y, x, tx, ctx...)
         return (y, ty)
     elseif W == 1
+        IRDiff._check_forward_buffers(ty, y, x, tx)
         foreach(
             (dy, dx) -> IRDiff.value_and_pushforward!(
                 prep.fwdprep, dy, f!, y, x, dx, ctx...),

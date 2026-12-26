@@ -760,6 +760,25 @@ end
     end
 end
 
+@testset "Shared overflow flag for single and bulk writes" begin
+    n = 256
+    counts = zeros(Int32, n + 1)
+    stack = IRDiff.KernelStack(zeros(n), counts, 0, n + 1, 0, n, 1)
+    for bulk in (false, true)
+        fill!(counts, 0)
+        Threads.@threads for i in 1:n
+            item = IRDiff._of_item(stack, i)
+            if bulk
+                IRDiff._advance_tape!(item, 2)
+            else
+                IRDiff._write_entry!(item, 2, 1.0)
+            end
+        end
+        @test counts[end] == 1
+        @test all(iszero, stack.data)
+    end
+end
+
 @testset "Speculative tape capacity and pool reuse" begin
     # Speculative single-pass forward must hit on repeated launches, roll back cleanly when loop bounds grow,
     # and stay exact on subsequent smaller launches and second derivatives (with pooled tape/tangent workspaces).
@@ -802,7 +821,8 @@ include("../jet/extensions.jl")
     for (name, own) in (
         :IRDiffKernelInterfaceExt => [rules; IRDiff.device_derivative; IRDiff.device_passes;
                                       IRDiff.device_array; IRDiff.device_atomic_add!;
-                                      IRDiff.device_item; IRDiff.device_group;
+                                      IRDiff.device_overflow!; IRDiff.device_item;
+                                      IRDiff.device_group;
                                       IRDiff.classify_type;
                                       IRDiff.is_inactive_type; IRDiff.KernelArray],
         :IRDiffKernelAbstractionsExt => [rules; IRDiff._is_ignored_rule;
