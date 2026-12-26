@@ -2,7 +2,7 @@
 
 A rule gives the derivative of a function instead of its code. Most code needs none: IRDiff differentiates loops,
 branches, mutation, structs and linear algebra itself. A rule is for code that IRDiff cannot differentiate (a call to C,
-a `try`), or whose derivative is simpler or faster written by hand.
+a `try` that catches an error), or whose derivative is simpler or faster written by hand.
 
 IRDiff reads the rules of two formats, the same ones that other backends read:
 

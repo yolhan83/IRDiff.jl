@@ -137,8 +137,8 @@ second = DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff())
 only(DI.hvp(threaded_sum, second, x, ([1.0, 0.0, 0.0, 0.0],)))
 ```
 
-The loop back runs one task after the other, so threads help less than for a gradient. Reverse over forward throws for a
-function with `@threads`.
+The loop back runs one task after the other, so threads help less than for a gradient. Reverse over forward and reverse
+over reverse throw for a function with `@threads` (and are not supported for OhMyThreads either).
 
 ## OhMyThreads
 

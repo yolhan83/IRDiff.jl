@@ -25,7 +25,7 @@ IRDiff aims at a right derivative or an error. This page lists what throws, then
 | `Threads.@threads` loop that assigns a variable of the function (`s += x[i]`) | error | error | one element of an array for each group of iterations |
 | `Threads.@spawn`, other tasks | error | error | `tmap`, `tmapreduce` of OhMyThreads, or parallelize around the differentiation |
 | `TaskLocalValue` of OhMyThreads | error | error | `WithTaskIndex`, see [Multithreading](@ref) |
-| `Threads.Atomic`, `@atomic` update of an active value | error | error | one element of an array for each group of iterations |
+| Atomic read-modify-write update of an active value (`atomic_add!`, `@atomic a.v += x`, `@atomicswap`, `@atomicreplace`) | error | error | one element of an array for each group of iterations |
 | `ccall` and `llvmcall` on active values, LAPACK without rule (`schur`, `qr` with pivots) | error | error | a rule |
 | `qr` of a matrix with more columns than rows, last columns of its square `Q` | error | error | `Matrix(F.Q)` |
 | Number rebuilt from its bits (`reinterpret`), or written through them (`reinterpret(Int64, y)[1] = i`) | error | error | a rule |
@@ -46,11 +46,11 @@ IRDiff aims at a right derivative or an error. This page lists what throws, then
 | `deepcopy` of an immutable object that holds numbers | error | yes | `copy` of its arrays |
 | Array or `Dict` whose values hold both numbers and arrays (a struct with a `Float64` and a `Vector{Float64}`) | error | yes | one array for the numbers, another one for the arrays |
 | Array of structs with a field of abstract type, built by a comprehension | error | yes | a concrete type of field |
-| `sum(f, v)` over structs, with `SecondOrder(AutoIRDiff(), AutoIRDiffForward())` | error | yes | `AutoIRDiff()` alone, or a loop |
 | `A \ b` where `A` has more rows than columns, or fewer, and not a full rank | error | error | a full rank |
-| Reverse mode inside reverse mode | error | | `AutoIRDiff()` alone, see [Combinations](@ref) |
+| Local `Core.OpaqueClosure` (`@opaque`) capturing an active value | error | error | a regular closure |
+| `Threads.@threads` or OhMyThreads with reverse over forward or reverse over reverse | error | | `AutoIRDiff()` (`SecondOrder(AutoIRDiffForward(), AutoIRDiff())`) |
 
-`Dict`s and `IdDict`s of active values, `BigFloat` with all its digits, `setprecision(f, n)`, `deepcopy`, lists and trees, `@goto`, comprehensions, generators, `while`, keyword arguments, `sort`,
+`Dict`s and `IdDict`s of active values, `BigFloat` with all its digits, `setprecision(f, n)`, `deepcopy`, lists and trees, `@goto`, comprehensions, generators, `while`, keyword arguments, `sort`, `Core.OpaqueClosure` (constant or passed as an argument), reverse mode inside reverse mode (see [Combinations](@ref)),
 arrays and dictionaries of structs or of arrays, vectors whose length changes (`push!`, `pop!`, `append!`, `insert!`, `filter!`...), complex numbers, and
 the factorizations `cholesky`, `lu`, `qr`, thin `svd`, and `eigen` and `eigvals` of symmetric matrices work.
 
@@ -224,7 +224,8 @@ DI.gradient(with_ref, AutoIRDiff(), [1.0, 2.0])
 - **Your own methods of Base functions** (`size`, `similar`, `==`, `copyto!`...) must keep the meaning of those of Julia: a
   `size` that modifies its argument, or a `similar` whose content is used, gives a wrong derivative.
 - **A prepared object** holds memory that is reused: do not share it between tasks, and
-  do not run it again inside the function that it differentiates. Plain arrays returned by
+  do not run it again inside the function that it differentiates (a DifferentiationInterface preparation captured by an
+  outer derivative gets its own workspace). Plain arrays returned by
   [`value_and_gradient`](@ref) are copied (use [`value_and_gradient!`](@ref) to avoid allocating), but mutable fields
   inside a hybrid ([`Mixed`](@ref)) struct gradient alias the preparation's shadow memory and are overwritten by the
   next call.

@@ -181,8 +181,8 @@ with `juliac` installed):
 | Hessian, two columns per pass | ok |
 | `Revolve` checkpointing | ok |
 | In-place functions `f!(y, x)`, reverse and forward | ok |
-| `Float32` | ok |
-| DifferentiationInterface: `gradient`, `jacobian`, `hvp`, `hessian` | ok |
+| `Threads.@threads`, overwritten constants, `Float32` | ok |
+| DifferentiationInterface: `gradient`, `second_derivative`, `jacobian`, `hvp`, `hessian` (including `Dict`) | ok |
 
 Each binary gives exactly the same output as the same static preparation in a Julia session.
 For a dense real matrix exponential, a static plan uses a degree-13 Padé approximation with scaling and squaring.
@@ -200,7 +200,7 @@ On the machine of the benchmarks, a binary ran the gradient of a loop and of a b
 All call types must be known when the preparation is built. `static_prep` throws an `ArgumentError` if the
 differentiated code:
 
-- relies on runtime dispatch or dynamic compilation (`forward_call`, `_call_opaque`, or compiler entry points);
+- relies on runtime dispatch or dynamic compilation (`forward_call`, `_call_opaque`, `_run_opaque`, or compiler entry points);
 - uses a recursive forward-mode closure (`_RecursiveClosure`): rewrite the recursion as a loop or define a rule;
 - creates an `OpaqueClosure` at run time, captures variables in an `OpaqueClosure`, or exceeds 64 lowered closure
   arguments.
@@ -214,4 +214,4 @@ differentiated code:
 
 - GPU arrays;
 - `setprecision` and `BigFloat`;
-- reverse mode over forward mode, and forward mode over forward mode.
+- reverse mode over forward mode, reverse mode over reverse mode, and forward mode over forward mode.

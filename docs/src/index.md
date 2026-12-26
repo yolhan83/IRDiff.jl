@@ -18,7 +18,7 @@ DI.value_and_gradient(f, AutoIRDiff(), [1.0, 2.0, 3.0])
 - **Right or an error.** A construct that IRDiff cannot differentiate throws, see [Limitations](@ref). At branch
   points, the derivative follows the taken side unless a rule specifies another convention.
 
-IRDiff needs Julia 1.13: it works on the internals of the compiler.
+IRDiff needs Julia 1.13 or 1.14: it works on the internals of the compiler.
 
 ## Benchmarks
 

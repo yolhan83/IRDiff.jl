@@ -35,7 +35,7 @@ DI.hvp(f, AutoIRDiff(), x, ([1.0, 0.0, 0.0],))
 | `AutoIRDiff()` | `AutoForwardDiff()` | supported |
 | Enzyme or Mooncake | IRDiff | fails with an error of these packages |
 | IRDiff | Enzyme or Mooncake | refused with an error |
-| `AutoIRDiff()` | `AutoIRDiff()` | refused with an error: use `AutoIRDiff()` alone |
+| `AutoIRDiff()` | `AutoIRDiff()` | supported (except `@threads` and OhMyThreads); `AutoIRDiff()` alone (`SecondOrder(AutoIRDiffForward(), AutoIRDiff())`) is usually faster for Hessians and HVPs |
 
 ```@example so
 DI.hessian(f, DI.SecondOrder(ADTypes.AutoForwardDiff(), AutoIRDiff()), x)
