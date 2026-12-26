@@ -321,9 +321,11 @@ end
 @inline _element_shadow(x::T) where {T} = is_inactive_type(T) ? nothing :
                                           _as_shadow(x, Val(ACT_DUPLICATED))
 
-# Shadow of the same type as `x`: what the shadow `sh` leaves out (`nothing`) is taken from `x`
+# Shadow of the same type as `x`: what the shadow `sh` leaves out (`nothing`) is taken from `x`.
+# Route through `_zero_immutable_shadow` so outer forward/batch AD uses its rule instead of
+# stepping into `IdDict` (`jl_eqtable_get`), and non-sharing types skip `IdDict` allocation.
 @inline _shadow_like(x::T, ::Nothing) where {T} = is_inactive_type(T) ? x :
-                                                  _zero_field(x, IdDict{Any,Any}())
+                                                  _zero_immutable_shadow(x)
 @inline _shadow_like(x::T, sh::T) where {T} = sh
 @inline @generated function _shadow_like(x::T, sh::S) where {T,S}
     S <: T && return :(sh)

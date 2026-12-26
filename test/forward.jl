@@ -689,3 +689,39 @@ end
     @test isempty(modules)
 end
 end # module
+
+function _rec_det_minor(M::AbstractMatrix{T}) where {T}
+    n = size(M, 1)
+    n == 1 && return M[1, 1]
+    n == 2 && return M[1, 1] * M[2, 2] - M[1, 2] * M[2, 1]
+    s = zero(T)
+    for col in 1:n
+        sub = M[2:n, [1:(col - 1); (col + 1):n]]
+        s += (-1)^(1 + col) * M[1, col] * _rec_det_minor(sub)
+    end
+    return s
+end
+
+@testset "Recursive forward plan with loop sum (_RecursiveClosure)" begin
+    # Regression: `_reorder_sums` (active at `width == 1`) copies `StructuredIRCode` before
+    # `_compile_forward_plan` fills `rec.closure`; `deepcopy_internal` must keep the same cell.
+    A = [2.0 0.3 -0.1 0.2;
+         -0.2 1.8 0.4 -0.3;
+         0.1 -0.5 2.2 0.1;
+         0.3 0.2 -0.2 1.9]
+    d = det(A)
+    ref = d * inv(A)'
+    for cs in (1, 2, 4)
+        bk = AutoIRDiffForward(; chunksize = cs)
+        prep = DI.prepare_gradient(_rec_det_minor, bk, A)
+        @test DI.gradient(_rec_det_minor, prep, bk, A) ≈ ref
+        y, g = DI.value_and_gradient(_rec_det_minor, prep, bk, A)
+        @test y ≈ d
+        @test g ≈ ref
+    end
+    # Direct single-direction pushforward (`width == 1`)
+    dA = ones(size(A))
+    y, dy = IRDiff.value_and_pushforward(_rec_det_minor, A, dA)
+    @test y ≈ d
+    @test dy ≈ sum(ref .* dA)
+end

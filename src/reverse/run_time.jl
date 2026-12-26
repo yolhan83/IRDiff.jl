@@ -91,7 +91,9 @@ Core.setfield!(s, field, something(saved)); nothing)
     Core.setfield!(ds, field, _zero_component(dv))
     return dv
 end
-@inline _zero_component(v) = _zero_field(v, IdDict{Any,Any}())
+# Route through `_zero_immutable_shadow` so outer forward/batch AD stops at its rule instead of
+# differentiating through `IdDict` (`jl_eqtable_get`), and non-sharing types skip `IdDict` allocation.
+@inline _zero_component(v) = _zero_immutable_shadow(v)
 @inline _zero_component(v::Number) = is_inactive_type(typeof(v)) ? v : zero(v)
 
 # Type of the values that the field `fld` of a `T` may hold

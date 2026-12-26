@@ -75,6 +75,10 @@ mutable struct _RecursiveClosure{C<:_ForwardClosure}
     _RecursiveClosure{C}() where {C} = new{C}(false)
 end
 @inline (c::_RecursiveClosure{C})(args::Vararg{Any,N}) where {C,N} = (c.closure::C)(args...)
+# A recursive forward plan captures this cell before `compile.jl` fills `closure`.
+# IR passes that copy `StructuredIRCode` (e.g. `_reorder_sums`) must keep the same cell
+# rather than cloning an unfilled copy.
+Base.deepcopy_internal(c::_RecursiveClosure, ::IdDict) = c
 
 # Which arguments are active
 const _Mask = Tuple{Vararg{Bool}}

@@ -642,6 +642,48 @@ end
     end
 end
 
+@testset "Second-order F/R through closures capturing constant arrays (_shadow_like)" begin
+    # Regression: `shadow_of_new` calls `_shadow_like(x, nothing)` for constant array captures;
+    # routing through `_zero_immutable_shadow` lets outer forward/batch AD stop at its rule
+    # instead of differentiating into `IdDict` (`jl_eqtable_get`).
+    f_min_const(C, P) = minimum(j -> sum(abs2, view(C, j, :) .- view(P, 1, :)), axes(C, 1))
+    function f_kmeans_const(C, P)
+        return sum(axes(P, 1)) do i
+            Pi = view(P, i, :)
+            minimum(axes(C, 1)) do j
+                Cj = view(C, j, :)
+                mapreduce(abs2 ∘ -, +, Cj, Pi)
+            end
+        end
+    end
+
+    C = [0.2 -0.5 0.8;
+         -1.1 0.7 -0.3;
+         0.9 1.2 0.1]
+    P = [0.1 -0.4 0.9;
+         -1.0 0.6 -0.2;
+         0.8 1.1 0.2;
+         0.3 -0.6 0.7]
+    dC = ones(size(C))
+    ref_bk = SecondOrder(AutoForwardDiff(), AutoForwardDiff())
+
+    for fn in (f_min_const, f_kmeans_const)
+        ref_g, ref_hv = DI.gradient_and_hvp(fn, ref_bk, C, (dC,), DI.Constant(P))
+        ref_H = DI.hessian(fn, ref_bk, C, DI.Constant(P))
+        for cs in (1, 4)
+            bk = SecondOrder(AutoIRDiffForward(; chunksize = cs), R)
+            p_hvp = DI.prepare_hvp(fn, bk, C, (dC,), DI.Constant(P))
+            g, hv = DI.gradient_and_hvp(fn, p_hvp, bk, C, (dC,), DI.Constant(P))
+            @test g ≈ ref_g
+            @test only(hv) ≈ only(ref_hv)
+            @test only(DI.hvp(fn, p_hvp, bk, C, (dC,), DI.Constant(P))) ≈ only(ref_hv)
+
+            p_hess = DI.prepare_hessian(fn, bk, C, DI.Constant(P))
+            @test DI.hessian(fn, p_hess, bk, C, DI.Constant(P)) ≈ ref_H
+        end
+    end
+end
+
 import DifferentiationInterfaceTest as DIT
 @testset "DifferentiationInterfaceTest, second order" begin
     DIT.test_differentiation([R, SecondOrder(R, F)], DIT.default_scenarios();
