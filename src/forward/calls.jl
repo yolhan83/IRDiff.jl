@@ -247,10 +247,11 @@ function _forward_intrinsic!(c::_FwdCall)
 end
 function _forward_pointerset!(c::_FwdCall)
     (; b, e, block, vals, ds) = c
+    constant = _is_nothing(ds[1])
+    constant && _emit_unsupported!(c, "a write through a pointer to constant memory")
     _primal!(c)
-    if _is_nothing(ds[1])
-        _emit_unsupported!(c, "a write through a pointer to constant memory")
-    elseif _is_batched(b)
+    constant && return nothing
+    if _is_batched(b)
         _set_tangent!(c,
             _emit_helper!(b, block, tangent_pointerset_batch!,
                 Operand[_width_val(b), ds[1], vals[2], ds[2], vals[3:end]...]))
@@ -287,20 +288,24 @@ end
 
 function _forward_builtin!(::typeof(Core.setfield!), c::_FwdCall)::Bool
     (; vals, ds) = c
-    _check_stored_memory!(c, 3)
-    _primal!(c)
-    _set_tangent!(c,
-        _helper!(c, tangent_setfield!, tangent_setfield_batch!,
-            Operand[ds[1], vals[2], vals[3], ds[3], vals[4:end]...]))
-    return true
+    return _forward_store!(c, 3, tangent_setfield!, tangent_setfield_batch!,
+        Operand[ds[1], vals[2], vals[3], ds[3], vals[4:end]...])
 end
 function _forward_builtin!(::typeof(Core.memoryrefset!), c::_FwdCall)::Bool
     (; vals, ds) = c
-    _check_stored_memory!(c, 2)
-    _primal!(c)
-    _set_tangent!(c,
-        _helper!(c, tangent_memoryrefset!, tangent_memoryrefset_batch!,
-            Operand[ds[1], vals[2], ds[2], vals[3:end]...]))
+    return _forward_store!(c, 2, tangent_memoryrefset!, tangent_memoryrefset_batch!,
+        Operand[ds[1], vals[2], ds[2], vals[3:end]...])
+end
+# With no destination tangent, the helper only validates the write. Otherwise Base
+# must check the primal's bounds and type before the tangent is modified.
+function _forward_store!(c::_FwdCall, k::Int, @nospecialize(f), @nospecialize(batch),
+        args::Vector{Operand})::Bool
+    _check_stored_memory!(c, k)
+    constant = _is_nothing(c.ds[1])
+    constant || _primal!(c)
+    d = _helper!(c, f, batch, args)
+    constant && _primal!(c)
+    _set_tangent!(c, d)
     return true
 end
 # The argument `k`, an array, stored in memory without tangent, and written afterwards: the tangent written is not seen

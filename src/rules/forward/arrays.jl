@@ -17,12 +17,11 @@ Base.@propagate_inbounds function forward_rule(
         ::typeof(setindex!), xs::Tuple{AbstractArray,Any,Vararg}, dxs::Tuple)
     A, v = xs[1], xs[2]
     idx = Base.tail(Base.tail(xs))
+    dxs[1] === nothing && _check_const_write(dxs[2])
     setindex!(A, v, idx...)
-    _tangent_setindex!(dxs[1], v, dxs[2], idx...)
+    dxs[1] === nothing || _tangent_setindex!(dxs[1], v, dxs[2], idx...)
     return (A, dxs[1])
 end
-@inline _tangent_setindex!(::Nothing, v, ::Nothing, idx...) = nothing
-@inline _tangent_setindex!(::Nothing, v, dv, idx...) = _check_const_write(dv)
 @inline function _zero_slice!(dst::AbstractArray{T}, src) where {T}
     if isconcretetype(T) && T <: Number
         return fill!(dst, zero(T))
@@ -78,10 +77,9 @@ end
 @inline _cat_tangent(x, dx) = dx === nothing ? zero(x) : dx
 
 @inline function forward_rule(::typeof(fill!), xs::Tuple{AbstractArray,Number}, dxs::Tuple)
+    dxs[1] === nothing && _check_const_write(dxs[2])
     fill!(xs[1], xs[2])
-    if dxs[1] === nothing
-        _check_const_write(dxs[2])
-    else
+    if dxs[1] !== nothing
         fill!(dxs[1], _to_element(convert(eltype(dxs[1]), xs[2]), dxs[2]))
     end
     return (xs[1], dxs[1])
@@ -98,11 +96,13 @@ end
 
 @inline function forward_rule(
         ::typeof(copyto!), xs::Tuple{AbstractArray,AbstractArray}, dxs::Tuple)
-    copyto!(xs[1], xs[2])
     ddst, dsrc = dxs
     if ddst === nothing
         _check_const_write(dsrc)
-    elseif dsrc === nothing
+        return (copyto!(xs[1], xs[2]), nothing)
+    end
+    copyto!(xs[1], xs[2])
+    if dsrc === nothing
         n = length(xs[2])
         n == length(ddst) ? _zero_slice!(ddst, xs[2]) :
         _zero_slice!(view(ddst, firstindex(ddst):(firstindex(ddst) + n - 1)), xs[2])
@@ -114,11 +114,13 @@ end
 @inline function forward_rule(::typeof(copyto!),
         xs::Tuple{AbstractArray,Integer,AbstractArray,Integer,Integer}, dxs::Tuple)
     dst, d0, src, s0, n = xs
-    copyto!(dst, d0, src, s0, n)
     ddst, dsrc = dxs[1], dxs[3]
     if ddst === nothing
         dsrc === nothing || _check_const_write(view(dsrc, s0:(s0 + n - 1)))
-    elseif dsrc === nothing
+        return (copyto!(dst, d0, src, s0, n), nothing)
+    end
+    copyto!(dst, d0, src, s0, n)
+    if dsrc === nothing
         _zero_slice!(view(ddst, d0:(d0 + n - 1)), view(src, s0:(s0 + n - 1)))
     else
         copyto!(ddst, d0, dsrc, s0, n)
@@ -150,10 +152,9 @@ end
 for f in (push!, pushfirst!)
     @eval @inline function forward_rule(
             ::typeof($f), xs::Tuple{AbstractVector,Any}, dxs::Tuple)
+        dxs[1] === nothing && _check_const_write(dxs[2])
         $f(xs[1], xs[2])
-        if dxs[1] === nothing
-            _check_const_write(dxs[2])
-        else
+        if dxs[1] !== nothing
             $f(dxs[1], _to_element(convert(eltype(xs[1]), xs[2]), dxs[2]))
         end
         return (xs[1], dxs[1])
@@ -161,10 +162,9 @@ for f in (push!, pushfirst!)
 end
 @inline function forward_rule(
         ::typeof(insert!), xs::Tuple{AbstractVector,Integer,Any}, dxs::Tuple)
+    dxs[1] === nothing && _check_const_write(dxs[3])
     insert!(xs...)
-    if dxs[1] === nothing
-        _check_const_write(dxs[3])
-    else
+    if dxs[1] !== nothing
         insert!(dxs[1], xs[2], _to_element(convert(eltype(xs[1]), xs[3]), dxs[3]))
     end
     return (xs[1], dxs[1])
@@ -172,13 +172,12 @@ end
 for f in (append!, prepend!)
     @eval @inline function forward_rule(
             ::typeof($f), xs::Tuple{AbstractVector,AbstractVector}, dxs::Tuple)
+        dxs[1] === nothing && _check_const_write(dxs[2])
         # Before the change: both may be the same vector
         items = dxs[1] === nothing ? nothing :
                 dxs[2] === nothing ? _zero_elements(xs[2]) : to_component(xs[2], dxs[2])
         $f(xs[1], xs[2])
-        if dxs[1] === nothing
-            _check_const_write(dxs[2])
-        else
+        if dxs[1] !== nothing
             $f(dxs[1], items)
         end
         return (xs[1], dxs[1])

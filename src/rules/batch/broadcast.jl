@@ -581,10 +581,12 @@ end
             Base.Broadcast.materialize!(dest,
                 _may_write_tangents(bc, _lane(d, 1)) ?
                 _inactive_values_batch(Val(B), bc, d) : bc), nothing)
-        # The derivative is computed apart, and must be zero
+        # Commit the broadcast only after validating every output tangent.
+        tmp = similar(dest)
         dtmp = zero_tangent_batch(Val(B), dest)
-        forward_rule(Val(B), Base.Broadcast.materialize!, xs, (dtmp, d))
+        forward_rule(Val(B), Base.Broadcast.materialize!, (tmp, bc), (dtmp, d))
         _check_const_write(dtmp)
+        copyto!(dest, tmp)
         return (dest, nothing)
     end
     style = Base.Broadcast.combine_styles(dest, bc)

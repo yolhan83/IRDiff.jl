@@ -601,12 +601,9 @@ end
 @inline function forward_rule(::typeof(_dict_set!), xs::Tuple{IdDict,Any,Any}, dxs::Tuple)
     d, v, key = xs
     dd, dv, _ = dxs
+    dd === nothing && dv !== nothing && _throw_const_write()
     _dict_set!(d, v, key)
-    if dd !== nothing
-        _dict_set!(dd, to_component(v, dv), key)
-    elseif dv !== nothing
-        _throw_const_write()
-    end
+    dd === nothing || _dict_set!(dd, to_component(v, dv), key)
     return (nothing, nothing)
 end
 @inline function forward_rule(::typeof(_dict_delete!), xs::Tuple{IdDict,Any}, dxs::Tuple)

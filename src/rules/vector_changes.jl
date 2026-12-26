@@ -424,16 +424,25 @@ function _keep_loop!(v::Vector{T}, kept) where {T}
     _assign!(v, w)
     return v
 end
-function _kept_positions(n::Int, removed)
-    keep = fill(true, n)
-    for i in (removed isa AbstractVector{Bool} ? findall(removed) : removed)
-        1 <= i <= n || throw(BoundsError(1:n, i))
-        keep[i] = false
+# Let Base interpret the indices (including logical masks) exactly once. Its compaction
+# can already have moved a prefix when a later index is invalid. The positions record
+# those moves too, in increasing order, so the sources have not yet been overwritten.
+@noinline function _kept_positions(v::Vector, removed)
+    positions = collect(eachindex(v))
+    try
+        deleteat!(positions, removed)
+    catch err
+        for (i, source) in enumerate(positions)
+            i == source || copyto!(v, i, v, source, 1)
+        end
+        err isa BoundsError && isdefined(err, :a) && err.a === positions &&
+            throw(BoundsError(v, err.i))
+        rethrow()
     end
-    return findall(keep)
+    return positions
 end
 _ER.inactive(::typeof(_kept_positions), args...) = nothing
-_deleteat_loop!(v::Vector, removed) = _keep_loop!(v, _kept_positions(length(v), removed))
+_deleteat_loop!(v::Vector, removed) = _keep_loop!(v, _kept_positions(v, removed))
 function _popfirst_loop!(v::Vector)
     isempty(v) && throw(ArgumentError("array must be non-empty"))
     x = v[1]
@@ -458,10 +467,6 @@ function _filter_loop(f::F, x::AbstractArray{T}) where {F,T}
     end
     return y
 end
-function _filter_loop!(f::F, v::Vector) where {F}
-    _assign!(v, _filter_loop(f, v))
-    return v
-end
 # Only a hint
 _sizehint_loop!(v::Vector, n) = v
 
@@ -471,15 +476,15 @@ function _rewritten_vector_change(f::FuncRef, args::Vector{Operand}, types::Type
 end
 _is_vector_change(f::FuncRef, types::TypeList)::Bool = _vector_change(f, types) !== nothing
 const _VECTOR_CHANGES = _functions([
-    filter, filter!, popfirst!, empty!, pushfirst!, sizehint!, resize!, deleteat!, append!,
+    filter, popfirst!, empty!, pushfirst!, sizehint!, resize!, deleteat!, append!,
     prepend!, insert!])
 function _vector_change(f::FuncRef, types::TypeList)::Union{Nothing,FuncRef}
     n = length(types)
     f in _VECTOR_CHANGES || return nothing
-    if n == 2 && (f.f === filter || f.f === filter!)
+    # Differentiate Base.filter! directly: the predicate can observe each compaction write.
+    if n == 2 && f.f === filter
         _is_cpu_array(types[2]) && !_inactive(types[2].type) || return nothing
-        f.f === filter && return FuncRef(_filter_loop)
-        return _is_cpu_vector(types[2]) ? FuncRef(_filter_loop!) : nothing
+        return FuncRef(_filter_loop)
     end
     n > 0 && _is_cpu_array(types[1]) && _is_cpu_vector(types[1]) &&
         !_inactive(types[1].type) || return nothing

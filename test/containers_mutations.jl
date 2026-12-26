@@ -2,6 +2,102 @@
 module ContainersMutationsTests
 include("helpers/containers.jl")
 
+@testset "deleteat! follows Base, including partial compaction on errors" begin
+    loss(x, idx) = (v = copy(x); deleteat!(v, idx); sum(abs2, v))
+    remove!(x, idx) = (deleteat!(x, idx); sum(x))
+    x = [1.0, 2.0, 3.0, 4.0, 5.0]
+    for b in (F, R)
+        for idx in (2, 2:4, [1, 4], Int[], Bool[0, 1, 0, 0, 1], trues(5))
+            expected = 2x
+            fill!(view(expected, idx), 0)
+            y, g = DI.value_and_gradient(loss, b, x, DI.Constant(idx))
+            @test y == loss(x, idx)
+            @test g == expected
+        end
+        for idx in ([2, 2], [3, 1], [1, 3, 3], [1, 3, 8], [0], [true], falses(6))
+            v, reference = copy(x), copy(x)
+            err = try
+                deleteat!(reference, idx)
+            catch e
+                e
+            end
+            @test err isa Union{ArgumentError,BoundsError}
+            @test_throws typeof(err) DI.value_and_gradient(remove!, b, v, DI.Constant(idx))
+            @test v == reference
+        end
+    end
+end
+
+@testset "filter! predicates observe the compacted prefix" begin
+    function selected(x)
+        v = copy(x)
+        filter!(e -> e > v[1], v)
+        return sum(v)
+    end
+    function interrupted(x)
+        filter!(e -> e == 3 ? error("stop filtering") : e > 0, x)
+        return sum(x)
+    end
+    for b in (F, R)
+        x = [-1.0, 2.0, 3.0]
+        @test DI.value_and_gradient(selected, b, x) == (selected(x), zeros(3))
+        v, reference = copy(x), copy(x)
+        @test_throws "stop filtering" interrupted(reference)
+        @test_throws "stop filtering" DI.value_and_gradient(interrupted, b, v)
+        @test v == reference
+    end
+end
+
+@testset "Refused forward stores leave constant buffers intact" begin
+    x = [3.0, 4.0]
+    for tx in ((ones(2),), (zeros(2), ones(2)))
+        for store in ((v, a) -> (a[1] = v[1]), (v, a) -> fill!(a, v[1]),
+            (v, a) -> push!(a, v[1]), (v, a) -> pushfirst!(a, v[1]),
+            (v, a) -> insert!(a, 2, v[1]), (v, a) -> append!(a, v),
+            (v, a) -> prepend!(a, v), (v, a) -> copyto!(a, v),
+            (v, a) -> (a .= sin.(v)), (v, a) -> map!(sin, a, v),
+            (v, a) -> copyto!(a, 2, v, 1, 1))
+            a = [10.0, 11.0]
+            f = (v, a) -> (store(v, a); sum(a))
+            @test_throws "constant" DI.pushforward(f, F, x, tx, DI.Constant(a))
+            @test a == [10.0, 11.0]
+        end
+        a = [10.0, 11.0]
+        update = (v, a) -> (a .= a .+ 0 .* v .+ 1; v[1])
+        @test DI.pushforward(update, F, x, tx, DI.Constant(a)) == map(first, tx)
+        @test a == [11.0, 12.0]
+        r = Ref(10.0)
+        field = (v, a) -> (a[] = v[1]; a[])
+        @test_throws "declared constant" DI.pushforward(field, F, x, tx, DI.Constant(r))
+        @test r[] == 10.0
+    end
+    # The compiler can refuse a write before calling the rule. Exercise the rules
+    # directly too, with the nonzero derivative in the last lane.
+    for prefix in ((), (Val(2),))
+        lanes(d) = isempty(prefix) ? d : IRDiff.TangentBatch((zero(d), d))
+        a = [10.0, 11.0]
+        for op in (push!, pushfirst!, fill!)
+            @test_throws "declared constant" IRDiff.forward_rule(prefix..., op,
+                (a, 8.0), (nothing, lanes(1.0)))
+        end
+        for op in (append!, prepend!, copyto!)
+            @test_throws "declared constant" IRDiff.forward_rule(prefix..., op,
+                (a, x), (nothing, lanes(x)))
+        end
+        @test_throws "declared constant" IRDiff.forward_rule(prefix..., insert!,
+            (a, 1, 8.0), (nothing, nothing, lanes(1.0)))
+        @test a == [10.0, 11.0]
+    end
+    table = IdDict(:a => 10.0)
+    @test_throws "declared constant" IRDiff.forward_rule(IRDiff._dict_set!,
+        (table, 8.0, :a), (nothing, 1.0, nothing))
+    @test table[:a] == 10.0
+    a = [10.0, 11.0]
+    part = (v, a) -> (copyto!(a, 2, v, 1, 1); v[2])
+    @test DI.pushforward(part, F, x, ([0.0, 1.0],), DI.Constant(a)) == (1.0,)
+    @test a == [10.0, 3.0]
+end
+
 # The reverse of a branch that only modifies memory was dropped: `push!` gives `nothing` once rewritten
 @noinline set_first!(v, x) = (v[1] = x; nothing)
 @noinline set_key!(d, x) = (d[:a] = x; nothing)

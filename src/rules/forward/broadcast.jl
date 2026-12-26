@@ -427,10 +427,12 @@ end
         _is_fwd_inactive(typeof(dest)) && return (
             Base.Broadcast.materialize!(
                 dest, _may_write_tangents(bc, d) ? _inactive_values(bc, d) : bc), nothing)
-        # The derivative is computed apart, and must be zero
+        # Commit the broadcast only after validating every output tangent.
+        tmp = similar(dest)
         dtmp = zero_component(dest)
-        forward_rule(Base.Broadcast.materialize!, xs, (dtmp, d))
+        forward_rule(Base.Broadcast.materialize!, (tmp, bc), (dtmp, d))
         _check_const_write(dtmp)
+        copyto!(dest, tmp)
         return (dest, nothing)
     end
     if dest isa Array

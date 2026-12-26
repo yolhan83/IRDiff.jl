@@ -25,14 +25,11 @@ Base.@propagate_inbounds function forward_rule(::Val{B}, ::typeof(setindex!),
         xs::Tuple{AbstractArray,Any,Vararg}, dxs::Tuple) where {B}
     A, v = xs[1], xs[2]
     idx = Base.tail(Base.tail(xs))
+    dxs[1] === nothing && _check_const_write(dxs[2])
     setindex!(A, v, idx...)
-    _tangent_setindex_batch!(Val(B), dxs[1], v, dxs[2], idx...)
+    dxs[1] === nothing || _tangent_setindex_batch!(Val(B), dxs[1], v, dxs[2], idx...)
     return (A, dxs[1])
 end
-@inline _tangent_setindex_batch!(
-::Val{B}, ::Nothing, v, ::Nothing, idx...) where {B} = nothing
-@inline _tangent_setindex_batch!(
-::Val{B}, ::Nothing, v, dv, idx...) where {B} = _check_const_write(dv)
 @inline function _tangent_setindex_batch!(
         ::Val{B}, dA::TangentBatch{B}, v, dv, idx...) where {B}
     if _all_scalar_indices(idx...)
@@ -93,11 +90,10 @@ end
 
 @inline function forward_rule(
         ::Val{B}, ::typeof(fill!), xs::Tuple{AbstractArray,Number}, dxs::Tuple) where {B}
-    fill!(xs[1], xs[2])
     dA, dv = dxs[1], dxs[2]
-    if dA === nothing
-        _check_const_write(dv)
-    else
+    dA === nothing && _check_const_write(dv)
+    fill!(xs[1], xs[2])
+    if dA !== nothing
         v_el = convert(eltype(@inbounds dA.vals[1]), xs[2])
         ntuple(Val(B)) do b
             fill!(@inbounds(dA.vals[b]), _to_element(v_el, _lane(dv, b)))
@@ -116,11 +112,13 @@ end
 
 @inline function forward_rule(::Val{B}, ::typeof(copyto!),
         xs::Tuple{AbstractArray,AbstractArray}, dxs::Tuple) where {B}
-    copyto!(xs[1], xs[2])
     ddst, dsrc = dxs[1], dxs[2]
     if ddst === nothing
         _check_const_write(dsrc)
-    elseif dsrc === nothing
+        return (copyto!(xs[1], xs[2]), nothing)
+    end
+    copyto!(xs[1], xs[2])
+    if dsrc === nothing
         n = length(xs[2])
         ntuple(Val(B)) do b
             db = @inbounds ddst.vals[b]
@@ -136,12 +134,14 @@ end
         xs::Tuple{AbstractArray,Integer,AbstractArray,Integer,Integer},
         dxs::Tuple) where {B}
     dst, d0, src, s0, n = xs
-    copyto!(dst, d0, src, s0, n)
     ddst, dsrc = dxs[1], dxs[3]
     if ddst === nothing
         dsrc === nothing ||
             _check_const_write(map(v -> view(v, s0:(s0 + n - 1)), dsrc.vals)...)
-    elseif dsrc === nothing
+        return (copyto!(dst, d0, src, s0, n), nothing)
+    end
+    copyto!(dst, d0, src, s0, n)
+    if dsrc === nothing
         src_v = view(src, s0:(s0 + n - 1))
         ntuple(b -> _zero_slice!(view(@inbounds(ddst.vals[b]), d0:(d0 + n - 1)), src_v),
             Val(B))
@@ -186,11 +186,10 @@ end
 for f in (push!, pushfirst!)
     @eval @inline function forward_rule(
             ::Val{B}, ::typeof($f), xs::Tuple{AbstractVector,Any}, dxs::Tuple) where {B}
-        $f(xs[1], xs[2])
         dA, dv = dxs[1], dxs[2]
-        if dA === nothing
-            _check_const_write(dv)
-        else
+        dA === nothing && _check_const_write(dv)
+        $f(xs[1], xs[2])
+        if dA !== nothing
             v_el = convert(eltype(xs[1]), xs[2])
             ntuple(b -> $f(@inbounds(dA.vals[b]), _to_element(v_el, _lane(dv, b))), Val(B))
         end
@@ -199,11 +198,10 @@ for f in (push!, pushfirst!)
 end
 @inline function forward_rule(::Val{B}, ::typeof(insert!),
         xs::Tuple{AbstractVector,Integer,Any}, dxs::Tuple) where {B}
-    insert!(xs...)
     dA, dv = dxs[1], dxs[3]
-    if dA === nothing
-        _check_const_write(dv)
-    else
+    dA === nothing && _check_const_write(dv)
+    insert!(xs...)
+    if dA !== nothing
         v_el = convert(eltype(xs[1]), xs[3])
         ntuple(b -> insert!(@inbounds(dA.vals[b]), xs[2], _to_element(v_el, _lane(dv, b))),
             Val(B))
@@ -214,14 +212,13 @@ for f in (append!, prepend!)
     @eval @inline function forward_rule(::Val{B}, ::typeof($f),
             xs::Tuple{AbstractVector,AbstractVector}, dxs::Tuple) where {B}
         dA, dv = dxs[1], dxs[2]
+        dA === nothing && _check_const_write(dv)
         # Before the change: both may be the same vector
         items = dv === nothing ? nothing :
                 ntuple(b -> to_component(xs[2], _lane(dv, b)), Val(B))
         zeros = dA === nothing || dv !== nothing ? nothing : _zero_elements(xs[2])
         $f(xs[1], xs[2])
-        if dA === nothing
-            _check_const_write(dv)
-        else
+        if dA !== nothing
             ntuple(b -> $f(@inbounds(dA.vals[b]), items === nothing ? zeros : items[b]),
                 Val(B))
         end
