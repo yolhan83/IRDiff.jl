@@ -112,7 +112,8 @@ end
                s.oc_world == oc_world && s.config === config && s.world == w
                 return s.closure(oc, args...)
             end
-            return _call_opaque_slow($cache, config, Val(Mask), TypeRef($A_call), oc, args...)
+            return _call_opaque_slow(
+                $cache, config, Val(Mask), TypeRef($A_call), oc, args...)
         end
     end
     return quote

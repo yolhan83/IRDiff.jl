@@ -894,7 +894,7 @@ const _CT_OC_NORM = Base.Experimental.@opaque (v::Vector{Float64},) -> sum(abs2,
 const _CT_OC_SQ = Base.Experimental.@opaque (a::Float64,) -> a^2
 const _CT_OC_CUBE = Base.Experimental.@opaque (a::Float64,) -> a^3
 const _CT_OC_MUT = Base.Experimental.@opaque (v::Vector{Float64}, a::Float64) -> (
-    v[1] += a^2; v[2] *= a; nothing)
+v[1] += a^2; v[2] *= a; nothing)
 const _CT_OC_VIEW = Base.Experimental.@opaque (v::Vector{Float64},) -> view(v, 1:2)
 const _CT_OC_UNTYPED = Base.Experimental.@opaque a -> a^2 + sin(a)
 const _CT_OC_UNTYPED_RET = Base.Experimental.@opaque (a::Any,) -> (a^2 + sin(a))::Float64
@@ -989,8 +989,10 @@ Base.getindex(a::_CtReadOnlyMat, i::Int, j::Int) = a.m[i, j] * (i + j)
         end
         for b in (R_nw, F_nw)
             @test DI.gradient(x -> _CT_OC_SQ(x[1]) * x[2], b, x0) ≈ [12.0, 9.0]
-            @test DI.gradient(x -> (v = copy(x); _CT_OC_MUT(v, x[1]); sum(v)), b, x0) ≈ [9.0, 3.0]
-            @test DI.gradient(x -> sum(abs2, _CT_OC_VIEW(x)), b, [3.0, 2.0, 5.0]) ≈ [6.0, 4.0, 0.0]
+            @test DI.gradient(x -> (v = copy(x); _CT_OC_MUT(v, x[1]); sum(v)), b, x0) ≈
+                  [9.0, 3.0]
+            @test DI.gradient(x -> sum(abs2, _CT_OC_VIEW(x)), b, [3.0, 2.0, 5.0]) ≈
+                  [6.0, 4.0, 0.0]
             @test DI.gradient(x -> _CT_OC_UNTYPED_RET(x[1]) * x[2], b, x0) ≈
                   [(6.0 + cos(3.0)) * 2.0, 9.0 + sin(3.0)]
             @test DI.gradient(x -> _CT_OC_VARARG(x[1], x[2]), b, x0) ≈ [6.0, 4.0]
@@ -1068,7 +1070,8 @@ Base.getindex(a::_CtReadOnlyMat, i::Int, j::Int) = a.m[i, j] * (i + j)
         f_gw_arg(x, oc) = (oc(x[1]); _CT_G_REF[] + x[2])
         for b in (R_nw, F_nw, AutoIRDiffForward(; chunksize = 2))
             @test_throws ArgumentError DI.gradient(f_gw_const, b, x0)
-            @test_throws ArgumentError DI.gradient(f_gw_arg, b, x0, DI.Constant(_CT_OC_GWRITE))
+            @test_throws ArgumentError DI.gradient(
+                f_gw_arg, b, x0, DI.Constant(_CT_OC_GWRITE))
         end
 
         # Local new_opaque_closure: active capture refused, constant capture allowed
@@ -1100,10 +1103,11 @@ Base.getindex(a::_CtReadOnlyMat, i::Int, j::Int) = a.m[i, j] * (i + j)
         for (b1, b2) in ((F_nw, F_nw), (F_nw, R_nw), (R_nw, F_nw), (R_nw, R_nw))
             # A discarded primal still leaves a live tape, including non-linear intermediates.
             for (fn, oc, expected) in (
-                    (f_pair, _CT_OC_VARARG_RET, [2.0, 2.0]),
-                    (f_one, _CT_OC_SINE, [exp(3.0) * cos(exp(3.0)) -
-                        exp(6.0) * sin(exp(3.0)), 0.0]),
-                    (f_one, _CT_OC_UNTYPED_RET, [2.0 - sin(3.0), 0.0]))
+                (f_pair, _CT_OC_VARARG_RET, [2.0, 2.0]),
+                (f_one, _CT_OC_SINE,
+                    [exp(3.0) * cos(exp(3.0)) -
+                     exp(6.0) * sin(exp(3.0)), 0.0]),
+                (f_one, _CT_OC_UNTYPED_RET, [2.0 - sin(3.0), 0.0]))
                 p = DI.prepare_gradient(fn, b1, x0, DI.Constant(oc))
                 g = x -> sum(DI.gradient(fn, p, b1, x, DI.Constant(oc)))
                 @test DI.gradient(g, b2, x0) ≈ expected
@@ -1120,16 +1124,20 @@ Base.getindex(a::_CtReadOnlyMat, i::Int, j::Int) = a.m[i, j] * (i + j)
         # Fast-cache invalidation when a custom rule is added at a newer world
         p_inval_r = DI.prepare_gradient(f_arg, R_nw, x0, DI.Constant(_CT_OC_INVAL))
         p_inval_f = DI.prepare_gradient(f_arg, F_nw, x0, DI.Constant(_CT_OC_INVAL))
-        @test DI.gradient(f_arg, p_inval_r, R_nw, x0, DI.Constant(_CT_OC_INVAL)) ≈ [12.0, 9.0]
-        @test DI.gradient(f_arg, p_inval_f, F_nw, x0, DI.Constant(_CT_OC_INVAL)) ≈ [12.0, 9.0]
+        @test DI.gradient(f_arg, p_inval_r, R_nw, x0, DI.Constant(_CT_OC_INVAL)) ≈
+              [12.0, 9.0]
+        @test DI.gradient(f_arg, p_inval_f, F_nw, x0, DI.Constant(_CT_OC_INVAL)) ≈
+              [12.0, 9.0]
         @eval ChainRulesCore.rrule(::typeof(_ct_inval_fn), a::Float64) = (
             a^2, dy -> (ChainRulesCore.NoTangent(), 100.0 * dy))
         @eval ChainRulesCore.frule((_, da), ::typeof(_ct_inval_fn), a::Float64) = (
             a^2, 100.0 * da)
         @test Base.invokelatest(
-            DI.gradient, f_arg, p_inval_r, R_nw, x0, DI.Constant(_CT_OC_INVAL)) ≈ [200.0, 9.0]
+            DI.gradient, f_arg, p_inval_r, R_nw, x0, DI.Constant(_CT_OC_INVAL)) ≈
+              [200.0, 9.0]
         @test Base.invokelatest(
-            DI.gradient, f_arg, p_inval_f, F_nw, x0, DI.Constant(_CT_OC_INVAL)) ≈ [200.0, 9.0]
+            DI.gradient, f_arg, p_inval_f, F_nw, x0, DI.Constant(_CT_OC_INVAL)) ≈
+              [200.0, 9.0]
     end
 
     @testset "Stored-and-returned objects & field/element constant-write separation" begin
@@ -1224,7 +1232,8 @@ Base.getindex(a::_CtReadOnlyMat, i::Int, j::Int) = a.m[i, j] * (i + j)
             return sum(b[1]) + sum(abs2, b[2])
         end
         for b in (R_nw, F_nw)
-            @test DI.gradient(f_push_const_and_act, b, x0, DI.Constant(A_const)) ≈ [6.0, 4.0]
+            @test DI.gradient(f_push_const_and_act, b, x0, DI.Constant(A_const)) ≈
+                  [6.0, 4.0]
             @test DI.gradient(f_bag_const_and_act, b, x0, DI.Constant(A_const)) ≈ [6.0, 4.0]
             @test DI.gradient(f_holder_promoted, b, x0) ≈ [6.0, 4.0]
         end
@@ -1245,8 +1254,10 @@ Base.getindex(a::_CtReadOnlyMat, i::Int, j::Int) = a.m[i, j] * (i + j)
             return A[1] + x[2]
         end
         for b in (R_nw, F_nw)
-            @test_throws ArgumentError DI.gradient(f_bad_elem, b, x0, DI.Constant(copy(A_const)))
-            @test_throws ArgumentError DI.gradient(f_bad_bag, b, x0, DI.Constant(copy(A_const)))
+            @test_throws ArgumentError DI.gradient(
+                f_bad_elem, b, x0, DI.Constant(copy(A_const)))
+            @test_throws ArgumentError DI.gradient(
+                f_bad_bag, b, x0, DI.Constant(copy(A_const)))
         end
     end
 

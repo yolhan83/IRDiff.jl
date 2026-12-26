@@ -426,7 +426,7 @@ end
 
     g_ld(M) = sum(DI.gradient(_rr_ld, _RR_LD_PR, R, M))
     g_ld_ref(M) = sum(DI.gradient(_rr_ld, _RR_LD_PF, F, M))
-    @test DI.gradient(g_ld, R, _RR_LD_A0) ≈ DI.gradient(g_ld_ref, F, _RR_LD_A0) rtol = 1e-6
+    @test DI.gradient(g_ld, R, _RR_LD_A0)≈DI.gradient(g_ld_ref, F, _RR_LD_A0) rtol=1e-6
 
     g_quad(x) = sum(DI.gradient(_rr_quad, _RR_QUAD_P, R, x, DI.Constant(_RR_QUAD_M)))
     @test DI.gradient(g_quad, R, [3.0, 2.0]) ≈ [5.0, 7.0]
@@ -457,10 +457,12 @@ const _WS_IP = DI.prepare_pullback(_ws_out!, [0.0], R, 2.0, ([1.0], [2.0]))
 _ws_ip(x) = sum(DI.pullback(_ws_out!, [0.0], _WS_IP, R, x, ([1.0], [2.0])))
 
 @testset "Captured reverse workspaces" begin
-    for b in (F, R), (f, expected) in (
+    for b in (F, R),
+        (f, expected) in (
             (_ws_rf, x -> 60x^2), (_ws_rr, x -> 60x^2),
             (_ws_seed, x -> 80.0), (_ws_both, x -> 25x^4),
             (_ws_batch, x -> 240.0), (_ws_ip, x -> 18x))
+
         p = DI.prepare_derivative(f, b, 2.0)
         for x in (2.0, -1.5, 2.0)
             @test DI.derivative(f, p, b, x) ≈ expected(x)
@@ -468,14 +470,17 @@ _ws_ip(x) = sum(DI.pullback(_ws_out!, [0.0], _WS_IP, R, x, ([1.0], [2.0])))
     end
 end
 
-const _WS_PRODUCT = Base.Experimental.@opaque (a::Float64, b::Float64) -> a*b
+const _WS_PRODUCT = Base.Experimental.@opaque (a::Float64, b::Float64) -> a * b
 _ws_product(x, op) = op(x[1], x[2])
 const _WS_PRODUCT_P = DI.prepare_gradient(
     _ws_product, R, [1.0, 0.5], DI.Constant(_WS_PRODUCT))
-_ws_product_grad(x) = sum(DI.gradient(
-    _ws_product, _WS_PRODUCT_P, R, x, DI.Constant(_WS_PRODUCT)))
+function _ws_product_grad(x)
+    sum(DI.gradient(
+        _ws_product, _WS_PRODUCT_P, R, x, DI.Constant(_WS_PRODUCT)))
+end
 function _ws_product_value(x)
-    y, dx = DI.value_and_gradient(_ws_product, _WS_PRODUCT_P, R, x, DI.Constant(_WS_PRODUCT))
+    y, dx = DI.value_and_gradient(
+        _ws_product, _WS_PRODUCT_P, R, x, DI.Constant(_WS_PRODUCT))
     return y + sum(dx)
 end
 

@@ -32,7 +32,8 @@ function _is_readonly_active_array(T::TypeRef, world::UInt)::Bool
     T = _unwrap_type(T)
     T.type isa DataType && T.type <: AbstractArray || return false
     # Value arrays (including ranges) have no mutable backing store to scatter into.
-    return !(T.type <: AbstractRange) && !_is_value_array(T.type) && _activity(T.type) != ACT_CONST &&
+    return !(T.type <: AbstractRange) && !_is_value_array(T.type) &&
+           _activity(T.type) != ACT_CONST &&
            !_is_writable_array(T, world)
 end
 function _has_readonly_array(T::TypeRef, world::UInt)::Bool

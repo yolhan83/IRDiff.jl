@@ -56,7 +56,8 @@ end
 end
 @inline function _start_shadows!(
         plan::AbstractReverseADPlan, shadows_in, args::Vararg{Any,N}) where {N}
-    shadows = _all_fit(shadows_in, args) ? shadows_in : _other_shadows!(plan, shadows_in, args)
+    shadows = _all_fit(shadows_in, args) ? shadows_in :
+              _other_shadows!(plan, shadows_in, args)
     zero_shadow!(shadows)
     return shadows
 end
@@ -119,7 +120,7 @@ end
     return (_reverse_buffer(p, x), sh, nothing)
 end
 @inline reverse_rule(::ReverseConfig, ::typeof(_reverse_buffer),
-    dp, _, ::Tuple, ::Tuple) = (nothing, nothing)
+dp, _, ::Tuple, ::Tuple) = (nothing, nothing)
 
 # An explicit output cotangent may be the only active input of an outer pass.
 @inline _workspace_input(x, ::Nothing) = x
@@ -241,7 +242,8 @@ end
     return Expr(:tuple, [:(step($i, seeds[$i], args...)) for i in 1:B]...)
 end
 
-@inline function _multi_rev_step!(_, dy, rev, tape, shadows, ptrs, f::F, args::Tuple) where {F}
+@inline function _multi_rev_step!(
+        _, dy, rev, tape, shadows, ptrs, f::F, args::Tuple) where {F}
     restore_ptrs!(tape, ptrs)
     zero_shadow!(shadows)
     grads = _call_ad(rev, tape, _fit_dret(rev, _structural(dy)), f, args..., shadows...)

@@ -95,12 +95,13 @@ function DI.value_and_pullback(
     return _twoarg_batch!(prep, f!, y, x, ty, nothing, _unwrap_contexts(contexts...))
 end
 
-@inline _batch_gradient(::Nothing, i, grads, shadows, x) =
-    IRDiff._extract_arg_grad(grads[3], shadows[3], x)
-@inline _batch_gradient(tx::Tuple, i, grads, shadows, x) =
-    IRDiff._store_grad!(tx[i], grads[3], shadows[3])
+@inline _batch_gradient(::Nothing, i, grads, shadows, x) = IRDiff._extract_arg_grad(
+    grads[3], shadows[3], x)
+@inline _batch_gradient(tx::Tuple, i, grads, shadows, x) = IRDiff._store_grad!(
+    tx[i], grads[3], shadows[3])
 
-@inline function _replay_seed!(i, dy, tx, rev, tape, ptrs, shadows, f!::F, y, x, ctx) where {F}
+@inline function _replay_seed!(
+        i, dy, tx, rev, tape, ptrs, shadows, f!::F, y, x, ctx) where {F}
     i > 1 && IRDiff.restore_ptrs!(tape, ptrs)
     IRDiff.zero_shadow!(shadows)
     _write_seed!(shadows[2], dy)

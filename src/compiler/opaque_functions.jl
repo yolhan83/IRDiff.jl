@@ -11,7 +11,8 @@ struct _OpaqueFunction{id,O<:Core.OpaqueClosure} <: Function
     closure::O
 end
 const _OPAQUE_FUNCTION_NAME = Base.typename(_OpaqueFunction)
-_is_opaque_function(F::TypeRef)::Bool = F.type isa DataType && F.type.name === _OPAQUE_FUNCTION_NAME
+_is_opaque_function(F::TypeRef)::Bool = F.type isa DataType &&
+                                        F.type.name === _OPAQUE_FUNCTION_NAME
 @inline (f::_OpaqueFunction)(args::Vararg{Any,N}) where {N} = f.closure(args...)
 
 # Metadata of an `OpaqueClosure` code entry, without retaining runtime instances or captured data.

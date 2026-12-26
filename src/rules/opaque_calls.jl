@@ -7,8 +7,10 @@
 
 _run_opaque(oc::Core.OpaqueClosure, args...) = oc(args...)
 # Its code is not read before it runs: it may modify any memory that it receives
-modifies(::typeof(_run_opaque), argtypes) = Tuple(k
-for (k, T) in enumerate(_params_from(argtypes, 1)) if k > 1 && _reaches_memory(T))
+function modifies(::typeof(_run_opaque), argtypes)
+    Tuple(k
+    for (k, T) in enumerate(_params_from(argtypes, 1)) if k > 1 && _reaches_memory(T))
+end
 
 # The caller did not see the body of `oc` at compile time, so any active write into a global, capture or constant argument
 # could be read back afterwards without a derivative.
@@ -35,7 +37,8 @@ end
         oc_world = UInt(oc.world)
         caps = typeof(oc.captures)
         s !== nothing && s.source === oc.source && s.captures === caps &&
-            s.oc_world == oc_world && s.config === config && s.world == w && return s.closure
+            s.oc_world == oc_world && s.config === config && s.world == w &&
+            return s.closure
         argt = Tuple{map(Core.Typeof, xs)...}
         _check_opaque_signature(TypeRef(typeof(oc)), TypeRef(argt))
         of = _opaque_function(FuncRef(oc)).f
@@ -50,7 +53,9 @@ end
 end
 
 # The first argument of its passes, without looking for the number of its code again
-_function_of(plan::CompiledADPlan, oc::Core.OpaqueClosure) = _params(plan.mi.specTypes)[1](oc)
+function _function_of(plan::CompiledADPlan, oc::Core.OpaqueClosure)
+    _params(plan.mi.specTypes)[1](oc)
+end
 @inline _opaque_cotangent(::Type{T}, ::Nothing) where {T} = zero_rgrad(T)
 @inline _opaque_cotangent(::Type{T}, g) where {T} = g::cotangent_type(T)
 
@@ -83,11 +88,13 @@ end
             act = classify_type(T)
             if bv || (act == ACT_MIXED && !(Nothing <: dT))
                 push!(ex.args,
-                    :(grads === nothing ? zero_rgrad($T) : _opaque_cotangent($T, grads[$k])))
+                    :(grads === nothing ? zero_rgrad($T) :
+                      _opaque_cotangent($T, grads[$k])))
             elseif act == ACT_MIXED && dT !== Nothing
                 push!(ex.args,
                     :(dxs[$k] === nothing ? nothing :
-                      (grads === nothing ? zero_rgrad($T) : _opaque_cotangent($T, grads[$k]))))
+                      (grads === nothing ? zero_rgrad($T) :
+                       _opaque_cotangent($T, grads[$k]))))
             else
                 push!(ex.args, :nothing)
             end
@@ -117,13 +124,17 @@ struct _OpaqueRecord
     outer_dxs_sh::Constant
     d_xs::Base.RefValue{Constant}
 end
-_OpaqueRecord(plan::CompiledADPlan, record::CalledRecord) = _OpaqueRecord(
-    Constant(plan), Constant(record), Constant(nothing), Constant(nothing),
-    Constant(nothing), Ref(Constant(nothing)))
-_OpaqueRecord(plan::CompiledADPlan, record::CalledRecord, dtape, outer_xs_sh,
-    outer_dxs_sh, d_xs::Base.RefValue{Constant}) = _OpaqueRecord(
-    Constant(plan), Constant(record), Constant(dtape), Constant(outer_xs_sh),
-    Constant(outer_dxs_sh), d_xs)
+function _OpaqueRecord(plan::CompiledADPlan, record::CalledRecord)
+    _OpaqueRecord(
+        Constant(plan), Constant(record), Constant(nothing), Constant(nothing),
+        Constant(nothing), Ref(Constant(nothing)))
+end
+function _OpaqueRecord(plan::CompiledADPlan, record::CalledRecord, dtape, outer_xs_sh,
+        outer_dxs_sh, d_xs::Base.RefValue{Constant})
+    _OpaqueRecord(
+        Constant(plan), Constant(record), Constant(dtape), Constant(outer_xs_sh),
+        Constant(outer_dxs_sh), d_xs)
+end
 EnzymeCore.EnzymeRules.inactive_type(::Type{_OpaqueRecord}) = true
 
 # An opaque record has no structural shadow. Its paired rules communicate
@@ -149,7 +160,8 @@ function augmented_rule(config::ReverseConfig, ::typeof(_run_opaque),
     dy = _opaque_return_shadow(R, _opaque_return_shadows(config, plan, record, nothing)[1])
     return (record.ys[1]::R, dy, _OpaqueRecord(plan, record))
 end
-function reverse_rule(config::ReverseConfig, ::typeof(_run_opaque), dy, kept::_OpaqueRecord,
+function reverse_rule(
+        config::ReverseConfig, ::typeof(_run_opaque), dy, kept::_OpaqueRecord,
         args::Tuple{Core.OpaqueClosure{A},Vararg{Any,N}}, (_, dxs...)::Tuple) where {A,N}
     plan, record = kept.plan.value::CompiledADPlan, kept.record.value::CalledRecord
     grads = replay_call(nothing, plan, _function_of(plan, args[1]), record, (dy,))[1]
@@ -158,8 +170,10 @@ end
 
 # Reverse mode around `_call_opaque` (e.g. `rev/fwd` on an opaque closure passed as argument, or `RFR` at order 3)
 is_opaque(::typeof(_call_opaque), argtypes) = true
-modifies(::typeof(_call_opaque), argtypes) = Tuple(k
-for (k, T) in enumerate(_params_from(argtypes, 1)) if k >= 5 && _reaches_memory(T))
+function modifies(::typeof(_call_opaque), argtypes)
+    Tuple(k
+    for (k, T) in enumerate(_params_from(argtypes, 1)) if k >= 5 && _reaches_memory(T))
+end
 function _call_opaque_subconfig(config::ReverseConfig, ::Val{N}) where {N}
     bvs = (false, ntuple(k -> by_value(config, k + 3), Val(N))..., false)
     return ReverseConfig{result_by_value(config),bvs,must_restore(config)}(config.ad)
@@ -188,8 +202,10 @@ function reverse_rule(config::ReverseConfig, ::typeof(_call_opaque), dy,
 end
 
 # Reverse mode around `_run_opaque`'s passes (e.g. `rev/rev` on an opaque closure passed as argument, or `RRR` at order 3)
-const _RunOpaqueAugArgs = Tuple{ReverseConfig,typeof(_run_opaque),Tuple{Core.OpaqueClosure,Vararg},Tuple}
-const _RunOpaqueRevArgs = Tuple{ReverseConfig,typeof(_run_opaque),Any,_OpaqueRecord,Tuple{Core.OpaqueClosure,Vararg},Tuple}
+const _RunOpaqueAugArgs = Tuple{
+    ReverseConfig,typeof(_run_opaque),Tuple{Core.OpaqueClosure,Vararg},Tuple}
+const _RunOpaqueRevArgs = Tuple{ReverseConfig,typeof(_run_opaque),Any,_OpaqueRecord,
+    Tuple{Core.OpaqueClosure,Vararg},Tuple}
 is_opaque(::typeof(augmented_rule), ::Type{<:_RunOpaqueAugArgs}) = true
 is_opaque(::typeof(reverse_rule), ::Type{<:_RunOpaqueRevArgs}) = true
 modifies(::typeof(augmented_rule), ::Type{<:_RunOpaqueAugArgs}) = (3, 4)
@@ -213,7 +229,8 @@ end
 end
 
 function augmented_rule(outer::ReverseConfig, ::typeof(augmented_rule),
-        xs::Tuple{ReverseConfig,typeof(_run_opaque),Tuple{Core.OpaqueClosure,Vararg{Any,N}},Tuple},
+        xs::Tuple{ReverseConfig,typeof(_run_opaque),
+            Tuple{Core.OpaqueClosure,Vararg{Any,N}},Tuple},
         dxs::Tuple) where {N}
     inner, _, args, shadows = xs
     oc = args[1]
@@ -234,7 +251,10 @@ function augmented_rule(outer::ReverseConfig, ::typeof(augmented_rule),
     fwd_dxs = (nothing, dtape, nothing, outer_xs_sh..., nothing, outer_passed...)
     res_bv = classify_type(plan.ret_type.type) == ACT_ACTIVE
     fwd_bvs = (false, false, false,
-        ntuple(k -> outer_xs_sh[k] === nothing && classify_type(Core.Typeof(vals[k])) == ACT_ACTIVE, Val(N))...,
+        ntuple(
+            k -> outer_xs_sh[k] === nothing &&
+                classify_type(Core.Typeof(vals[k])) == ACT_ACTIVE,
+            Val(N))...,
         false, ntuple(_ -> false, Val(N))...)
     fwd_cfg = ReverseConfig{res_bv,fwd_bvs,true}(outer.ad)
     y, outer_dy, fwd_kept = augmented_rule(fwd_cfg, _run_opaque, fwd_xs, fwd_dxs)
@@ -246,12 +266,14 @@ function augmented_rule(outer::ReverseConfig, ::typeof(augmented_rule),
                 (dy === nothing ? nothing : make_shadow(dy))
     kept = _OpaqueRecord(
         plan, record, dtape, outer_xs_sh, outer_dxs_sh, Ref(Constant(nothing)))
-    out_sh = result_shadow(outer, (y, dy, kept)) === nothing ? nothing : (outer_dy, outer_ddy, nothing)
+    out_sh = result_shadow(outer, (y, dy, kept)) === nothing ? nothing :
+             (outer_dy, outer_ddy, nothing)
     return (y, dy, kept), out_sh, (fwd_cfg, fwd_kept, fwd_xs, fwd_dxs, kept)
 end
 function reverse_rule(outer::ReverseConfig, ::typeof(augmented_rule), d_out,
         (fwd_cfg, fwd_kept, fwd_xs, fwd_dxs, kept),
-        xs::Tuple{ReverseConfig,typeof(_run_opaque),Tuple{Core.OpaqueClosure,Vararg{Any,N}},Tuple},
+        xs::Tuple{ReverseConfig,typeof(_run_opaque),
+            Tuple{Core.OpaqueClosure,Vararg{Any,N}},Tuple},
         ::Tuple) where {N}
     outer_dy = d_out === nothing ? nothing :
                d_out isa MixedCotangent ? d_out.value[1] : d_out[1]
@@ -269,7 +291,7 @@ function augmented_rule(outer::ReverseConfig, ::typeof(reverse_rule),
         dxs::Tuple) where {A,N}
     inner, _, dret, kept, args, shadows = xs
     plan, record, dtape = kept.plan.value::CompiledADPlan, kept.record.value::CalledRecord,
-        kept.dtape.value
+    kept.dtape.value
     oc = args[1]
     vals = record.xs[1]
     dvals = Base.tail(shadows)
@@ -293,17 +315,24 @@ function augmented_rule(outer::ReverseConfig, ::typeof(reverse_rule),
     end
     outer_dseed = dxs[3]
     want_dret = by_value(outer, 3) ||
-                (outer_dseed !== nothing && classify_type(Core.Typeof(dret)) != ACT_DUPLICATED)
-    seed_bv = want_dret && seed !== nothing && classify_type(Core.Typeof(seed)) == ACT_ACTIVE
+                (outer_dseed !== nothing &&
+                 classify_type(Core.Typeof(dret)) != ACT_DUPLICATED)
+    seed_bv = want_dret && seed !== nothing &&
+              classify_type(Core.Typeof(seed)) == ACT_ACTIVE
     rev_xs = (plan.rev_mc.oc, tape, seed, of, vals..., nothing, passed...)
-    rev_dxs = (nothing, dtape, seed_bv ? nothing : outer_dseed, nothing, outer_xs_sh..., nothing, outer_passed...)
+    rev_dxs = (nothing, dtape, seed_bv ? nothing : outer_dseed,
+        nothing, outer_xs_sh..., nothing, outer_passed...)
     rev_bvs = (false, false, seed_bv, false,
-        ntuple(k -> outer_xs_sh[k] === nothing && classify_type(Core.Typeof(vals[k])) == ACT_ACTIVE, Val(N))...,
+        ntuple(
+            k -> outer_xs_sh[k] === nothing &&
+                classify_type(Core.Typeof(vals[k])) == ACT_ACTIVE,
+            Val(N))...,
         false, ntuple(_ -> false, Val(N))...)
     rev_cfg = ReverseConfig{result_by_value(outer),rev_bvs,true}(outer.ad)
     raw_grads, _, rev_kept = augmented_rule(rev_cfg, _run_opaque, rev_xs, rev_dxs)
     grads = _opaque_arg_grads(
-        inner, A, Val(N), Base.tail(args), dvals, raw_grads === nothing ? nothing : Base.tail(raw_grads))
+        inner, A, Val(N), Base.tail(args), dvals,
+        raw_grads === nothing ? nothing : Base.tail(raw_grads))
     return grads, nothing, (rev_cfg, rev_kept, rev_xs, rev_dxs, kept)
 end
 function reverse_rule(outer::ReverseConfig, ::typeof(reverse_rule), d_out,
@@ -370,6 +399,7 @@ function forward_rule(outer::IRDiffConfig, ::typeof(reverse_rule),
     ddy = full_tangents(outer, (dy,), (dxs[3],))[1]
     grads = replay_call(
         outer, plan, _function_of(plan, oc), record, (dy, directions(outer, ddy)...))
-    all_grads = map(g -> _opaque_arg_grads(config, A, Val(N), Base.tail(args), dvals, g), grads)
+    all_grads = map(
+        g -> _opaque_arg_grads(config, A, Val(N), Base.tail(args), dvals, g), grads)
     return all_grads[1], _opaque_result_tangent(outer, Base.tail(all_grads))
 end

@@ -789,7 +789,8 @@ function _read_flow!(s::_MemoryFlow, out::_Value, id::Int, f::FuncRef,
         # Reading an element (`getindex`, `memoryrefget`, `Dict`), or an unknown field of a non-array,
         # reaches into the container's contents; `getfield(::Array, :ref)` / `getfield(::MemoryRef, :mem)` stays on the array itself.
         deref = if is_getfield
-            path == 0 && !(widen_type(A.type) <: Union{Array,Core.GenericMemory,Core.GenericMemoryRef})
+            path == 0 && !(widen_type(A.type) <:
+              Union{Array,Core.GenericMemory,Core.GenericMemoryRef})
         else
             true
         end
@@ -1014,7 +1015,8 @@ function _for_callers!(summary::_MemorySummary)::_MemorySummary
     empty!(summary.kept)
     # Remember which reads may follow a value-carrying write inside the callee (`order = 1`) so callers detect
     # write-then-read of constant memory that happens within a single call.
-    writes = _MemoryAccess[a for a in summary.accesses
+    writes = _MemoryAccess[a
+                           for a in summary.accesses
                            if a.write && (!isempty(a.deps) || !isempty(a.objects))]
     after_write = Set{_Site}()
     for r in summary.accesses
@@ -1151,7 +1153,8 @@ end
 
 function _site_description(x::_Site, objects::Dict{UInt,Constant}, arg_types::TypeList)
     if x.kind == _SITE_ARG
-        x.id == 1 && return "an object captured by the function and therefore declared constant"
+        x.id == 1 &&
+            return "an object captured by the function and therefore declared constant"
         return "its argument $(Int(x.id) - 1), of type `$(_show_string(arg_types[Int(x.id)].type))`, which is constant"
     end
     c = objects[x.id]

@@ -412,7 +412,8 @@ function _mark_operands!(u::_Usefulness, inst::Instruction)
         _mark_ssa!(u, idx)
         _mark!(u, vcat(targets, sources))
     elseif callee.f isa _OpaqueFunction && !isempty(args) &&
-           _carries_opaque_record(_orig_type(args[1], u.acts.arg_types, u.work.index.types)) &&
+           _carries_opaque_record(_orig_type(
+               args[1], u.acts.arg_types, u.work.index.types)) &&
            _is_derivative_code(TypeRef(typeof(callee.f))) &&
            any(a -> _known_or_memory(u.acts, a) != ACT_CONST, @view args[2:end])
         # A generated pass can write a dependency even when its only output

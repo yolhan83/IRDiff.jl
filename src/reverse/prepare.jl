@@ -26,7 +26,7 @@ end
 
 # Only the plan can become a constant during inference. The workspace belongs to this call.
 @noinline _reverse_plan(@nospecialize(f), @nospecialize(tt), acts::Tuple,
-    config::IRDiffConfig) = get_or_compile_plan(f, tt, acts, config)
+config::IRDiffConfig) = get_or_compile_plan(f, tt, acts, config)
 
 # DI converts the completed preparation recursively for static execution. The inner
 # plan must stay visible to inference while differentiating a call without a prep.
